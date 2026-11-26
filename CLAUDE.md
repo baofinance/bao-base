@@ -574,8 +574,8 @@ A deploy, upgrade or remediation that a multisig executes as a Safe batch has
 three parts. Each is written once, and nothing restates another.
 - **The script builds the batch, and holds no logic of its own.** The `.s.sol`
   file names its inputs and calls a builder in `script/src/`: a read, then a
-  build that queues the batch. Tests, campaigns and rehearsals call the same
-  builder, so what they check is what the script sends.
+  build that queues the batch. Tests and campaigns call the same builder, so
+  what they check is what the script sends.
 - **The checks are written once, in `test/harness/`.** An abstract test contract
   asserts the state after the batch. It reaches that state through one virtual
   seam (harbor's `_afterTheBatch`, `_upgraded`), which by default executes the
@@ -602,9 +602,9 @@ three parts. Each is written once, and nothing restates another.
   campaign in `script/verify/`, never in `test/`.
 - **The same three commands run a batch on a local node and on mainnet;
   `--local` is the difference.** harbor's:
-  1. `script/run-script <Script> --network <net> [--local] --broadcast` deploys
-     and saves the batch, and executes nothing: a script run never executes its
-     batches. It ends by naming each batch it saved.
+  1. `lib/bao-base/run run-script <Script> --network <net> [--local]
+     --broadcast` deploys and saves the batch, and executes nothing: a script
+     run never executes its batches. It ends by naming each batch it saved.
   2. The batch is executed by its signer: on mainnet the signers in the Safe app,
      on a local node `lib/bao-base/run run-batch <file>`, which sends each call as
      the multisig, mines them into one block, and prints their transactions.
@@ -615,16 +615,9 @@ three parts. Each is written once, and nothing restates another.
      `--out <folder>`, by default `tmp/<campaign>/`. On mainnet the
      transaction is the Safe's execution.
   None of the three writes a log: save each one's output with `2>&1 | tee`.
-- **The rehearsal runs those commands.** harbor's `script/verify/rehearse-batch
-  <Script> <campaign> <NAME>` runs steps 1 to 3 for one batch on the local node,
-  each handing the next the file it wrote: `run-script --batches-file` the batch
-  it saved, `run-batch --transactions-file` the transactions it mined. Each
-  `-executed` campaign's `rehearse --peg <PEG>` names its script, its check and
-  its filter. A rehearsal never reproduces what a script does: one that copies a
-  script's logic tests the copy. The rehearsal of a sequence of batches starts
-  its own node, names their campaigns' rehearsals in mainnet order, and stops the
-  node (`script/verify/rehearse-second-genesis [--port <n>]`), refusing a port a
-  node already answers on.
+  Each is run by hand, so its result can be inspected before the next runs.
+  harbor's `script/verify/README.md` gives the steps, with the checks between
+  them.
 
 A batch built for mainnet can be executed on a local node before the signers
 execute it: fork mainnet after step 1 has run there, then run steps 2 and 3 with
