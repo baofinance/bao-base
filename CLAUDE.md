@@ -604,7 +604,8 @@ three parts. Each is written once, and nothing restates another.
   `--local` is the difference.** harbor's:
   1. `lib/bao-base/run run-script <Script> --network <net> [--local]
      --broadcast` deploys and saves the batch, and executes nothing: a script
-     run never executes its batches. It ends by naming each batch it saved.
+     run never executes its batches. It prints the transactions it sent, from
+     forge's record, and ends by naming each batch it saved.
   2. The batch is executed by its signer: on mainnet the signers in the Safe app,
      on a local node `lib/bao-base/run run-batch <file>`, which sends each call as
      the multisig, mines them into one block, and prints their transactions.
