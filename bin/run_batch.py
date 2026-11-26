@@ -15,7 +15,7 @@ The node's mining mode is restored after each batch, whatever happened.
 The files are executed in the order given, each batch in a block of its own. Every file is read before any batch is
 sent. A node that mines on a timer is refused: it can mine a block while a batch's calls are being sent.
 
-A batch that lands whole prints its transactions, in the order they ran, comma-separated as run-campaign-test's
+A batch that lands whole prints its transactions, in the order they ran, comma-separated as run-verify's
 `--transactions` takes them: a check of the batch where it ran forks at the first and replays them. With
 `--transactions-file <file>` it writes them there too, a line per batch that landed, for a script to read; the file is
 emptied first, so what it holds is this run's.

@@ -97,7 +97,7 @@ the transactions `run-batch` prints on a local node). `DeploymentCheckLib.begin(
   proxy on a pauser is read on the implementation it ran before its pause; one the batch paused, as it was
   read before the batch. `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a file.
 - **What it names.** Every storage write forge records in a proxy of the state files, from the listing
-  `snap` and `run-campaign-test` write: by the layout of the code that made it, then by the layout of the
+  `snap` and `run-verify` write: by the layout of the code that made it, then by the layout of the
   implementation the proxy was read as before the batch, mapping keys from forge's mapping recording
   (`DeploymentDiffLib`). Writes in other accounts are listed, not claimed.
 - **What it requires.** Each change claimed: a value it ends with, the block time, an increase, a revert, or a
@@ -106,9 +106,10 @@ the transactions `run-batch` prints on a local node). `DeploymentCheckLib.begin(
   logs each fail the check, all listed. The reads before and after, the changes and the outside writes are
   written to the check's folder either way.
 
-`run-campaign-test` runs a campaign's tests from `script/verify/`, writes the listing beside its log
-(`--state`, `--type`), gives the checks where the batch ran (`--network`, `--local`, `--transactions`), and
-sorts each check's reads after forge.
+`run-verify <campaign>` runs the tests in `script/verify/<campaign>/`, writes the listing (`--state`, `--type`),
+gives the checks where the batch ran (`--network`, `--local`, `--transactions`), and sorts each check's reads
+after forge. The listing, forge's results and the checks' reads go in one folder, `--out <folder>`, by default
+`tmp/<campaign>/`. Its output goes to the terminal only, as `run-script`'s and `run-batch`'s do.
 
 ## Context Gates: Production vs Test
 

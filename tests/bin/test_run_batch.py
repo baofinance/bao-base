@@ -150,8 +150,8 @@ def test_each_batch_is_mined_into_one_block_with_its_calls_in_order(tmp_path):
 
 
 def test_a_completed_batch_prints_its_transactions_for_a_check(tmp_path):
-    # The transactions of its block, in the order sent, comma-separated as run-campaign-test's --transactions takes
-    # them: a check of the batch where it ran replays them. One call and three.
+    # The transactions of its block, in the order sent, comma-separated as run-verify's --transactions takes them:
+    # a check of the batch where it ran replays them. One call and three.
     for count in (1, 3):
         case = tmp_path / str(count)
         case.mkdir()

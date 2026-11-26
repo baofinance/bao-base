@@ -539,8 +539,9 @@ Where a test lives is decided by how long it lives, not by what it reads.
   remediation about to be performed, run by hand before it and retired to
   `deprecated/script/verify/` once it has been. forge runs tests only from its
   test directory, so a plain `forge test --match-path` on a campaign runs nothing
-  and exits 0. Run a campaign through `script/verify/run-campaign-test`, which
-  points forge at it and fails unless a test ran. A campaign's runner runs every
+  and exits 0. Run a campaign through `lib/bao-base/run run-verify <campaign>`,
+  which takes the campaign's folder name in `script/verify/`, points forge at
+  that folder, and fails unless a test ran. A campaign's runner runs every
   test of the campaign, its unit tests first: a test nothing runs is dead.
 - **A test that imports campaign code lives with the campaign**, however
   reproducible it is. A permanent test must not depend on temporary code, and the
@@ -607,11 +608,13 @@ three parts. Each is written once, and nothing restates another.
   2. The batch is executed by its signer: on mainnet the signers in the Safe app,
      on a local node `lib/bao-base/run run-batch <file>`, which sends each call as
      the multisig, mines them into one block, and prints their transactions.
-  3. `lib/bao-base/run run-campaign-test <campaign> <log> --network <net>
-     [--local] --transactions <NAME>=<hash>[,<hash>...] --state <file>...` runs
-     the `-executed` checks: `--state` writes the listing the check names its
-     reads by, beside the log, and each check's reads land beside the log too. On
-     mainnet the transaction is the Safe's execution.
+  3. `lib/bao-base/run run-verify <campaign> --network <net> [--local]
+     --transactions <NAME>=<hash>[,<hash>...] --state <file>...` runs the
+     `-executed` checks: `--state` writes the listing the check names its reads
+     by. The listing, forge's results and each check's reads go in one folder,
+     `--out <folder>`, by default `tmp/<campaign>/`. On mainnet the
+     transaction is the Safe's execution.
+  None of the three writes a log: save each one's output with `2>&1 | tee`.
 - **The rehearsal runs those commands.** harbor's `script/verify/rehearse-batch
   <Script> <campaign> <NAME>` runs steps 1 to 3 for one batch on the local node,
   each handing the next the file it wrote: `run-script --batches-file` the batch

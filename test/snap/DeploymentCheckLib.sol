@@ -89,7 +89,7 @@ library DeploymentCheckLib {
         uint256 failureCount;
     }
 
-    /// What bin/run-campaign-test names in the environment: the listing's path, the folder each check writes its
+    /// What bin/run-verify names in the environment: the listing's path, the folder each check writes its
     /// reads to, a folder of its own in it, and the end of each name a batch's transactions are given under. A
     /// campaign reads them through virtual functions of its own.
     string internal constant LISTING = "BAO_CHECK_LISTING";

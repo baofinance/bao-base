@@ -677,7 +677,7 @@ contract DeploymentCheckLibTest is Test {
         CheckHarness(harness).end(check);
     }
 
-    // ── the batch's transactions, as run-campaign-test gives them ─────────────────────────────────
+    // ── the batch's transactions, as run-verify gives them ────────────────────────────────────────
 
     function test_transactionsAreReadFromACommaSeparatedList() public view {
         // None, one, and two in the order listed; the names the runner gives them under are its.
