@@ -7,7 +7,7 @@ import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
 /// @notice A fork of mainnet taken through BaoForkTest is at the block it names.
 contract TestFork is BaoForkTest, BaoForkBlocks {
     function testMainnet() public {
-        createSelectFork("mainnet", AFTER_THE_DEPLOYMENTS);
-        assertEq(block.number, AFTER_THE_DEPLOYMENTS);
+        createSelectFork("mainnet", SHARED_FORK_BLOCK);
+        assertEq(block.number, SHARED_FORK_BLOCK);
     }
 }

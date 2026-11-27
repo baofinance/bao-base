@@ -36,7 +36,7 @@ PACING = ["--retries", "100", "--fork-retry-backoff", "5000", "--compute-units-p
 
 # the registry the forge stub prints, as `forge script script/ForkBlocks.s.sol --json` prints a repo's
 REGISTRY = {
-    "blocks": {"after-the-deployments": 24699497, "usd-oracles-live": 26308489, "factory": 24046017},
+    "blocks": {"shared-fork-block": 24699497, "usd-oracles-live": 26308489, "factory": 24046017},
     "transactions": {"btc-steth-exploit": LISTED_TRANSACTION, "eur-steth-exploit": SECOND_TRANSACTION},
 }
 LISTING = ["forge", "script", "script/ForkBlocks.s.sol", "--json"]
@@ -292,7 +292,7 @@ def test_a_value_that_is_not_a_block_day_date_or_time_is_refused(tmp_path):
 
     assert done.returncode == 1
     assert (
-        "❌ 'someday' is not a block number, latest, a block the fork-block registry names (after-the-deployments, "
+        "❌ 'someday' is not a block number, latest, a block the fork-block registry names (shared-fork-block, "
         "usd-oracles-live, factory), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, Jul-4-2026) or a time "
         "(2025-12-01T12:00:00Z)"
     ) in done.stderr.splitlines(), done.stderr

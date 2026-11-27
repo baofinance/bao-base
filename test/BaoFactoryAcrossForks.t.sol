@@ -37,7 +37,7 @@ contract BaoFactoryAcrossForksTest is BaoForkTest, BaoForkBlocks {
         address factory = _ensureBaoFactory();
         assertTrue(IBaoFactory(factory).isCurrentOperator(address(this)), "operator registered before the fork");
 
-        createSelectFork("mainnet", AFTER_THE_DEPLOYMENTS);
+        createSelectFork("mainnet", SHARED_FORK_BLOCK);
 
         assertFalse(
             IBaoFactory(factory).isCurrentOperator(address(this)),
@@ -48,7 +48,7 @@ contract BaoFactoryAcrossForksTest is BaoForkTest, BaoForkBlocks {
     /// The paired primitive puts the two steps in the only order that works, so a suite cannot interleave
     /// them wrongly: afterwards the factory is present on the fork and the caller may deploy through it.
     function test_forkMainnetWithBaoFactoryLeavesTheCallerRegisteredOnTheFork() public {
-        address factory = forkMainnetWithBaoFactory(AFTER_THE_DEPLOYMENTS);
+        address factory = forkMainnetWithBaoFactory(SHARED_FORK_BLOCK);
 
         assertGt(factory.code.length, 0, "the factory is present on the fork");
         assertTrue(IBaoFactory(factory).isCurrentOperator(address(this)), "the caller is registered on the fork");
@@ -60,7 +60,7 @@ contract BaoFactoryAcrossForksTest is BaoForkTest, BaoForkBlocks {
     function test_forkMainnetWithBaoFactoryRegistersEvenAfterAnEarlierPreForkEnsure() public {
         _ensureBaoFactory();
 
-        address factory = forkMainnetWithBaoFactory(AFTER_THE_DEPLOYMENTS);
+        address factory = forkMainnetWithBaoFactory(SHARED_FORK_BLOCK);
 
         assertTrue(IBaoFactory(factory).isCurrentOperator(address(this)), "the caller is registered on the fork");
     }
