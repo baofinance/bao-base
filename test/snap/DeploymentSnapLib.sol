@@ -18,8 +18,8 @@ import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 /// - each storage value of the type at a fixed slot, labelled by its field, and each value of a mapping keyed by an
 ///   address, at each known address.
 /// A proxy on a pauser (HarborPauser_v1, BaoPauser_v1) answers no view. It is also read for `ERC-1967 implementation
-/// before the pause`: the implementation its slot held before it took the pauser. A pause the caller gives is used as
-/// given; another is found on the slot's history: first at each block a pause was already found at, then by bisection.
+/// before the pause`: the implementation its slot held before it took the pauser. The pause is found on the slot's
+/// history: first at each block a pause was already found at, then by bisection.
 /// Every paused proxy read is put back on that implementation in the fork before any view is read, so a view that calls
 /// another paused proxy answers, and each slot is restored after the views. Its storage is read as that
 /// implementation's.
@@ -27,8 +27,8 @@ import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 /// quoted with its quotes and control characters escaped, several outputs in brackets. A raw value is its bytes in hex,
 /// and so is an answer too short for its outputs, marked. A view that reverts is read as `reverted` and its revert
 /// data: that is the contract's answer at the block.
-/// The read is three steps: the targets, the addresses their views return, the readings. A check calls them in turn on
-/// the fork as it was before a batch and as it is after it. `read` makes all three at the fork's block.
+/// The read is three steps: the targets, the addresses their views return, the readings. A check calls them in turn at
+/// each point it compares. `read` makes all three at the fork's block.
 library DeploymentSnapLib {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -119,13 +119,11 @@ library DeploymentSnapLib {
         uint256 length;
     }
 
-    /// A paused proxy's implementation before the pause, and when the pause was made: at a block, or by the batch a
-    /// check is checking.
+    /// A paused proxy's implementation before the pause, and the block the pause was made at.
     struct Pause {
         address proxy;
         address before;
         uint256 pausedAt;
-        bool byTheBatch;
     }
 
     /// A proxy being read: the value its implementation slot holds and that implementation's type, and the
@@ -264,65 +262,33 @@ library DeploymentSnapLib {
         function(address, uint256) returns (bytes32) slotAt
     ) internal returns (Reading[] memory) {
         Listing memory parsed = parse(listing);
-        (Target[] memory found, ) = targets(parsed, prefix, new Pause[](0), slotAt);
+        Target[] memory found = targets(parsed, prefix, slotAt);
         address[] memory known = union(proxiesOf(found), extraKnown);
         known = union(known, returnedAddresses(parsed, found));
         return readings(parsed, found, known, true);
     }
 
-    /// Every proxy under `prefix`, with the implementation each is read as, and the pauses: those given, then those
-    /// found. For a paused proxy the first pause given for it is used; another is found on its slot's history.
+    /// Every proxy under `prefix`, in the listing's order, with the implementation each is read as: a paused proxy's
+    /// is the one before its pause, found on its slot's history.
     function targets(
         Listing memory parsed,
         string memory prefix,
-        Pause[] memory given,
         function(address, uint256) returns (bytes32) slotAt
-    ) internal returns (Target[] memory, Pause[] memory) {
-        address[] memory selected = new address[](parsed.proxies.length);
-        uint256 count;
-        for (uint256 i = 0; i < parsed.proxies.length; ++i) {
-            if (startsWith(parsed.proxies[i].key, prefix)) {
-                selected[count++] = parsed.proxies[i].proxy;
-            }
-        }
-        if (count == 0) {
-            revert NoProxyUnderThePrefix(prefix);
-        }
-        assembly ("memory-safe") {
-            mstore(selected, count)
-        }
-        return targetsOf(parsed, selected, given, slotAt);
-    }
-
-    /// Each proxy of the listing among `proxies`, in the listing's order, with the implementation each is read as, and
-    /// the pauses: those given, then those found, as `targets` gives them.
-    function targetsOf(
-        Listing memory parsed,
-        address[] memory proxies,
-        Pause[] memory given,
-        function(address, uint256) returns (bytes32) slotAt
-    ) internal returns (Target[] memory found, Pause[] memory pauses) {
+    ) internal returns (Target[] memory found) {
         found = new Target[](parsed.proxies.length);
-        pauses = new Pause[](given.length + parsed.proxies.length);
-        for (uint256 i = 0; i < given.length; ++i) {
-            pauses[i] = given[i];
-        }
-        uint256 pauseCount = given.length;
+        Pause[] memory pauses = new Pause[](parsed.proxies.length);
+        uint256 pauseCount;
         uint256 count;
         for (uint256 i = 0; i < parsed.proxies.length; ++i) {
-            if (!_holds(proxies, proxies.length, parsed.proxies[i].proxy)) {
+            if (!startsWith(parsed.proxies[i].key, prefix)) {
                 continue;
             }
             Target memory target = _target(parsed, parsed.proxies[i]);
             if (target.paused) {
-                (bool known, Pause memory pause) = _pauseOf(pauses, pauseCount, target.proxy.proxy);
-                if (!known) {
-                    pause = _findPause(target.proxy.proxy, target.held, pauses, pauseCount, slotAt);
-                    pauses[pauseCount++] = pause;
-                }
-                target.pause = pause;
-                target.readAs = pause.before;
-                target.contractType = _typeOf(parsed, target.proxy.key, pause.before);
+                target.pause = _findPause(target.proxy.proxy, target.held, pauses, pauseCount, slotAt);
+                pauses[pauseCount++] = target.pause;
+                target.readAs = target.pause.before;
+                target.contractType = _typeOf(parsed, target.proxy.key, target.pause.before);
             }
             for (uint256 j = 0; j < parsed.absent.length; ++j) {
                 if (same(parsed.absent[j], target.contractType)) {
@@ -331,9 +297,11 @@ library DeploymentSnapLib {
             }
             found[count++] = target;
         }
+        if (count == 0) {
+            revert NoProxyUnderThePrefix(prefix);
+        }
         assembly ("memory-safe") {
             mstore(found, count)
-            mstore(pauses, pauseCount)
         }
     }
 
@@ -347,19 +315,6 @@ library DeploymentSnapLib {
         target.paused = isPauser(target.heldType);
     }
 
-    /// The first of the first `count` pauses that is of `proxy`.
-    function _pauseOf(
-        Pause[] memory pauses,
-        uint256 count,
-        address proxy
-    ) private pure returns (bool known, Pause memory pause) {
-        for (uint256 i = 0; i < count; ++i) {
-            if (pauses[i].proxy == proxy) {
-                return (true, pauses[i]);
-            }
-        }
-    }
-
     /// The pause of a proxy that holds `held`: at a block one of the first `count` pauses was made at, when two reads
     /// confirm the slot took its value there, and otherwise by bisection.
     function _findPause(
@@ -371,7 +326,7 @@ library DeploymentSnapLib {
     ) private returns (Pause memory) {
         for (uint256 i = 0; i < count; ++i) {
             uint256 at = pauses[i].pausedAt;
-            if (pauses[i].byTheBatch || at == 0 || _triedBefore(pauses, i, at)) {
+            if (at == 0 || _triedBefore(pauses, i, at)) {
                 continue;
             }
             if (slotAt(proxy, at) != held) {
@@ -379,17 +334,17 @@ library DeploymentSnapLib {
             }
             bytes32 before = slotAt(proxy, at - 1);
             if (before != held) {
-                return Pause(proxy, address(uint160(uint256(before))), at, false);
+                return Pause(proxy, address(uint160(uint256(before))), at);
             }
         }
         (address earlier, uint256 pausedAt) = implementationBeforePause(proxy, slotAt);
-        return Pause(proxy, earlier, pausedAt, false);
+        return Pause(proxy, earlier, pausedAt);
     }
 
     /// Whether a pause before the `index`th was made at the same block, so it was tried already.
     function _triedBefore(Pause[] memory pauses, uint256 index, uint256 at) private pure returns (bool) {
         for (uint256 i = 0; i < index; ++i) {
-            if (!pauses[i].byTheBatch && pauses[i].pausedAt == at) {
+            if (pauses[i].pausedAt == at) {
                 return true;
             }
         }
@@ -493,10 +448,11 @@ library DeploymentSnapLib {
         _add(read_, proxy.key, "account code hash", vm.toString(proxy.proxy.codehash), false);
         _add(read_, proxy.key, "ERC-1967 implementation", named(held, target.heldType), false);
         if (target.paused) {
-            string memory when = target.pause.byTheBatch
-                ? "by the batch"
-                : string.concat("at block ", vm.toString(target.pause.pausedAt));
-            string memory before = string.concat(named(target.readAs, target.contractType), ", paused ", when);
+            string memory before = string.concat(
+                named(target.readAs, target.contractType),
+                ", paused at block ",
+                vm.toString(target.pause.pausedAt)
+            );
             _add(read_, proxy.key, "ERC-1967 implementation before the pause", before, false);
         }
     }

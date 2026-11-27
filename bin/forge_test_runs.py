@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The forge runs bin/test, bin/gas, bin/coverage and bin/run-verify make.
+"""The forge runs bin/test, bin/gas, bin/coverage, bin/verify-script and bin/verify-batch make.
 
-One command each, built here, so that the four agree on what every run gets and differ only in what each
-is for. The entry points are the files `run` finds by the yarn script's name; each of the first three hands
-its name and the caller's arguments to `main`, and run-verify hands its arguments to `campaign`.
+One command each, built here, so that they agree on what every run gets and differ only in what each is
+for. The entry points are the files `run` finds by the yarn script's name; each of the first three hands its
+name and the caller's arguments to `main`, and verify-script and verify-batch hand theirs to `verify_script`
+and `verify_batch`.
 tests/bin/test_forge_test_runs.py pins every command and setting below.
 
 Every run gets:
@@ -27,8 +28,8 @@ Every run gets:
   verified on forge 1.8.1, an edited contract reported the SAME gas to the digit, which is the one number
   that run exists to measure and the one a regression baseline would then freeze.
 
-- --nmp "script/**/*.t.sol": the tests under script/ are verification campaigns, run by hand through their
-  own runner before a deployment, and not the project's test suite.
+- --nmp "script/**/*.t.sol": the tests under script/ are the checks of a script's deploy and batch, read on
+  the node they ran on by verify-script and verify-batch, and not the project's test suite.
 
 - --gas-limit 18446744073709551615: the block gas limit of a test's own chain, lifted to the maximum so
   that a setUp deploying a whole stack is not capped at forge's default of 2^30. A forked test takes the
@@ -108,44 +109,30 @@ gas and coverage run deploy scripts whose logs go under BAO_DEPLOYMENT_LOGS_ROOT
 the run makes and removes. Neither is re-run on a provider failure: each reports one run, and a re-run's
 report would be partial.
 
-- campaign (run-verify): one verification campaign, the tests of a deployment, upgrade or remediation
-  about to be performed, which the test run leaves out. Each campaign is a folder in script/verify/, named by
-  the campaign, and the run takes that name. forge runs tests only from its configured test directory: a
-  filter outside it, or one matching nothing, reports no tests and exits 0, a check that checks nothing and
-  passes. So this points the test directory at the campaign's folder (FOUNDRY_TEST), and fails unless forge's
-  results show a test ran. It has a build of its own, out/_campaign
-  and cache/_campaign: forge's cache records the test directory and starts afresh when it differs, so a shared
-  build would recompile every file each time a campaign run and the test run follow each other. Measured in
-  harbor on forge 1.10.0: 335 files in 39 s to the campaign's test directory, 520 in 173 s back; the
-  artifacts are the same in both builds. --deny never keeps that cache, as in the test run. Requests are paced at 50 compute
-  units a second (--compute-units-per-second, which reaches a fork a test creates) for a provider that
-  refuses a burst. forge's output goes to the terminal, which a caller saves as it saves run-script's and
-  run-batch's, the run's own messages with it. The run writes its files in one folder, --out <folder>, by
-  default tmp/ and the campaign's name: forge writes each test's result there (results.json), and a
-  failure the provider caused is re-run once, as the test run's are.
-  Options before forge's arguments say where a batch ran, for a campaign that checks one where it ran:
-  --network <net> as EXECUTED_ON, the network's foundry.toml alias, or with --local the local node's,
-  `local`; --transactions <NAME>=<hash>[,<hash>...] as <NAME>_TRANSACTIONS, the batch's transactions in the
-  order they ran, which the check replays (run-batch prints a local node's; on mainnet, the Safe's execution).
-  With --state <file>, the listing of the deployment the state files hold (bin/deployment_snap.py's, with each
-  --type <type> added) is written in the run's folder before forge runs (listing.tsv), as BAO_CHECK_LISTING,
-  and BAO_CHECK_FOLDER names the folder each check writes its reads to (checks/<check>/); after forge, each
-  check's reads before and after the batch are sorted, for a person to compare. A folder an earlier run left
-  is removed first, so the reads in it are this run's.
-
 - verify (verify-script, verify-batch): the checks of a deploy and of a Safe batch, read on the node they ran on.
   verify-script takes run-script's arguments, verify-batch run-batch's and the block the batch ran in. Each runs
   the check contract named after the script, <Script>_Deploy or <Script>_Batch, wherever script/verify/ holds
-  it (FOUNDRY_TEST is script/verify), and fails unless a test ran. Its build is out/_verify and cache/_verify, for
-  the same reason as the campaign's. The node is always named, `local` with --local and the network's alias
-  without, as BAO_CHECK_NODE. The listing of the node's state file, deployments/[local/]<net>/<salt>.state.json,
-  and of bao-base's for the network when the project's lib/bao-base has one, is BAO_CHECK_LISTING; the folder of
-  each check's readings BAO_CHECK_FOLDER; the batch file BAO_CHECK_BATCH_FILE, for verify-script the newest the
-  script saved in the node's batch folder, none when it saved none. verify-batch first finds the batch's
-  execution in the block (bin/batch_execution.py), stopping before forge when the block holds none or when it
-  reverted, then names the block, BAO_CHECK_BLOCK, and the Transfer logs of the execution, written to
-  transfers.tsv, BAO_CHECK_TRANSFERS. Each run prints what it names. Its files go in --out <folder>, by default
-  tmp/verify/ and the check's name.
+  it. forge runs tests only from its configured test directory: a filter outside it, or one matching nothing,
+  reports no tests and exits 0, a check that checks nothing and passes. So this points the test directory at
+  script/verify (FOUNDRY_TEST), and fails unless forge's results show a test ran. Its build is out/_verify and
+  cache/_verify: forge's cache records the test directory and starts afresh when it differs, so a shared build
+  would recompile every file each time a verify run and the test run follow each other. Measured in harbor on
+  forge 1.10.0: 335 files in 39 s to another test directory, 520 in 173 s back; the artifacts are the same in
+  both builds. --deny never keeps that cache, as in the test run. Requests are paced at 50 compute units a
+  second (--compute-units-per-second, which reaches a fork a test creates) for a provider that refuses a
+  burst. forge's output goes to the terminal, which a caller saves as it saves run-script's and run-batch's,
+  the run's own messages with it.
+  The node is always named, `local` with --local and the network's alias without, as BAO_CHECK_NODE. The
+  listing of the node's state file, deployments/[local/]<net>/<salt>.state.json, and of bao-base's for the
+  network when the project's lib/bao-base has one (bin/deployment_snap.py's), is written before forge runs and
+  named as BAO_CHECK_LISTING; the folder of each check's readings is BAO_CHECK_FOLDER, which a run removes
+  first, so the readings in it are this run's, and sorts after forge, for a person to compare; the batch file
+  is BAO_CHECK_BATCH_FILE, for verify-script the newest the script saved in the node's batch folder, none when
+  it saved none. verify-batch first finds the batch's execution in the block (bin/batch_execution.py),
+  stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK,
+  and the Transfer logs of the execution, written to transfers.tsv, BAO_CHECK_TRANSFERS. Each run prints what
+  it names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
+  test's result there (results.json), and a failure the provider caused is re-run once, as the test run's are.
 """
 
 from __future__ import annotations
@@ -178,21 +165,18 @@ _LIFTED = [
 ]
 _EVERY_RUN = [*_LIFTED, "--nmp", "script/**/*.t.sol"]
 
-# what the campaign run tells the checks: where the listing is and the folder each check writes its reads to
-# the folder that holds the campaigns, each in a folder of its own named by the campaign
-CAMPAIGNS = Path("script/verify")
+# the folder forge's test directory is pointed at for the checks of the scripts' deploys and batches
+CHECKS = Path("script/verify")
 
+# what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
+# check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer logs of its
+# execution there
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
-# what the verify runs tell the checks besides: the node a check reads, by its foundry.toml alias; the batch file; the
-# block a batch is checked at, and the Transfer logs of its execution there
 NODE_VARIABLE = "BAO_CHECK_NODE"
 BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
 BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
 TRANSFERS_VARIABLE = "BAO_CHECK_TRANSFERS"
-
-# a --transactions value: a name, then one or more transaction hashes, comma-separated
-_TRANSACTIONS = re.compile(r"([A-Z][A-Z0-9_]*)=(0x[0-9a-fA-F]{64}(?:,0x[0-9a-fA-F]{64})*)")
 
 
 def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
@@ -203,8 +187,8 @@ def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
 
 def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], results: str = _TEST_RESULTS) -> list[str]:
     """The forge command the run `run` makes, with the caller's `arguments` after the run's own. The test and
-    campaign runs have forge write each test's result to `results`."""
-    if run in ("campaign", "verify"):
+    verify runs have forge write each test's result to `results`."""
+    if run == "verify":
         own = [
             "forge",
             "test",
@@ -390,74 +374,6 @@ def _with_a_rerun(forge: list[str], results: Path, launch: Callable[[list[str]],
     return status
 
 
-def _options(arguments: Sequence[str]) -> tuple[dict[str, list[str]], bool, list[str]]:
-    """The campaign run's options at the front of `arguments`, each value-taking one's values in the order given,
-    whether `--local` is among them, and the arguments after them, which are forge's."""
-    values: dict[str, list[str]] = {"--out": [], "--network": [], "--transactions": [], "--state": [], "--type": []}
-    local = False
-    rest = list(arguments)
-    while rest and (rest[0] in values or rest[0] == "--local"):
-        option = rest.pop(0)
-        if option == "--local":
-            local = True
-            continue
-        if not rest:
-            sys.exit(f"❌ {option} takes a value")
-        values[option].append(rest.pop(0))
-    return values, local, rest
-
-
-def campaign(argv: Sequence[str]) -> int:
-    """Run one campaign's tests, `run-verify <campaign> [options] <forge arguments>`; the run's exit status."""
-    if len(argv) < 1:
-        sys.exit(
-            "❌ run-verify <campaign> [--out <folder>] [--network <net> [--local]] "
-            "[--transactions <NAME>=<hash>[,<hash>...]]... [--state <file>... [--type <type>...]] <forge arguments>..."
-        )
-    name = argv[0]
-    directory = CAMPAIGNS / name
-    if not directory.is_dir():
-        sys.exit(f"❌ no campaign {name}: {directory} is not a folder")
-    values, local, arguments = _options(argv[1:])
-    if not values["--network"] and (local or values["--transactions"]):
-        sys.exit("❌ --local and --transactions name where a batch ran: they need --network")
-    if values["--type"] and not values["--state"]:
-        sys.exit("❌ --type adds a type to the listing --state writes: it needs --state")
-    environ = {**os.environ, **invariant_settings(os.environ), "FOUNDRY_TEST": str(directory)}
-    if values["--network"]:
-        environ["EXECUTED_ON"] = "local" if local else values["--network"][-1]
-    for given in values["--transactions"]:
-        named = _TRANSACTIONS.fullmatch(given)
-        if named is None:
-            sys.exit(f"❌ --transactions takes <NAME>=<hash>[,<hash>...], each hash 32 bytes in hex, not '{given}'")
-        environ[f"{named.group(1)}_TRANSACTIONS"] = named.group(2)
-
-    folder = Path(values["--out"][-1]) if values["--out"] else Path("tmp") / name
-    folder.mkdir(parents=True, exist_ok=True)
-    checks = folder / "checks"
-    if values["--state"]:
-        states = [json.loads(Path(file).read_text()) for file in values["--state"]]
-        listing = folder / "listing.tsv"
-        listing.write_text(
-            "\n".join(deployment_snap.listing_lines(states, deployment_snap.forge_inspect, values["--type"])) + "\n"
-        )
-        # a folder an earlier run left would be read as this run's
-        shutil.rmtree(checks, ignore_errors=True)
-        environ[LISTING_VARIABLE] = str(listing)
-        environ[FOLDER_VARIABLE] = str(checks)
-    Path("results").mkdir(exist_ok=True)
-    results = folder / "results.json"
-    forge = command("campaign", environ, arguments, results=str(results))
-    status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
-    _sort_readings(checks)
-    if status != 0:
-        return status
-    if _tests_ran(results) == 0:
-        print(f"❌ forge ran no test in {directory}: the campaign checked nothing", file=sys.stderr, flush=True)
-        return 1
-    return status
-
-
 def _sort_readings(checks: Path) -> None:
     """Sort each check's readings in `checks`, before and after, a line each, for a person to compare."""
     if checks.is_dir():
@@ -522,7 +438,7 @@ def _verify(
     shutil.rmtree(checks, ignore_errors=True)
     print(f"  listing:    {listing}, from {', '.join(map(str, state_files))}", file=sys.stderr, flush=True)
     print(f"  readings:   {checks}", file=sys.stderr, flush=True)
-    environ = {**environ, "FOUNDRY_TEST": str(CAMPAIGNS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
+    environ = {**environ, "FOUNDRY_TEST": str(CHECKS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
     results = folder / "results.json"
     forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
@@ -530,7 +446,7 @@ def _verify(
     if status != 0:
         return status
     if _tests_ran(results) == 0:
-        print(f"❌ forge ran no test of {contract} in {CAMPAIGNS}/: nothing was checked", file=sys.stderr, flush=True)
+        print(f"❌ forge ran no test of {contract} in {CHECKS}/: nothing was checked", file=sys.stderr, flush=True)
         return 1
     return status
 

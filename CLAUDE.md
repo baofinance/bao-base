@@ -535,17 +535,16 @@ Where a test lives is decided by how long it lives, not by what it reads.
   must be deterministic and repeatable: the same inputs give the same result on
   any machine, any day. A fork PINNED to a block is reproducible and belongs
   there; anything tracking chain HEAD, live prices or current balances is not.
-- **`script/verify/` holds the campaigns:** the tests of a deployment, upgrade or
-  remediation about to be performed, run by hand before it and retired to
-  `deprecated/script/verify/` once it has been. forge runs tests only from its
-  test directory, so a plain `forge test --match-path` on a campaign runs nothing
-  and exits 0. Run a campaign through `lib/bao-base/run run-verify <campaign>`,
-  which takes the campaign's folder name in `script/verify/`, points forge at
-  that folder, and fails unless a test ran. A campaign's runner runs every
-  test of the campaign, its unit tests first: a test nothing runs is dead.
-- **A test that imports campaign code lives with the campaign**, however
-  reproducible it is. A permanent test must not depend on temporary code, and the
-  campaign's tests retire with it.
+- **`script/verify/` holds the checks of a script's deploy and batch**,
+  `<Script>_Deploy` and `<Script>_Batch`, read on the node they ran on. They are
+  run by hand around the operation, and retired to `deprecated/script/verify/`
+  once it has been performed. forge runs tests only from its test directory, so a
+  plain `forge test --match-path` on them runs nothing and exits 0. Run them
+  through `lib/bao-base/run verify-script` and `verify-batch` (below), which
+  point forge at `script/verify/` and fail unless a test ran.
+- **A test that imports check code lives with the check**, however reproducible
+  it is. A permanent test must not depend on temporary code, and the check's
+  tests retire with it.
 
 This splits upgrade testing in two, and each half is weaker if it tries to be the
 other:
@@ -557,9 +556,10 @@ other:
   Do not move such a fixture onto real forked state to make it "more faithful":
   that moves it to the other half of the split and loses the reproducibility that
   justified its location.
-- **`script/verify/` exercises the actual upgrade SCRIPTS** against real state —
-  data migration, functional compatibility, whatever only live data can show.
-  Non-reproducibility is the point there, not a defect.
+- **`script/verify/` checks the actual DEPLOY and BATCH** where they ran: the
+  code installed is the build's, the batch made the changes it should and no
+  other, and moved what it should. Non-reproducibility is the point there, not a
+  defect.
 
 **`test/` exists to test PENDING deploys** — the upgrade about to be performed,
 not one already made. So there is exactly one upgrade worth testing per contract
@@ -574,59 +574,58 @@ A deploy, upgrade or remediation that a multisig executes as a Safe batch has
 three parts. Each is written once, and nothing restates another.
 - **The script builds the batch, and holds no logic of its own.** The `.s.sol`
   file names its inputs and calls a builder in `script/src/`: a read, then a
-  build that queues the batch. Tests and campaigns call the same builder, so
-  what they check is what the script sends.
-- **The checks are written once, in `test/harness/`.** An abstract test contract
-  asserts the state after the batch. It reaches that state through one virtual
-  seam (harbor's `_afterTheBatch`, `_upgraded`), which by default executes the
-  batch on the fork as the multisig would. A check that compares before and
-  after reads the before state first, on the fork it starts on. A check of what
-  the batch is built from (a refusal, a derived amount) reads the state before
-  it, so it is a contract of its own. The checks have three entry points:
-  - `test/`: forked at a pinned block before the batch, executed there. CI runs
-    it on every change.
-  - `script/verify/<campaign>/`: forked at the chain's head, before the batch is
-    built.
-  - `script/verify/<campaign>-executed/`: a chain where the batch already ran.
-    Its seam forks at the batch's first transaction and replays its
-    transactions, `<NAME>_TRANSACTIONS`, instead of executing. Each batch has
-    transactions of its own: one check over two batches mixes their effects.
-- **Every change a batch makes is claimed.** bao-base's `DeploymentCheckLib`
-  (`test/snap/`) wraps the execution or the replay: `begin()` before it,
-  `end(check)` after. It reads the proxies' views before and after, names each
-  storage write forge records by the layouts of the code that made it and of
-  the proxy, and fails on any change no claim covers, on any claim that covers
-  nothing, and on any token that moved other than its `Transfer` logs. A view's
+  build that queues the batch. Tests call the same builder, so what they test is
+  what the script sends.
+- **The end state is written once, in `test/harness/`.** An abstract test
+  contract asserts the state after the batch. It reaches that state through one
+  virtual seam (harbor's `_afterTheBatch`, `_upgraded`): in `test/`, by building
+  and executing the batch on a fork at a pinned block, as the multisig would; in
+  the batch's check, by selecting the block the batch ran in on the node. A check
+  of what the batch is built from (a refusal, a derived amount) reads the state
+  before it, so it is a contract of its own.
+- **A check reads, and runs nothing.** It never deploys, builds, executes or
+  replays the action: a check that produces the state it checks proves nothing.
+  bao-base's `NodeCheck` (`test/snap/`) is the base of `<Script>_Deploy` and
+  `<Script>_Batch`. It compares the node, at its head or at the batch's block,
+  with mainnet at the activity's reference block: a registered block before the
+  activity began, each activity with its own. `DeploymentCheckLib.checkAt`
+  reads the proxies under a prefix at both blocks, views and storage by layout.
+  It fails on a storage value or account fact that changed with no claim, on a
+  claim that covers nothing, on a claimed value the change does not end with,
+  and on a transfer of the execution, of our tokens or into or out of our
+  contracts and the multisig, other than those the check expects. A view's
   change needs no claim: a view also reads the block's time and other
   contracts, so it can move with nothing written. A claim on a view is checked
   as any other. A claim states the value a change ends with; `changes` with a
-  reason only where the value cannot be known. A batch's claims are a one-off,
-  so they live with its campaign in `script/verify/`, never in `test/`.
-- **The same three commands run a batch on a local node and on mainnet;
+  reason only where the value cannot be known. The deploy check also compares
+  the code of each implementation the batch installs with the build's
+  (`DeployedCodeLib`). A batch's claims and transfers are a one-off, so they
+  live with its checks in `script/verify/`, never in `test/`.
+- **The same four commands run a batch on a local node and on mainnet;
   `--local` is the difference.** harbor's:
-  1. `lib/bao-base/run run-script <Script> --network <net> [--local]
-     --broadcast` deploys and saves the batch, and executes nothing: a script
-     run never executes its batches. It prints the transactions it sent, from
-     forge's record, and ends by naming each batch it saved.
-  2. The batch is executed by its signer: on mainnet the signers in the Safe app,
+  1. `lib/bao-base/run run-script <Script> --salt <salt> --network <net>
+     [--local] --broadcast` deploys and saves the batch, and executes nothing: a
+     script run never executes its batches. It prints the transactions it sent,
+     from forge's record, and ends by naming each batch it saved.
+  2. `lib/bao-base/run verify-script <Script> --salt <salt> --network <net>
+     [--local]` runs `<Script>_Deploy` at the node's head.
+  3. The batch is executed by its signer: on mainnet the signers in the Safe app,
      on a local node `lib/bao-base/run run-batch <file> --network <net> --local`,
      which sends each call as the multisig, mines them into one block, and
      prints its block, its transactions and the `verify-batch` command that
      checks it there.
-  3. `lib/bao-base/run run-verify <campaign> --network <net> [--local]
-     --transactions <NAME>=<hash>[,<hash>...] --state <file>...` runs the
-     `-executed` checks: `--state` writes the listing the check names its reads
-     by. The listing, forge's results and each check's reads go in one folder,
-     `--out <folder>`, by default `tmp/<campaign>/`. On mainnet the
-     transaction is the Safe's execution.
-  None of the three writes a log: save each one's output with `2>&1 | tee`.
-  Each is run by hand, so its result can be inspected before the next runs.
-  harbor's `script/verify/README.md` gives the steps, with the checks between
-  them.
+  4. `lib/bao-base/run verify-batch <file> --network <net> [--local] --block
+     <n>` runs `<Script>_Batch` at block n, once it has found the batch's
+     execution there. On mainnet n is the block of the Safe's execution.
+  The listing of the node's state files, forge's results and each check's
+  readings go in one folder, `--out <folder>`, by default `tmp/verify/<check>/`.
+  None of the four writes a log: save each one's output with `2>&1 | tee`. Each
+  is run by hand, so its result can be inspected before the next runs. harbor's
+  `script/verify/README.md` gives the steps.
 
 A batch built for mainnet can be executed on a local node before the signers
-execute it: fork mainnet after step 1 has run there, then run steps 2 and 3 with
-`--local` on the mainnet file. After the signers execute it, run step 3 against
+execute it: fork mainnet after step 1 has run there, then run steps 2 to 4 with
+`--local` on the mainnet file. After the signers execute it, run step 4 against
 mainnet.
 
 ### Plan the tests first

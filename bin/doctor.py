@@ -994,9 +994,9 @@ def fork_cheatcode_problems(repo_root: Path, bao_base_root: Path | None) -> list
     `_vm.` included. A fork in test code goes through BaoForkTest's createFork or createSelectFork, which take it at
     a block or transaction the repo's fork-block registry holds and refuse any other; the cheatcode takes it at any
     block, registered or not. BaoForkTest's own wrappers, which end in the cheatcode, are left out, and so are
-    NodeCheck's forks of the node a check reads, and script/: a campaign meets the chain's head, or a capture's
-    block, by the cheatcode. Returns one block listing each line, or [] when every fork in the test directory goes
-    through BaoForkTest."""
+    NodeCheck's forks of the node a check reads, and script/: a script and the checks of its deploy and batch meet
+    the chain's head, or a capture's block, by the cheatcode. Returns one block listing each line, or [] when every
+    fork in the test directory goes through BaoForkTest."""
     found: list[str] = []
     for path in _test_files(repo_root, bao_base_root):
         shown = path.relative_to(repo_root).as_posix()

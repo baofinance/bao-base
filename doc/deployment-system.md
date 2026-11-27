@@ -86,32 +86,7 @@ call as the batch's signer and mines the batch into one block, applied whole or 
 transaction is. It prints the batch's block, its transactions, and the `verify-batch` command that checks it at
 that block. Without `--local` it sends nothing: on the network the Safe's signers execute the batch.
 
-## Checking a Batch
-
-A batch's check wraps its execution: by the test, as its signer would, or replayed from the chain where it
-ran (`DeploymentCheckLib.replay`, on a fork made at its first transaction: the Safe's execution on mainnet,
-the transactions `run-batch` prints on a local node). `DeploymentCheckLib.begin()` comes before it and
-`end(check)` after it (`test/snap/`):
-
-- **What it reads.** The views of the proxies under a key prefix, before and after the batch, at the same
-  addresses: the campaign's, those the proxies' views return, those the batch wrote entries for or paid. A
-  proxy on a pauser is read on the implementation it ran before its pause; one the batch paused, as it was
-  read before the batch. `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a file.
-- **What it names.** Every storage write forge records in a proxy of the state files, from the listing
-  `snap` and `run-verify` write: by the layout of the code that made it, then by the layout of the
-  implementation the proxy was read as before the batch, mapping keys from forge's mapping recording
-  (`DeploymentDiffLib`). Writes in other accounts are listed, not claimed.
-- **What it requires.** Each change claimed: a value it ends with, the block time, an increase, a revert, or a
-  change with its reason. Each token's balances and supply moving by exactly its `Transfer` logs claims those
-  changes itself. A change no claim covers, a claim that covers nothing, and a token that moved other than its
-  logs each fail the check, all listed. A view's change needs no claim: a view also reads the block's time and
-  other contracts. A claim on a view is checked as any other. The reads before and after, the changes and the
-  outside writes are written to the check's folder either way.
-
-`run-verify <campaign>` runs the tests in `script/verify/<campaign>/`, writes the listing (`--state`, `--type`),
-gives the checks where the batch ran (`--network`, `--local`, `--transactions`), and sorts each check's reads
-after forge. The listing, forge's results and the checks' reads go in one folder, `--out <folder>`, by default
-`tmp/<campaign>/`. Its output goes to the terminal only, as `run-script`'s and `run-batch`'s do.
+## Checking a Deploy and a Batch
 
 `verify-script <Script> --salt <salt> --network <net> [--local]` and `verify-batch <batch file> --network <net>
 [--local] --block <n>` run the checks of a deploy and of a batch, read on the node they ran on: the contracts
@@ -120,23 +95,27 @@ none ran. They name for the check, in the environment, the node, the listing of 
 batch file: for verify-script the newest the script saved, for verify-batch the one given. verify-batch first
 finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
-It names the block, and the `Transfer` logs of that execution, which it writes to `transfers.tsv`.
+It names the block, and the `Transfer` logs of that execution, which it writes to `transfers.tsv`. The listing,
+forge's results and the checks' readings go in one folder, `--out <folder>`, by default `tmp/verify/<check>/`.
+The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`test/snap/NodeCheck.sol`). Its
 test calls `checkTheDeploy(check, referenceBlock)`, which reads the node at its head, or `checkTheBatch(check,
 referenceBlock)`, which reads it at the batch's block. Each reads mainnet at the reference block, a block of the
-fork-block registry, and compares the two (`DeploymentCheckLib.checkAt`):
+fork-block registry before the activity began, and compares the two (`DeploymentCheckLib.checkAt`):
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the transfers
   logged. A proxy on a pauser is read on the implementation it ran before its pause. An entry of a mapping at an
-  address no reading names is not seen.
-- **What it requires.** Each storage value and account fact that differs is claimed, as `end`'s claims are; every
-  other is the same at both blocks. A view's answer may differ unclaimed: it also reads the block's time and other
-  contracts, such as an oracle, which move between two blocks with nothing written. A claim on a view is checked as
-  any other: its value, and that it changed. Each transfer logged of a token under the prefix, or into or out of a
-  proxy under it or one of the check's accounts, is one the check expects; each one it expects is logged.
+  address no reading names is not seen. `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a
+  file.
+- **What it requires.** Each storage value and account fact that differs is claimed: a value it ends with, the
+  block time, an increase, a revert, or a change with its reason. Every other is the same at both blocks. A view's
+  answer may differ unclaimed: it also reads the block's time and other contracts, such as an oracle, which move
+  between two blocks with nothing written. A claim on a view is checked as any other: its value, and that it
+  changed. A claim that covers nothing fails. Each transfer logged of a token under the prefix, or into or out of
+  a proxy under it or one of the check's accounts, is one the check expects; each one it expects is logged.
 - **The code, for a deploy.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's code
   of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check.

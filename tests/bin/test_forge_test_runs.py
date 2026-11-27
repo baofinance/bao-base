@@ -435,197 +435,11 @@ def test_a_clean_run_prints_no_summary(tmp_path):
     assert "re-run" not in seen["stderr"] and "provider" not in seen["stderr"], seen["stderr"]
 
 
-# ── the campaign run: bin/run-verify ──
-
-# a campaign is named by its folder in script/verify/
-_NAME = "gold-emptying-executed"
-_CAMPAIGN = f"script/verify/{_NAME}"
-# the folder a campaign run writes its files in when --out names none: tmp/, then the campaign's name
-_FOLDER = f"tmp/{_NAME}"
-_PASSED = _results(**{f"{_CAMPAIGN}/Gold.t.sol:Gold": {"test_a()": None}})
-_HASH_A = "0x" + "a" * 64
-_HASH_B = "0x" + "b" * 64
-_STATE = {"proxies": {"GOLD::pool": {"address": "0x00000000000000000000000000000000000000A1"}}, "implementations": {}}
-
-
-def _campaign(
-    tmp_path: pathlib.Path,
-    arguments: list[str],
-    results: dict | None = _PASSED,
-    check: dict[str, list[str]] | None = None,
-    name: str = _NAME,
-    **stub: object,
-) -> dict:
-    """Run bin/run-verify on the campaign `name`, then `arguments`, with the campaign's folder and a state file
-    `state.json` in the working directory, and a stub forge that writes `results` and, with `check`, a check's
-    reads; what forge was called with each time as "calls" (none when the run stopped before forge), and the run's
-    status, output and working directory."""
-    stub_dir = tmp_path / "stub"
-    stub_dir.mkdir(parents=True, exist_ok=True)
-    (stub_dir / "forge").write_text(_STUB_FORGE)
-    (stub_dir / "forge").chmod(0o755)
-    record = tmp_path / "campaign.json"
-    work = tmp_path / "work"
-    (work / _CAMPAIGN).mkdir(parents=True, exist_ok=True)
-    (work / "state.json").write_text(json.dumps(_STATE))
-    env = {name: value for name, value in os.environ.items() if name not in _INVARIANT_SETTINGS}
-    env["PATH"] = f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
-    env["STUB_FORGE_RECORD"] = str(record)
-    env["STUB_FORGE_STATUS"] = str(stub.get("status", 0))
-    env["STUB_FORGE_RERUN_STATUS"] = str(stub.get("rerun_status", 0))
-    for variable, value in (("STUB_FORGE_RESULTS", results), ("STUB_FORGE_RERUN_RESULTS", stub.get("rerun_results"))):
-        if value is not None:
-            file = tmp_path / f"{variable}.json"
-            file.write_text(json.dumps(value))
-            env[variable] = str(file)
-    if check is not None:
-        env["STUB_FORGE_CHECK"] = json.dumps(check)
-    done = subprocess.run(
-        [sys.executable, str(_BIN / "run-verify"), name, *arguments],
-        cwd=work,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
-    return {"status": done.returncode, "stdout": done.stdout, "stderr": done.stderr, "calls": calls, "work": work}
-
-
-def test_a_campaign_run_points_forge_at_the_campaign_with_its_own_build(tmp_path):
-    # its own build: forge's cache starts afresh when the test directory differs, so a shared one would recompile
-    # every file on each switch; requests are paced for a provider that refuses a burst
-    results = f"{_FOLDER}/results.json"
-    assert forge_test_runs.command("campaign", {}, ["--match-contract", "Gold"], results=results) == [
-        "forge", "test", "-v", "--gas-limit", "18446744073709551615", "--disable-block-gas-limit",
-        "--no-dynamic-test-linking", "--deny", "never", "--out", "out/_campaign", "--cache-path", "cache/_campaign",
-        "--compute-units-per-second", "50", "--json-file", results, "--match-contract", "Gold",
-    ]  # fmt: skip
-    # the campaign is the folder its name names in script/verify/; the first argument after the name that is not
-    # the run's own is forge's
-    seen = _campaign(tmp_path, ["--match-contract", "Gold"])
-    (call,) = seen["calls"]
-    assert call["env"]["FOUNDRY_TEST"] == _CAMPAIGN
-    assert call["argv"] == forge_test_runs.command("campaign", {}, ["--match-contract", "Gold"], results=results)[1:]
-    assert seen["status"] == 0, seen["stderr"]
-
-
-@pytest.mark.parametrize("name", ["gold-emptying", _CAMPAIGN])
-def test_a_name_with_no_folder_in_script_verify_stops_the_run(tmp_path, name):
-    # a path is not a name: script/verify/ is added to it, and nothing is there
-    seen = _campaign(tmp_path, [], name=name)
-    assert seen["calls"] == []
-    assert seen["status"] != 0
-    assert f"❌ no campaign {name}: script/verify/{name} is not a folder" in seen["stderr"], seen["stderr"]
-
-
-def test_a_campaign_run_leaves_the_campaigns_tests_in(tmp_path):
-    # the test run leaves out the tests under script/, which is where a campaign's are
-    (call,) = _campaign(tmp_path, [])["calls"]
-    assert "--nmp" not in call["argv"]
-
-
-def test_a_campaign_run_prints_forges_output_and_writes_no_log(tmp_path):
-    # the caller saves the output, as it does run-script's and run-batch's, the run's own messages with it
-    seen = _campaign(tmp_path, [])
-    assert "the stub forge ran" in seen["stdout"]
-    assert list(seen["work"].rglob("*.log")) == []
-
-
-def test_out_names_the_folder_the_run_writes_its_files_in(tmp_path):
-    # forge's results, the listing and the checks' reads, all in the one folder
-    (call,) = _campaign(tmp_path, ["--out", "elsewhere/gold", "--state", "state.json"])["calls"]
-    assert call["argv"][call["argv"].index("--json-file") + 1] == "elsewhere/gold/results.json"
-    assert call["env"]["BAO_CHECK_LISTING"] == "elsewhere/gold/listing.tsv"
-    assert call["env"]["BAO_CHECK_FOLDER"] == "elsewhere/gold/checks"
-
-
-def test_a_campaign_run_that_ran_no_test_fails_saying_so(tmp_path):
-    # forge runs tests only from its test directory: a filter that matches nothing reports no tests and exits 0
-    seen = _campaign(tmp_path, ["--match-contract", "Nothing"], results={})
-    assert seen["status"] == 1
-    assert f"❌ forge ran no test in {_CAMPAIGN}: the campaign checked nothing" in seen["stderr"], seen["stderr"]
-
-
-def test_the_network_and_local_give_where_the_batch_ran(tmp_path):
-    on_mainnet = _campaign(tmp_path / "mainnet", ["--network", "mainnet"])["calls"][0]["env"]
-    on_the_node = _campaign(tmp_path / "local", ["--network", "mainnet", "--local"])["calls"][0]["env"]
-    neither = _campaign(tmp_path / "neither", [])["calls"][0]["env"]
-    assert on_mainnet["EXECUTED_ON"] == "mainnet"
-    assert on_the_node["EXECUTED_ON"] == "local"
-    assert "EXECUTED_ON" not in neither
-
-
-@pytest.mark.parametrize("arguments", [["--local"], ["--transactions", f"GOLD={_HASH_A}"]])
-def test_local_or_transactions_without_a_network_stop_the_run(tmp_path, arguments):
-    seen = _campaign(tmp_path, arguments)
-    assert seen["calls"] == []
-    assert seen["status"] == 1
-    assert "❌ --local and --transactions name where a batch ran: they need --network" in seen["stderr"]
-
-
-def test_transactions_are_given_by_name(tmp_path):
-    # one name with one transaction, another with two, in the order given
-    arguments = ["--network", "mainnet", "--transactions", f"GOLD={_HASH_A}", "--transactions"]
-    seen = _campaign(tmp_path, [*arguments, f"SILVER={_HASH_A},{_HASH_B}"])
-    env = seen["calls"][0]["env"]
-    assert env["GOLD_TRANSACTIONS"] == _HASH_A
-    assert env["SILVER_TRANSACTIONS"] == f"{_HASH_A},{_HASH_B}"
-
-
-@pytest.mark.parametrize("given", [f"GOLD={_HASH_A[:-2]}", f"GOLD={_HASH_A}g", "GOLD=", f"gold={_HASH_A}", _HASH_A])
-def test_a_transactions_value_not_a_name_and_hashes_stops_the_run(tmp_path, given):
-    seen = _campaign(tmp_path, ["--network", "mainnet", "--transactions", given])
-    assert seen["calls"] == []
-    assert seen["status"] == 1
-    assert (
-        f"❌ --transactions takes <NAME>=<hash>[,<hash>...], each hash 32 bytes in hex, not '{given}'" in seen["stderr"]
-    ), seen["stderr"]
-
-
-def test_state_files_write_the_listing_in_the_runs_folder_before_forge(tmp_path):
-    seen = _campaign(tmp_path, ["--state", "state.json"])
-    (call,) = seen["calls"]
-    assert call["env"]["BAO_CHECK_LISTING"] == f"{_FOLDER}/listing.tsv"
-    expected = forge_test_runs.deployment_snap.listing_lines([_STATE], lambda contract_type: None)
-    assert call["listing"] == "\n".join(expected) + "\n"
-
-
-def test_a_type_without_a_state_file_stops_the_run(tmp_path):
-    seen = _campaign(tmp_path, ["--type", "Pool_v1"])
-    assert seen["calls"] == []
-    assert "❌ --type adds a type to the listing --state writes: it needs --state" in seen["stderr"]
-
-
-def test_the_checks_folder_is_in_the_runs_folder_and_its_reads_are_sorted_after_forge(tmp_path):
-    # a check writes its reads in the order it read them; a folder an earlier run left is gone before forge runs
-    stale = tmp_path / "work" / _FOLDER / "checks" / "earlier"
-    stale.mkdir(parents=True)
-    reads = {"before.tsv": ["b\t2", "a\t1"], "after.tsv": ["d\t4", "c\t3"], "changes.tsv": ["z", "y"]}
-    seen = _campaign(tmp_path, ["--state", "state.json"], check=reads)
-    (call,) = seen["calls"]
-    assert call["env"]["BAO_CHECK_FOLDER"] == f"{_FOLDER}/checks"
-    assert call["checks_left"] is None
-    gold = seen["work"] / _FOLDER / "checks" / "gold"
-    assert (gold / "before.tsv").read_text() == "a\t1\nb\t2\n"
-    assert (gold / "after.tsv").read_text() == "c\t3\nd\t4\n"
-    # the changes keep the order the check found them in
-    assert (gold / "changes.tsv").read_text() == "z\ny\n"
-
-
-def test_a_campaign_run_reruns_a_provider_failure_once(tmp_path):
-    failed = _results(**{f"{_CAMPAIGN}/Gold.t.sol:Gold": {"setUp()": _A_PROVIDERS_ERROR}})
-    seen = _campaign(tmp_path, [], results=failed, status=1, rerun_results=_PASSED)
-    first, second = seen["calls"]
-    assert second["argv"] == [*first["argv"], "--match-contract", "^(Gold)$"]
-    assert seen["status"] == 0, seen["stderr"]
-    assert seen["stdout"].count("the stub forge ran") == 2
-
-
 # ── verify-script and verify-batch ───────────────────────────────────────────────────────────────────
 # Each runs from a throwaway project with a stub forge and a stub cast on PATH. The stub cast answers
 # eth_getBlockByNumber and eth_getTransactionReceipt from a node held in a file, as the real one prints them.
 
+_STATE = {"proxies": {"GOLD::pool": {"address": "0x00000000000000000000000000000000000000A1"}}, "implementations": {}}
 _SCRIPT = "EmptyMarkets_SILVER_mainnet"
 _SILVER_BATCH = f"{_SCRIPT}_2026-11-26T16:23:07Z_SILVER@harbor_multisig.json"
 _SAFE_EXECUTION = pathlib.Path(__file__).resolve().parent / "fixtures" / "safe-execution"
@@ -684,12 +498,16 @@ def _verify_run(
     node: dict | None = None,
     results: dict | None = None,
     bao_base_state: bool = False,
+    readings: dict[str, list[str]] | None = None,
+    status: int = 0,
+    rerun_results: dict | None = None,
 ) -> dict:
     """Run bin/<command> with `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
     its node's state folders, `batches` in the node's batch folder (name to content, saved in the order given), and,
-    with `bao_base_state`, bao-base's state file at lib/bao-base. The stub forge writes `results`, by default one test of
-    the command's check passed; the stub cast answers from `node`. What forge and cast were called with, and the run's
-    status, output and working directory."""
+    with `bao_base_state`, bao-base's state file at lib/bao-base. The stub forge exits with `status` on its first call,
+    writes `results`, by default one test of the command's check passed, and `rerun_results` from its second call on,
+    and, with `readings`, a check's readings, a file each; the stub cast answers from `node`. What forge and cast were
+    called with, and the run's status, output and working directory."""
     work = tmp_path / "work"
     (work / "script" / "verify").mkdir(parents=True, exist_ok=True)
     for folder in (work / "deployments" / "mainnet", work / "deployments" / "local" / "mainnet"):
@@ -718,9 +536,16 @@ def _verify_run(
         PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}",
         STUB_FORGE_RECORD=str(tmp_path / "forge.json"),
         STUB_FORGE_RESULTS=str(results_file),
+        STUB_FORGE_STATUS=str(status),
         STUB_CAST_RECORD=str(tmp_path / "cast.json"),
         STUB_NODE=str(tmp_path / "node.json"),
     )
+    if rerun_results is not None:
+        rerun_file = tmp_path / "rerun-results.json"
+        rerun_file.write_text(json.dumps(rerun_results))
+        env["STUB_FORGE_RERUN_RESULTS"] = str(rerun_file)
+    if readings is not None:
+        env["STUB_FORGE_CHECK"] = json.dumps(readings)
     done = subprocess.run(
         [sys.executable, str(_BIN / command), *arguments],
         cwd=work,
@@ -732,10 +557,74 @@ def _verify_run(
     record, cast_record = tmp_path / "forge.json", tmp_path / "cast.json"
     calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
     casts = [json.loads(line) for line in cast_record.read_text().splitlines()] if cast_record.exists() else []
-    return {"status": done.returncode, "stderr": done.stderr, "calls": calls, "casts": casts, "work": work}
+    return {
+        "status": done.returncode,
+        "stdout": done.stdout,
+        "stderr": done.stderr,
+        "calls": calls,
+        "casts": casts,
+        "work": work,
+    }
 
 
 _ON_THE_NODE = ["--salt", "harbor_v1", "--network", "mainnet", "--local"]
+
+
+def test_a_verify_run_has_its_own_build_and_paces_its_requests():
+    # its own build: forge's cache starts afresh when the test directory differs, so a shared one would recompile
+    # every file on each switch; requests are paced for a provider that refuses a burst; the tests under script/ are
+    # left in, as the checks are there
+    results = f"tmp/verify/{_SCRIPT}_Deploy/results.json"
+    assert forge_test_runs.command("verify", {}, ["--match-contract", "X"], results=results) == [
+        "forge", "test", "-v", "--gas-limit", "18446744073709551615", "--disable-block-gas-limit",
+        "--no-dynamic-test-linking", "--deny", "never", "--out", "out/_verify", "--cache-path", "cache/_verify",
+        "--compute-units-per-second", "50", "--json-file", results, "--match-contract", "X",
+    ]  # fmt: skip
+
+
+def test_verify_script_prints_forges_output_and_writes_no_log(tmp_path):
+    # the caller saves the output, as it does run-script's and run-batch's, the run's own messages with it
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE])
+    assert "the stub forge ran" in seen["stdout"]
+    assert list(seen["work"].rglob("*.log")) == []
+
+
+def test_verify_scripts_out_names_the_folder_its_files_go_in(tmp_path):
+    # forge's results, the listing and the checks' readings, all in the one folder
+    (call,) = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE, "--out", "elsewhere/silver"])["calls"]
+    assert call["argv"][call["argv"].index("--json-file") + 1] == "elsewhere/silver/results.json"
+    assert call["env"]["BAO_CHECK_LISTING"] == "elsewhere/silver/listing.tsv"
+    assert call["env"]["BAO_CHECK_FOLDER"] == "elsewhere/silver/checks"
+
+
+def test_verify_script_sorts_each_checks_readings_after_forge(tmp_path):
+    # a check writes its readings in the order it read them; a folder an earlier run left is gone before forge runs
+    folder = f"tmp/verify/{_SCRIPT}_Deploy"
+    (tmp_path / "work" / folder / "checks" / "earlier").mkdir(parents=True)
+    reads = {"before.tsv": ["b\t2", "a\t1"], "after.tsv": ["d\t4", "c\t3"], "changes.tsv": ["z", "y"]}
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=reads)
+
+    (call,) = seen["calls"]
+    assert call["checks_left"] is None
+    gold = seen["work"] / folder / "checks" / "gold"
+    assert (gold / "before.tsv").read_text() == "a\t1\nb\t2\n"
+    assert (gold / "after.tsv").read_text() == "c\t3\nd\t4\n"
+    # the changes keep the order the check found them in
+    assert (gold / "changes.tsv").read_text() == "z\ny\n"
+
+
+def test_verify_script_reruns_a_provider_failure_once(tmp_path):
+    suite = f"script/verify/emptying/Silver.t.sol:{_SCRIPT}_Deploy"
+    failed = _results(**{suite: {"setUp()": _A_PROVIDERS_ERROR}})
+    passed = _results(**{suite: {"test_a()": None}})
+    seen = _verify_run(
+        tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results=failed, status=1, rerun_results=passed
+    )
+
+    first, second = seen["calls"]
+    assert second["argv"] == [*first["argv"], "--match-contract", f"^({_SCRIPT}_Deploy)$"]
+    assert seen["status"] == 0, seen["stderr"]
+    assert seen["stdout"].count("the stub forge ran") == 2
 
 
 def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):

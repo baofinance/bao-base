@@ -9,8 +9,8 @@ The work has two parts. The listing says what to read, and where each value a wr
 on the state files and the build, never on a block: each proxy and implementation the state files name, and for each
 implementation's type, and each type `--type` names, its views and storage values, from what `forge inspect` prints.
 forge lays out ERC-7201 namespaced fields there too, at their slots. bao-base's DeploymentSnapLib then reads at the
-block, in the forge script script/snap/DumpSnap.s.sol: it says what each reading is. DeploymentDiffLib names a batch's
-writes from the same lines.
+block, in the forge script script/snap/DumpSnap.s.sol: it says what each reading is. The checks of a deploy and of a
+batch read through it too (DeploymentCheckLib).
 
 The listing's lines are tab-separated:
 - `proxy <key> <address>` and `implementation <address> <type>`, from every state file given;

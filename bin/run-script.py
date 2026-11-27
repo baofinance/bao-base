@@ -380,13 +380,12 @@ def main() -> None:
     elapsed = int(time.monotonic() - started)
     _banner(["  COMPLETE", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
 
-    # The transactions this run sent, for a check of the deploy where it ran.
+    # The transactions this run sent, for a person to look at (`cast receipt`).
     if invocation.broadcast:
         folder = Path(forge_config(Path.cwd())["broadcast"]) / invocation.script_path.name / chain_id
         sent = deploy_transactions(folder, since_ms)
         if sent:
-            listed = ",".join(sent)
-            print(f"\n  Deploy transactions: {listed}   (for a check: --transactions <NAME>={listed})", file=sys.stderr)
+            print(f"\n  Deploy transactions: {','.join(sent)}", file=sys.stderr)
         else:
             print(
                 f"\n  Deploy transactions: none: forge recorded no transaction of this run in {folder}", file=sys.stderr

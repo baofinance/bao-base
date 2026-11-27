@@ -109,17 +109,6 @@ contract SnapHarness {
         return DeploymentSnapLib.read(listing, prefix, extraKnown, _slotAt);
     }
 
-    /// The readings with the pauses given, at the targets' proxies.
-    function readGiven(
-        string memory listing,
-        string memory prefix,
-        DeploymentSnapLib.Pause[] memory given
-    ) external returns (DeploymentSnapLib.Reading[] memory) {
-        DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(listing);
-        (DeploymentSnapLib.Target[] memory found, ) = DeploymentSnapLib.targets(parsed, prefix, given, _slotAt);
-        return DeploymentSnapLib.readings(parsed, found, DeploymentSnapLib.proxiesOf(found), true);
-    }
-
     function implementationBeforePause(address proxy) external returns (address before, uint256 pausedAt) {
         (before, pausedAt) = DeploymentSnapLib.implementationBeforePause(proxy, _slotAt);
     }
@@ -612,24 +601,6 @@ contract DeploymentSnapLibTest is Test {
             _value(readings, "GOLD::peer", "ERC-1967 implementation before the pause"),
             string.concat(vm.toString(target), " (SnapTarget), paused at block 2234")
         );
-    }
-
-    function test_aGivenPauseIsUsedWithoutReadingTheHistory() public {
-        // A pause the caller gives, as a check takes one from the batch's own writes, is used as given: the slot's
-        // history is not read.
-        DeploymentSnapLib.Pause[] memory given = new DeploymentSnapLib.Pause[](1);
-        given[0] = DeploymentSnapLib.Pause(paused, target, 0, true);
-        vm.store(paused, bytes32(uint256(5)), bytes32(uint256(77)));
-        uint256 start = SnapHarness(harness).historyReads();
-
-        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readGiven(_listing(), "GOLD::", given);
-
-        assertEq(SnapHarness(harness).historyReads(), start);
-        assertEq(
-            _value(readings, "GOLD::paused", "ERC-1967 implementation before the pause"),
-            string.concat(vm.toString(target), " (SnapTarget), paused by the batch")
-        );
-        assertEq(_value(readings, "GOLD::paused", "stored()"), "77");
     }
 
     function test_aSlotHistoryThatDisagreesWithTheForkStopsTheRead() public {

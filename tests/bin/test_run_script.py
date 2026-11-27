@@ -739,7 +739,7 @@ def test_a_dry_run_lists_its_batches_for_review_with_no_next_step(project, monke
         ], printed
 
 
-# ── main: the deploy's transactions, for a check where it ran ─────────────────────────────────────
+# ── main: the deploy's transactions, for a person to look at ──────────────────────────────────────
 
 _DEPLOYED = ("0x" + "a" * 64, "0x" + "b" * 64)
 
@@ -749,16 +749,13 @@ def _deploy_lines(printed):
 
 
 @pytest.mark.parametrize("arguments", [["--local"], ["--account", "deployer"]])
-def test_a_broadcast_prints_the_deploys_transactions_for_a_check(project, monkeypatch, capsys, arguments):
-    # forge's record of the run names them in the order sent; they print comma-separated, as run-verify's
-    # --transactions takes them. On a local node and on a network.
+def test_a_broadcast_prints_the_deploys_transactions(project, monkeypatch, capsys, arguments):
+    # forge's record of the run names them in the order sent; they print comma-separated, for `cast receipt`. On a
+    # local node and on a network.
     project.recorded = _DEPLOYED
     _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", *arguments)
 
-    listed = ",".join(_DEPLOYED)
-    assert _deploy_lines(capsys.readouterr().err) == [
-        f"  Deploy transactions: {listed}   (for a check: --transactions <NAME>={listed})"
-    ]
+    assert _deploy_lines(capsys.readouterr().err) == [f"  Deploy transactions: {','.join(_DEPLOYED)}"]
 
 
 def test_the_record_is_read_from_the_broadcast_folder_forge_resolves(project, monkeypatch, capsys):
@@ -766,10 +763,7 @@ def test_the_record_is_read_from_the_broadcast_folder_forge_resolves(project, mo
     project.recorded = _DEPLOYED
     _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    listed = ",".join(_DEPLOYED)
-    assert _deploy_lines(capsys.readouterr().err) == [
-        f"  Deploy transactions: {listed}   (for a check: --transactions <NAME>={listed})"
-    ]
+    assert _deploy_lines(capsys.readouterr().err) == [f"  Deploy transactions: {','.join(_DEPLOYED)}"]
 
 
 def test_a_record_an_earlier_run_left_is_not_this_runs(project, tmp_path, monkeypatch, capsys):
