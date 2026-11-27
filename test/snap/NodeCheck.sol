@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MIT
+pragma solidity >=0.8.28 <0.9.0;
+
+import {BaoForkTest} from "@bao-test/BaoForkTest.sol";
+import {DeploymentCheckLib} from "@bao-test/snap/DeploymentCheckLib.sol";
+import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
+import {DeployedCodeLib} from "@bao-test/snap/DeployedCodeLib.sol";
+
+/// @title NodeCheck
+/// @notice The check of a deploy, or of a Safe batch, read on the node it ran on: the state at one block of the node
+///         against the state at a reference block of the fork-block registry, read on mainnet. A check deploys, builds
+///         and executes nothing.
+/// @dev verify-script runs a script's `<Script>_Deploy`, and verify-batch a batch's `<Script>_Batch`
+///      (bin/forge_test_runs.py), each in `script/verify/`, each naming in the environment what the check reads. A
+///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`
+///      or `checkTheBatch` with the readings it expects to differ (DeploymentCheckLib's claims). The check ends on the
+///      block it checked, for the test to read more there.
+///      The node's fork is at a block no registry holds, so it is taken by the cheatcode.
+abstract contract NodeCheck is BaoForkTest {
+    /// What verify-script and verify-batch name in the environment besides the listing and the folder
+    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block a batch ran in; and the
+    /// file of the `Transfer` logs of its execution there.
+    string internal constant NODE = "BAO_CHECK_NODE";
+    string internal constant BATCH_FILE = "BAO_CHECK_BATCH_FILE";
+    string internal constant BLOCK = "BAO_CHECK_BLOCK";
+    string internal constant TRANSFERS = "BAO_CHECK_TRANSFERS";
+
+    error TransferLineNotRead(string line);
+    error CodeNotTheBuilds(string report);
+
+    // ── the inputs ────────────────────────────────────────────────────────────────────────────────
+
+    /// The node the deploy or the batch ran on, by its foundry.toml alias.
+    function _node() internal view virtual returns (string memory) {
+        return vm.envString(NODE);
+    }
+
+    /// The listing of the deployment's contracts, written from the node's state files.
+    function _listing() internal view virtual returns (string memory) {
+        return vm.readFile(vm.envString(DeploymentCheckLib.LISTING));
+    }
+
+    /// The folder the checks write their files to, each in a folder of its own in it.
+    function _checksFolder() internal view virtual returns (string memory) {
+        return vm.envString(DeploymentCheckLib.FOLDER);
+    }
+
+    /// The content of the batch file: for a deploy, the newest the script saved; for a batch, the one executed.
+    function _batch() internal view virtual returns (string memory) {
+        return vm.readFile(vm.envString(BATCH_FILE));
+    }
+
+    /// The block the batch ran in.
+    function _batchBlock() internal view virtual returns (uint256) {
+        return vm.envUint(BLOCK);
+    }
+
+    /// The transfers the batch's execution logged.
+    function _transfersLogged() internal view virtual returns (DeploymentCheckLib.Transfer[] memory) {
+        return transfersOf(vm.readFile(vm.envString(TRANSFERS)));
+    }
+
+    // ── the checks ────────────────────────────────────────────────────────────────────────────────
+
+    /// Checks the deploy at the node's head against `referenceBlock`: each implementation the batch file installs is
+    /// the build's code of the type the listing names it by, and every reading `check` makes that differs is claimed.
+    /// A deploy is expected to make no transfer. The code is checked first, and a failure of it stops the check.
+    function checkTheDeploy(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
+        uint256 head = vm.createSelectFork(_node());
+        string memory failures = installedCodeFailures(check.listing, _batch());
+        if (bytes(failures).length != 0) {
+            revert CodeNotTheBuilds(failures);
+        }
+        uint256 referencePoint = _reference(referenceBlock);
+        DeploymentCheckLib.checkAt(
+            check,
+            referencePoint,
+            head,
+            new DeploymentCheckLib.Transfer[](0),
+            _selectFork,
+            DeploymentSnapLib.implementationSlotOnChainAt
+        );
+    }
+
+    /// Checks the batch at the block it ran in against `referenceBlock`: every reading `check` makes that differs is
+    /// claimed, and each transfer the execution logged that `check` covers is one it expects.
+    function checkTheBatch(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
+        uint256 referencePoint = _reference(referenceBlock);
+        uint256 checked = vm.createFork(_node(), _batchBlock());
+        DeploymentCheckLib.Transfer[] memory logged = _transfersLogged();
+        DeploymentCheckLib.checkAt(
+            check,
+            referencePoint,
+            checked,
+            logged,
+            _selectFork,
+            DeploymentSnapLib.implementationSlotOnChainAt
+        );
+    }
+
+    /// What is wrong with each implementation the batch `batch` installs, as the build's code of the type `listing`
+    /// names it by, a line each; "" when nothing is.
+    function installedCodeFailures(string memory listing, string memory batch) internal view returns (string memory) {
+        DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(listing);
+        address[] memory implementations = DeployedCodeLib.installed(batch);
+        string memory failures = "";
+        for (uint256 i = 0; i < implementations.length; ++i) {
+            (bool named, string memory contractType) = DeploymentSnapLib.typeOf(parsed, implementations[i]);
+            string memory failure = named
+                ? DeployedCodeLib.failure(implementations[i], contractType)
+                : string.concat("the listing names no implementation at ", vm.toString(implementations[i]));
+            if (bytes(failure).length != 0) {
+                failures = string.concat(failures, bytes(failures).length == 0 ? "" : "\n", failure);
+            }
+        }
+        return failures;
+    }
+
+    /// The transfers of a transfers file, verify-batch's: a line each, the token, the sender, the receiver and the
+    /// amount, tab-separated. A line of other fields stops it.
+    function transfersOf(string memory text) internal pure returns (DeploymentCheckLib.Transfer[] memory transfers) {
+        string[] memory lines = vm.split(text, "\n");
+        transfers = new DeploymentCheckLib.Transfer[](lines.length);
+        uint256 count;
+        for (uint256 i = 0; i < lines.length; ++i) {
+            if (bytes(lines[i]).length == 0) {
+                continue;
+            }
+            string[] memory fields = vm.split(lines[i], "\t");
+            if (fields.length != 4) {
+                revert TransferLineNotRead(lines[i]);
+            }
+            transfers[count++] = DeploymentCheckLib.Transfer(
+                vm.parseAddress(fields[0]),
+                vm.parseAddress(fields[1]),
+                vm.parseAddress(fields[2]),
+                vm.parseUint(fields[3])
+            );
+        }
+        assembly ("memory-safe") {
+            mstore(transfers, count)
+        }
+    }
+
+    /// A fork of mainnet at `referenceBlock`, which the registry must hold, not selected.
+    function _reference(uint256 referenceBlock) private returns (uint256 forkId) {
+        return createFork("mainnet", referenceBlock);
+    }
+
+    function _selectFork(uint256 forkId) private {
+        vm.selectFork(forkId);
+    }
+}

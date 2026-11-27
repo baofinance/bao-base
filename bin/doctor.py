@@ -927,9 +927,11 @@ def inline_config_problems(repo_root: Path) -> list[str]:
 
 # a fork cheatcode, or BaoForkTest's wrapper over it, given the endpoint's name as a literal
 _FORK_ENDPOINT = re.compile(r'\b(?:(?:createSelectFork|createFork)(?:AtTransaction)?|rpcUrl)\(\s*"(?P<name>[^"]*)"')
-# bao-base's test helpers, compiled into every project's tests, by their paths inside bao-base:
-# BaoForkTest.forkMainnetWithBaoFactory names its endpoint here, and BaoForkTest's fork wrappers end in the cheatcode
-_INHERITED_FORK_HELPERS = (PurePath("test/BaoForkTest.sol"),)
+# bao-base's test helpers, compiled into a project's tests and checks, by their paths inside bao-base:
+# BaoForkTest.forkMainnetWithBaoFactory names its endpoint here, and BaoForkTest's fork wrappers end in the cheatcode;
+# NodeCheck names the endpoint of its reference block, and forks the node a check reads by the cheatcode, at a block
+# no registry holds
+_INHERITED_FORK_HELPERS = (PurePath("test/BaoForkTest.sol"), PurePath("test/snap/NodeCheck.sol"))
 # the most blocks and transactions a repo adds to the fork-block registry before doctor complains: each is a cache of
 # its own, fetched from the provider on every machine's first run, and a burst of requests from every suite forking at it
 _FORK_POSITIONS_LIMIT = 8
@@ -991,9 +993,10 @@ def fork_cheatcode_problems(repo_root: Path, bao_base_root: Path | None) -> list
     """Forks taken by a cheatcode in the test directory: `vm.createSelectFork`, `vm.createFork` and `vm.rollFork`,
     `_vm.` included. A fork in test code goes through BaoForkTest's createFork or createSelectFork, which take it at
     a block or transaction the repo's fork-block registry holds and refuse any other; the cheatcode takes it at any
-    block, registered or not. BaoForkTest's own wrappers, which end in the cheatcode, are left out, and so is
-    script/: a campaign meets the chain's head, or a capture's block, by the cheatcode. Returns one block listing
-    each line, or [] when every fork in the test directory goes through BaoForkTest."""
+    block, registered or not. BaoForkTest's own wrappers, which end in the cheatcode, are left out, and so are
+    NodeCheck's forks of the node a check reads, and script/: a campaign meets the chain's head, or a capture's
+    block, by the cheatcode. Returns one block listing each line, or [] when every fork in the test directory goes
+    through BaoForkTest."""
     found: list[str] = []
     for path in _test_files(repo_root, bao_base_root):
         shown = path.relative_to(repo_root).as_posix()

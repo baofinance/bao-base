@@ -103,6 +103,8 @@ contract CheckToken {
 /// Calls the library externally, so a test can expect its reverts, and answers the history of each proxy's
 /// implementation slot in place of the chain: one value before a block, another from it on.
 contract CheckHarness {
+    Vm private constant _vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
     struct Change {
         bytes32 before;
         bytes32 afterwards;
@@ -126,6 +128,20 @@ contract CheckHarness {
 
     function end(DeploymentCheckLib.Check memory check) external returns (Vm.Log[] memory) {
         return DeploymentCheckLib.end(check, _slotAt);
+    }
+
+    /// The check at two points, the points snapshots of the test's state.
+    function checkAt(
+        DeploymentCheckLib.PointCheck memory check,
+        uint256 referencePoint,
+        uint256 checked,
+        DeploymentCheckLib.Transfer[] memory found
+    ) external {
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, found, _revertTo, _slotAt);
+    }
+
+    function _revertTo(uint256 point) internal {
+        _vm.revertToState(point);
     }
 
     function _slotAt(address proxy, uint256 blockNumber) internal returns (bytes32) {
@@ -751,6 +767,439 @@ contract DeploymentCheckLibTest is Test {
         for (uint256 i = 0; i < files.length; ++i) {
             assertFalse(vm.contains(vm.readFile(string.concat(folder, "/", files[i])), "marker"));
         }
+    }
+}
+
+/// The check at two points, each read and nothing executed: the readings of the proxies under the prefix, views and
+/// storage, compared between a reference point and the point checked, every change claimed; and the transfers found,
+/// each into or out of a proxy under the prefix or an account, expected. The points are snapshots of the test's state.
+contract DeploymentCheckLibAtTwoPointsTest is Test {
+    address private constant MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
+    string private constant REASON = "the batch resets it";
+
+    address private harness;
+    address private poolImplementation;
+    address private tokenImplementation;
+    address private pool;
+    address private token;
+    address private outsideToken;
+    address private alice = makeAddr("alice");
+    address private bob = makeAddr("bob");
+
+    function setUp() public {
+        vm.roll(100);
+        harness = address(new CheckHarness());
+        poolImplementation = address(new CheckPool());
+        tokenImplementation = address(new CheckToken());
+        pool = address(new BaoERC1967Proxy(poolImplementation, ""));
+        token = address(new BaoERC1967Proxy(tokenImplementation, ""));
+        outsideToken = address(new CheckToken());
+    }
+
+    function _line(string memory head, string memory rest) private pure returns (string memory) {
+        return string.concat(head, "\t", rest, "\n");
+    }
+
+    function _view(
+        string memory contractType,
+        string memory signature,
+        string memory rest
+    ) private pure returns (string memory) {
+        string memory head = string.concat("view\t", contractType, "\t", signature);
+        bytes4 selector = bytes4(keccak256(bytes(signature)));
+        return _line(string.concat(head, "\t", vm.toString(abi.encodePacked(selector))), rest);
+    }
+
+    /// The listing: the pool and the token under GOLD::, their views (the pool's `stamp()` only when `withStamp`), and
+    /// their storage.
+    function _listing(bool withStamp) private view returns (string memory listing) {
+        listing = string.concat(
+            _line("proxy\tGOLD::pool", vm.toString(pool)),
+            _line("proxy\tGOLD::token", vm.toString(token)),
+            _line(string.concat("implementation\t", vm.toString(poolImplementation)), "CheckPool"),
+            _line(string.concat("implementation\t", vm.toString(tokenImplementation)), "CheckToken")
+        );
+        listing = string.concat(listing, _view("CheckPool", "count()", "none\tuint"));
+        if (withStamp) {
+            listing = string.concat(listing, _view("CheckPool", "stamp()", "none\tuint"));
+        }
+        listing = string.concat(
+            listing,
+            _view("CheckPool", "fails()", "none\tuint"),
+            _view("CheckToken", "balanceOf(address)", "address\tuint"),
+            _view("CheckToken", "totalSupply()", "none\tuint")
+        );
+        listing = string.concat(
+            listing,
+            _line(string.concat("storage\tCheckPool\tcount\t", vm.toString(bytes32(0))), "0\t32\tuint"),
+            _line(string.concat("storage\tCheckPool\tstamp\t", vm.toString(bytes32(uint256(1)))), "0\t32\tuint"),
+            _line(
+                string.concat("entry\tCheckToken\tbalanceOf[{}]\t", vm.toString(bytes32(0))),
+                "address\t0\t0\t32\tuint"
+            ),
+            _line(string.concat("storage\tCheckToken\ttotalSupply\t", vm.toString(bytes32(uint256(1)))), "0\t32\tuint")
+        );
+    }
+
+    function _pointCheck(
+        string memory listing,
+        DeploymentCheckLib.Claim[] memory claims,
+        DeploymentCheckLib.Transfer[] memory transfers,
+        string memory folder
+    ) private pure returns (DeploymentCheckLib.PointCheck memory) {
+        address[] memory accounts = new address[](1);
+        accounts[0] = MULTISIG;
+        return
+            DeploymentCheckLib.PointCheck(
+                listing,
+                "GOLD::",
+                new address[](0),
+                claims,
+                accounts,
+                transfers,
+                string.concat("tmp/check/at/", folder)
+            );
+    }
+
+    function _claims(
+        DeploymentCheckLib.Claim memory a,
+        DeploymentCheckLib.Claim memory b,
+        DeploymentCheckLib.Claim memory c
+    ) private pure returns (DeploymentCheckLib.Claim[] memory claims) {
+        claims = new DeploymentCheckLib.Claim[](3);
+        (claims[0], claims[1], claims[2]) = (a, b, c);
+    }
+
+    function _none() private pure returns (DeploymentCheckLib.Claim[] memory) {
+        return new DeploymentCheckLib.Claim[](0);
+    }
+
+    function _noTransfers() private pure returns (DeploymentCheckLib.Transfer[] memory) {
+        return new DeploymentCheckLib.Transfer[](0);
+    }
+
+    function _transfers(
+        DeploymentCheckLib.Transfer memory a
+    ) private pure returns (DeploymentCheckLib.Transfer[] memory transfers) {
+        transfers = new DeploymentCheckLib.Transfer[](1);
+        transfers[0] = a;
+    }
+
+    function _transfers(
+        DeploymentCheckLib.Transfer memory a,
+        DeploymentCheckLib.Transfer memory b
+    ) private pure returns (DeploymentCheckLib.Transfer[] memory transfers) {
+        transfers = new DeploymentCheckLib.Transfer[](2);
+        (transfers[0], transfers[1]) = (a, b);
+    }
+
+    function _shown(DeploymentCheckLib.Transfer memory transfer) private pure returns (string memory) {
+        return
+            string.concat(
+                vm.toString(transfer.token),
+                "\t",
+                vm.toString(transfer.from),
+                " -> ",
+                vm.toString(transfer.to),
+                "\t",
+                vm.toString(transfer.amount)
+            );
+    }
+
+    function _expectFailure(string memory report) private {
+        vm.expectRevert(abi.encodeWithSelector(DeploymentCheckLib.ClaimsFailed.selector, report));
+    }
+
+    /// The pool's count moved from `from` to `to`, each a point.
+    function _countMoved(uint256 from, uint256 to) private returns (uint256 referencePoint, uint256 checked) {
+        CheckPool(pool).setCount(from);
+        referencePoint = vm.snapshotState();
+        CheckPool(pool).setCount(to);
+        checked = vm.snapshotState();
+    }
+
+    // ── the readings ──────────────────────────────────────────────────────────────────────────────
+
+    function test_checkAt_aChangeItsClaimsCoverPasses() public {
+        // The pool's count, read as its view, as the view that returns it, and as its storage, each claimed.
+        (uint256 referencePoint, uint256 checked) = _countMoved(5, 7);
+        DeploymentCheckLib.Claim[] memory claims = _claims(
+            DeploymentCheckLib.becomes("GOLD::pool", "count()", uint256(7)),
+            DeploymentCheckLib.becomes("GOLD::pool", "count", uint256(7)),
+            DeploymentCheckLib.becomes("GOLD::pool", "fails()", "7")
+        );
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "covered"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_anUnclaimedChangeFails() public {
+        // Each reading that differs between the points and no claim covers is listed: the views, then the storage.
+        (uint256 referencePoint, uint256 checked) = _countMoved(5, 7);
+
+        _expectFailure(
+            string.concat(
+                "unclaimed: GOLD::pool\tcount()\t5 -> 7\n",
+                "unclaimed: GOLD::pool\tfails()\t5 -> 7\n",
+                "unclaimed: GOLD::pool\tcount\t5 -> 7"
+            )
+        );
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _noTransfers(), "unclaimed"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_aClaimCoveringNothingFails() public {
+        // A claim of a change the points do not differ by fails: here they are the same state.
+        CheckPool(pool).setCount(5);
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Claim[] memory claims = new DeploymentCheckLib.Claim[](1);
+        claims[0] = DeploymentCheckLib.becomes("GOLD::pool", "count()", uint256(5));
+
+        _expectFailure("claimed nothing: GOLD::pool\tcount()");
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "claimed-nothing"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_aWrongValueFails() public {
+        (uint256 referencePoint, uint256 checked) = _countMoved(5, 7);
+        DeploymentCheckLib.Claim[] memory claims = _claims(
+            DeploymentCheckLib.becomes("GOLD::pool", "count()", uint256(8)),
+            DeploymentCheckLib.changes("GOLD::pool", "count", REASON),
+            DeploymentCheckLib.changes("GOLD::pool", "fails()", REASON)
+        );
+
+        _expectFailure("wrong: GOLD::pool\tcount(): expected 8, found 5 -> 7");
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "wrong"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_increasesByIsMeasuredFromTheReference() public {
+        // An increase is the value at the point checked less the value at the reference; another amount fails.
+        (uint256 referencePoint, uint256 checked) = _countMoved(3, 5);
+        DeploymentCheckLib.Claim[] memory claims = _claims(
+            DeploymentCheckLib.increasesBy("GOLD::pool", "count()", 2),
+            DeploymentCheckLib.increasesBy("GOLD::pool", "count", 2),
+            DeploymentCheckLib.increasesBy("GOLD::pool", "fails()", 2)
+        );
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "increases"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+
+        claims[0] = DeploymentCheckLib.increasesBy("GOLD::pool", "count()", 3);
+        _expectFailure("wrong: GOLD::pool\tcount(): expected an increase by 3, found 3 -> 5");
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "increases-wrong"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_theBlockTimeIsTheCheckedPoints() public {
+        // The time the claim names is the point checked's, not the reference's.
+        vm.warp(1_700_000_000);
+        uint256 referencePoint = vm.snapshotState();
+        vm.warp(1_700_000_600);
+        CheckPool(pool).touch();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Claim[] memory claims = _claims(
+            DeploymentCheckLib.becomesTheBlockTime("GOLD::pool", "stamp()"),
+            DeploymentCheckLib.becomesTheBlockTime("GOLD::pool", "stamp"),
+            DeploymentCheckLib.reverts(
+                "GOLD::pool",
+                "fails()",
+                abi.encodeWithSelector(CheckPool.Empty.selector, 1_700_000_600)
+            )
+        );
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "block-time"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_aStorageOnlyChangeIsAChange() public {
+        // The stamp, with no view in the listing to read it, still differs in storage.
+        CheckPool(pool).setCount(1);
+        vm.warp(1_700_000_000);
+        uint256 referencePoint = vm.snapshotState();
+        CheckPool(pool).touch();
+        uint256 checked = vm.snapshotState();
+
+        _expectFailure("unclaimed: GOLD::pool\tstamp\t0 -> 1700000000");
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(false), _none(), _noTransfers(), "storage-only"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+    }
+
+    function test_checkAt_writesTheReadingsAtBothPointsAndTheChanges() public {
+        // Each file is written over a marker this run puts there first, so what is read back is this run's.
+        string memory folder = "tmp/check/at/files";
+        vm.createDir(folder, true);
+        string[3] memory names = ["before.tsv", "after.tsv", "changes.tsv"];
+        for (uint256 i = 0; i < names.length; ++i) {
+            vm.writeFile(string.concat(folder, "/", names[i]), "marker");
+        }
+        (uint256 referencePoint, uint256 checked) = _countMoved(5, 7);
+        DeploymentCheckLib.Claim[] memory claims = _claims(
+            DeploymentCheckLib.becomes("GOLD::pool", "count()", uint256(7)),
+            DeploymentCheckLib.becomes("GOLD::pool", "count", uint256(7)),
+            DeploymentCheckLib.becomes("GOLD::pool", "fails()", "7")
+        );
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _noTransfers(), "files"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+
+        assertTrue(vm.contains(vm.readFile(string.concat(folder, "/before.tsv")), "GOLD::pool\tcount()\t5"));
+        assertTrue(vm.contains(vm.readFile(string.concat(folder, "/after.tsv")), "GOLD::pool\tcount()\t7"));
+        assertTrue(
+            vm.contains(vm.readFile(string.concat(folder, "/changes.tsv")), "GOLD::pool\tcount()\t5\t7\tbecomes 7")
+        );
+        for (uint256 i = 0; i < names.length; ++i) {
+            assertFalse(vm.contains(vm.readFile(string.concat(folder, "/", names[i])), "marker"), names[i]);
+        }
+    }
+
+    // ── the transfers ─────────────────────────────────────────────────────────────────────────────
+
+    function test_checkAt_expectedTransfersFoundPass() public {
+        // None expected and none found; one; and two, beside one of an outside token between outside parties, which is
+        // not checked.
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Transfer memory paid = DeploymentCheckLib.Transfer(token, pool, MULTISIG, 3);
+        DeploymentCheckLib.Transfer memory refunded = DeploymentCheckLib.Transfer(token, MULTISIG, bob, 2);
+        DeploymentCheckLib.Transfer memory outside = DeploymentCheckLib.Transfer(outsideToken, alice, bob, 9);
+        DeploymentCheckLib.Transfer[] memory found = new DeploymentCheckLib.Transfer[](3);
+        (found[0], found[1], found[2]) = (paid, outside, refunded);
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _noTransfers(), "transfers-none"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _transfers(paid), "transfers-one"),
+            referencePoint,
+            checked,
+            _transfers(paid)
+        );
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _transfers(paid, refunded), "transfers-several"),
+            referencePoint,
+            checked,
+            found
+        );
+    }
+
+    function test_checkAt_readsTheBalancesOfEachTransfersParties() public {
+        // The token is minted to bob between the points. Bob is no address the check names, nor one a view returns:
+        // his balance is read, view and entry, because a transfer found names him.
+        uint256 referencePoint = vm.snapshotState();
+        CheckToken(token).mint(bob, 5);
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Transfer memory minted = DeploymentCheckLib.Transfer(token, address(0), bob, 5);
+        DeploymentCheckLib.Claim[] memory claims = new DeploymentCheckLib.Claim[](4);
+        claims[0] = DeploymentCheckLib.becomes(
+            "GOLD::token",
+            string.concat("balanceOf(", vm.toString(bob), ")"),
+            uint256(5)
+        );
+        claims[1] = DeploymentCheckLib.becomes(
+            "GOLD::token",
+            string.concat("balanceOf[", vm.toString(bob), "]"),
+            uint256(5)
+        );
+        claims[2] = DeploymentCheckLib.becomes("GOLD::token", "totalSupply()", uint256(5));
+        claims[3] = DeploymentCheckLib.becomes("GOLD::token", "totalSupply", uint256(5));
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), claims, _transfers(minted), "parties"),
+            referencePoint,
+            checked,
+            _transfers(minted)
+        );
+    }
+
+    function test_checkAt_anExpectedTransferNotFoundFails() public {
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Transfer memory paid = DeploymentCheckLib.Transfer(token, pool, MULTISIG, 3);
+        DeploymentCheckLib.Transfer memory refunded = DeploymentCheckLib.Transfer(token, MULTISIG, bob, 2);
+
+        _expectFailure(string.concat("expected, not transferred: ", _shown(refunded)));
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _transfers(paid, refunded), "transfer-missing"),
+            referencePoint,
+            checked,
+            _transfers(paid)
+        );
+    }
+
+    function test_checkAt_aTransferFoundNotExpectedFails() public {
+        // One out of a proxy under the prefix, one into the multisig, one of a token under the prefix between outside
+        // parties, and one expected once and found twice.
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Transfer memory fromThePool = DeploymentCheckLib.Transfer(token, pool, alice, 4);
+        DeploymentCheckLib.Transfer memory toTheMultisig = DeploymentCheckLib.Transfer(outsideToken, bob, MULTISIG, 6);
+        DeploymentCheckLib.Transfer memory ourTokenMinted = DeploymentCheckLib.Transfer(token, address(0), bob, 8);
+        DeploymentCheckLib.Transfer[] memory found = new DeploymentCheckLib.Transfer[](3);
+        (found[0], found[1], found[2]) = (fromThePool, toTheMultisig, ourTokenMinted);
+
+        _expectFailure(
+            string.concat(
+                "transferred, not expected: ",
+                _shown(fromThePool),
+                "\ntransferred, not expected: ",
+                _shown(toTheMultisig),
+                "\ntransferred, not expected: ",
+                _shown(ourTokenMinted)
+            )
+        );
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _noTransfers(), "transfer-unexpected"),
+            referencePoint,
+            checked,
+            found
+        );
+
+        _expectFailure(string.concat("transferred, not expected: ", _shown(fromThePool)));
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _transfers(fromThePool), "transfer-twice"),
+            referencePoint,
+            checked,
+            _transfers(fromThePool, fromThePool)
+        );
     }
 }
 

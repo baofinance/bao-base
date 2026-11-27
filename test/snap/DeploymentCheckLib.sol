@@ -239,6 +239,146 @@ library DeploymentCheckLib {
         }
     }
 
+    // ── the check at two points, read ─────────────────────────────────────────────────────────────
+
+    /// A token's movement, as its `Transfer` log gives it.
+    struct Transfer {
+        address token;
+        address from;
+        address to;
+        uint256 amount;
+    }
+
+    /// A check of the state at a point against the state at a reference point, each read and nothing executed: the
+    /// listing, the prefix of the proxies whose views and storage are read, addresses to read them at, the claims, the
+    /// accounts besides those proxies whose transfers are checked, the transfers expected, and the folder its files go
+    /// to.
+    struct PointCheck {
+        string listing;
+        string prefix;
+        address[] known;
+        Claim[] claims;
+        address[] accounts;
+        Transfer[] transfers;
+        string folder;
+    }
+
+    /// Checks the state at the point `checked` against the state at `referencePoint`, each moved to by `select`, a
+    /// paused proxy's earlier implementation found in the history `slotAt` gives. The proxies under the prefix are read
+    /// at both points, views and storage, at the check's addresses, those the proxies' views return at either point,
+    /// and the parties of the transfers `found`. Every reading that differs is claimed, and every claim claims a change.
+    /// Every transfer found of a token that is a proxy under the prefix, or whose sender or receiver is one or is one of
+    /// the check's accounts, is one the check expects, and every one it expects is found. The readings at both points
+    /// and the changes are written to the check's folder either way; it ends at the point checked.
+    function checkAt(
+        PointCheck memory check,
+        uint256 referencePoint,
+        uint256 checked,
+        Transfer[] memory found,
+        function(uint256) select,
+        function(address, uint256) returns (bytes32) slotAt
+    ) internal {
+        DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(check.listing);
+        DeploymentSnapLib.Pause[] memory none = new DeploymentSnapLib.Pause[](0);
+        select(referencePoint);
+        (DeploymentSnapLib.Target[] memory atReference, ) = DeploymentSnapLib.targets(
+            parsed,
+            check.prefix,
+            none,
+            slotAt
+        );
+        address[] memory known = DeploymentSnapLib.union(DeploymentSnapLib.proxiesOf(atReference), check.known);
+        known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atReference));
+        select(checked);
+        (DeploymentSnapLib.Target[] memory atChecked, ) = DeploymentSnapLib.targets(parsed, check.prefix, none, slotAt);
+        known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atChecked));
+        known = DeploymentSnapLib.union(known, _transferParties(found));
+        uint256 blockTime = block.timestamp;
+        Reads memory reads;
+        reads.afterwards = DeploymentSnapLib.readings(parsed, atChecked, known, true);
+        select(referencePoint);
+        reads.before = DeploymentSnapLib.readings(parsed, atReference, known, true);
+        select(checked);
+        DeploymentDiffLib.Diff memory nothingRecorded;
+        Judged memory judged = _judge(check.claims, parsed, nothingRecorded, new Token[](0), reads, blockTime);
+        _transferMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), found, judged);
+        _write(check.folder, reads, judged, nothingRecorded);
+        if (judged.failureCount > 0) {
+            revert ClaimsFailed(_joined(judged.failures, judged.failureCount));
+        }
+    }
+
+    /// Each transfer found of a token among `proxies`, or into or out of `proxies` or the check's accounts, that the
+    /// check does not expect, and each it expects that is not found, as a failure. A transfer found matches one
+    /// expected, once.
+    function _transferMismatches(
+        PointCheck memory check,
+        address[] memory proxies,
+        Transfer[] memory found,
+        Judged memory judged
+    ) private pure {
+        address[] memory ours = DeploymentSnapLib.union(proxies, check.accounts);
+        bool[] memory matched = new bool[](check.transfers.length);
+        for (uint256 f = 0; f < found.length; ++f) {
+            bool touchesOurs = _includes(proxies, found[f].token) ||
+                _includes(ours, found[f].from) ||
+                _includes(ours, found[f].to);
+            if (!touchesOurs) {
+                continue;
+            }
+            bool expected;
+            for (uint256 e = 0; e < check.transfers.length && !expected; ++e) {
+                if (!matched[e] && _sameTransfer(check.transfers[e], found[f])) {
+                    (matched[e], expected) = (true, true);
+                }
+            }
+            if (!expected) {
+                _fail(judged, string.concat("transferred, not expected: ", _shownTransfer(found[f])));
+            }
+        }
+        for (uint256 e = 0; e < check.transfers.length; ++e) {
+            if (!matched[e]) {
+                _fail(judged, string.concat("expected, not transferred: ", _shownTransfer(check.transfers[e])));
+            }
+        }
+    }
+
+    function _sameTransfer(Transfer memory a, Transfer memory b) private pure returns (bool) {
+        return a.token == b.token && a.from == b.from && a.to == b.to && a.amount == b.amount;
+    }
+
+    function _shownTransfer(Transfer memory transfer) private pure returns (string memory) {
+        return
+            string.concat(
+                vm.toString(transfer.token),
+                "\t",
+                vm.toString(transfer.from),
+                " -> ",
+                vm.toString(transfer.to),
+                "\t",
+                vm.toString(transfer.amount)
+            );
+    }
+
+    /// Each sender and receiver of `transfers`, once.
+    function _transferParties(Transfer[] memory transfers) private pure returns (address[] memory parties) {
+        parties = new address[](0);
+        for (uint256 t = 0; t < transfers.length; ++t) {
+            address[] memory pair = new address[](2);
+            (pair[0], pair[1]) = (transfers[t].from, transfers[t].to);
+            parties = DeploymentSnapLib.union(parties, pair);
+        }
+    }
+
+    function _includes(address[] memory accounts, address account) private pure returns (bool) {
+        for (uint256 i = 0; i < accounts.length; ++i) {
+            if (accounts[i] == account) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// The listing's implementations and the caller's.
     function _withImplementations(
         DeploymentSnapLib.Listing memory parsed,

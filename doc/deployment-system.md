@@ -121,6 +121,26 @@ finds the batch's execution in block n: on a node, the block's transactions maki
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
 It names the block, and the `Transfer` logs of that execution, which it writes to `transfers.tsv`.
 
+Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
+`<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`test/snap/NodeCheck.sol`). Its
+test calls `checkTheDeploy(check, referenceBlock)`, which reads the node at its head, or `checkTheBatch(check,
+referenceBlock)`, which reads it at the batch's block. Each reads mainnet at the reference block, a block of the
+fork-block registry, and compares the two (`DeploymentCheckLib.checkAt`):
+
+- **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
+  at the check's addresses, those the proxies' views return at either block, and the parties of the transfers
+  logged. A proxy on a pauser is read on the implementation it ran before its pause. An entry of a mapping at an
+  address no reading names is not seen.
+- **What it requires.** Each reading that differs is claimed, as `end`'s claims are; every other reading is the
+  same at both blocks. Each transfer logged of a token under the prefix, or into or out of a proxy under it or one
+  of the check's accounts, is one the check expects; each one it expects is logged.
+- **The code, for a deploy.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's code
+  of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
+  libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check.
+
+The readings at both blocks and the changes are written to the check's folder either way, and the check ends on
+the block it checked, for the test to read more there.
+
 ## Context Gates: Production vs Test
 
 The same code runs in both contexts; three gated points differ:

@@ -1915,12 +1915,14 @@ def test_fork_endpoints_count_an_entry_in_table_form_whose_url_is_an_unset_varia
 
 
 def test_fork_endpoints_include_the_helpers_a_projects_tests_inherit(tmp_path):
-    # BaoForkTest.forkMainnetWithBaoFactory names its endpoint in bao-base's test helpers, which every project's tests
-    # compile, so a project forking nowhere in its own sources still needs that entry
+    # BaoForkTest.forkMainnetWithBaoFactory and NodeCheck's reference block name their endpoint in bao-base's test
+    # helpers, which a project's tests and checks compile, so a project forking nowhere in its own sources still needs
+    # that entry
     repo = _with_rpc_endpoints(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), "")
     problems = doctor.fork_endpoint_problems(repo, _BAO_BASE)
     assert len(problems) == 1
     assert "BaoForkTest.sol:" in problems[0], problems[0]
+    assert "test/snap/NodeCheck.sol:" in problems[0], problems[0]
     assert '"mainnet"' in problems[0], problems[0]
     assert doctor.fork_endpoint_problems(_with_rpc_endpoints(repo, 'mainnet = "http://127.0.0.1:1"\n'), _BAO_BASE) == []
 
@@ -2022,11 +2024,15 @@ def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_pa
 
 
 def test_fork_cheatcodes_except_the_helpers_a_projects_tests_inherit(tmp_path):
-    # BaoForkTest's wrappers end in the cheatcode, and sit in the test directory when bao-base is the project
+    # BaoForkTest's wrappers end in the cheatcode, and NodeCheck forks the node a check reads, at a block no registry
+    # holds; both sit in the test directory when bao-base is the project
     repo = _forge_project(
         tmp_path / "host",
         _used_by_a_test_and_a_script()
-        | {"test/BaoForkTest.sol": 'contract BaoForkTest { function f() internal { vm.createFork("mainnet"); } }\n'},
+        | {
+            "test/BaoForkTest.sol": 'contract BaoForkTest { function f() internal { vm.createFork("mainnet"); } }\n',
+            "test/snap/NodeCheck.sol": "contract NodeCheck { function f() internal { vm.createFork(_node(), n); } }\n",
+        },
     )
     assert doctor.fork_cheatcode_problems(repo, repo) == []
 
