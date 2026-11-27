@@ -132,6 +132,20 @@ report would be partial.
   and BAO_CHECK_FOLDER names the folder each check writes its reads to (checks/<check>/); after forge, each
   check's reads before and after the batch are sorted, for a person to compare. A folder an earlier run left
   is removed first, so the reads in it are this run's.
+
+- verify (verify-script, verify-batch): the checks of a deploy and of a Safe batch, read on the node they ran on.
+  verify-script takes run-script's arguments, verify-batch run-batch's and the block the batch ran in. Each runs
+  the check contract named after the script, <Script>_Deploy or <Script>_Batch, wherever script/verify/ holds
+  it (FOUNDRY_TEST is script/verify), and fails unless a test ran. Its build is out/_verify and cache/_verify, for
+  the same reason as the campaign's. The node is always named, `local` with --local and the network's alias
+  without, as BAO_CHECK_NODE. The listing of the node's state file, deployments/[local/]<net>/<salt>.state.json,
+  and of bao-base's for the network when the project's lib/bao-base has one, is BAO_CHECK_LISTING; the folder of
+  each check's readings BAO_CHECK_FOLDER; the batch file BAO_CHECK_BATCH_FILE, for verify-script the newest the
+  script saved in the node's batch folder, none when it saved none. verify-batch first finds the batch's
+  execution in the block (bin/batch_execution.py), stopping before forge when the block holds none or when it
+  reverted, then names the block, BAO_CHECK_BLOCK, and the Transfer logs of the execution, written to
+  transfers.tsv, BAO_CHECK_TRANSFERS. Each run prints what it names. Its files go in --out <folder>, by default
+  tmp/verify/ and the check's name.
 """
 
 from __future__ import annotations
@@ -147,6 +161,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+import batch_execution
 import deployment_snap
 from provider_failures import reads_as_the_providers
 
@@ -169,6 +184,12 @@ CAMPAIGNS = Path("script/verify")
 
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
+# what the verify runs tell the checks besides: the node a check reads, by its foundry.toml alias; the batch file; the
+# block a batch is checked at, and the Transfer logs of its execution there
+NODE_VARIABLE = "BAO_CHECK_NODE"
+BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
+BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
+TRANSFERS_VARIABLE = "BAO_CHECK_TRANSFERS"
 
 # a --transactions value: a name, then one or more transaction hashes, comma-separated
 _TRANSACTIONS = re.compile(r"([A-Z][A-Z0-9_]*)=(0x[0-9a-fA-F]{64}(?:,0x[0-9a-fA-F]{64})*)")
@@ -183,7 +204,7 @@ def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
 def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], results: str = _TEST_RESULTS) -> list[str]:
     """The forge command the run `run` makes, with the caller's `arguments` after the run's own. The test and
     campaign runs have forge write each test's result to `results`."""
-    if run == "campaign":
+    if run in ("campaign", "verify"):
         own = [
             "forge",
             "test",
@@ -192,9 +213,9 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
             "--deny",
             "never",
             "--out",
-            "out/_campaign",
+            f"out/_{run}",
             "--cache-path",
-            "cache/_campaign",
+            f"cache/_{run}",
             "--compute-units-per-second",
             "50",
             "--json-file",
@@ -428,15 +449,171 @@ def campaign(argv: Sequence[str]) -> int:
     results = folder / "results.json"
     forge = command("campaign", environ, arguments, results=str(results))
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
-    if checks.is_dir():
-        for read in sorted(checks.glob("*/before.tsv")) + sorted(checks.glob("*/after.tsv")):
-            read.write_text("".join(f"{line}\n" for line in sorted(read.read_text().splitlines()) if line))
+    _sort_readings(checks)
     if status != 0:
         return status
-    ran = (
-        sum(len(body["test_results"]) for body in json.loads(results.read_text()).values()) if results.is_file() else 0
-    )
-    if ran == 0:
+    if _tests_ran(results) == 0:
         print(f"❌ forge ran no test in {directory}: the campaign checked nothing", file=sys.stderr, flush=True)
         return 1
     return status
+
+
+def _sort_readings(checks: Path) -> None:
+    """Sort each check's readings in `checks`, before and after, a line each, for a person to compare."""
+    if checks.is_dir():
+        for read in sorted(checks.glob("*/before.tsv")) + sorted(checks.glob("*/after.tsv")):
+            read.write_text("".join(f"{line}\n" for line in sorted(read.read_text().splitlines()) if line))
+
+
+def _tests_ran(results: Path) -> int:
+    """How many tests forge's results file `results` holds; none when forge wrote none."""
+    if not results.is_file():
+        return 0
+    return sum(len(body["test_results"]) for body in json.loads(results.read_text()).values())
+
+
+def _front_options(
+    arguments: Sequence[str], valued: Sequence[str], flags: Sequence[str]
+) -> tuple[dict[str, str], set[str], list[str]]:
+    """The options at the front of `arguments`: the last value given to each of `valued`, each of `flags` given, and
+    the arguments after them, which are forge's."""
+    values: dict[str, str] = {}
+    given: set[str] = set()
+    rest = list(arguments)
+    while rest and (rest[0] in valued or rest[0] in flags):
+        option = rest.pop(0)
+        if option in flags:
+            given.add(option)
+            continue
+        if not rest:
+            sys.exit(f"❌ {option} takes a value")
+        values[option] = rest.pop(0)
+    return values, given, rest
+
+
+def _node_state(network: str, local: bool, salt: str) -> tuple[str, Path, list[Path]]:
+    """The node a check reads, by its foundry.toml alias; the node's state folder; and the state files a check's listing
+    is written from: the node's of the salt, and bao-base's of the network when the project's bao-base has one. A node
+    state file that is not there stops the run."""
+    node = "local" if local else network
+    folder = Path("deployments") / "local" / network if local else Path("deployments") / network
+    state = folder / f"{salt}.state.json"
+    if not state.is_file():
+        sys.exit(f"❌ {state}: no such file")
+    files = [state]
+    bao_base = Path("lib") / "bao-base" / "deployments" / network / "state.json"
+    if bao_base.is_file():
+        files.append(bao_base)
+    return node, folder, files
+
+
+def _verify(
+    contract: str, environ: Mapping[str, str], folder: Path, state_files: Sequence[Path], arguments: Sequence[str]
+) -> int:
+    """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
+    files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. The run's exit
+    status, a failure when no test ran."""
+    folder.mkdir(parents=True, exist_ok=True)
+    listing = folder / "listing.tsv"
+    states = [json.loads(file.read_text()) for file in state_files]
+    listing.write_text("\n".join(deployment_snap.listing_lines(states, deployment_snap.forge_inspect)) + "\n")
+    checks = folder / "checks"
+    # a folder an earlier run left would be read as this run's
+    shutil.rmtree(checks, ignore_errors=True)
+    print(f"  listing:    {listing}, from {', '.join(map(str, state_files))}", file=sys.stderr, flush=True)
+    print(f"  readings:   {checks}", file=sys.stderr, flush=True)
+    environ = {**environ, "FOUNDRY_TEST": str(CAMPAIGNS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
+    results = folder / "results.json"
+    forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
+    status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
+    _sort_readings(checks)
+    if status != 0:
+        return status
+    if _tests_ran(results) == 0:
+        print(f"❌ forge ran no test of {contract} in {CAMPAIGNS}/: nothing was checked", file=sys.stderr, flush=True)
+        return 1
+    return status
+
+
+def verify_script(argv: Sequence[str]) -> int:
+    """`verify-script <Script> --salt <salt> --network <net> [--local] [--out <folder>] <forge arguments>`: the checks of
+    the script's deploy, the contract `<Script>_Deploy`, read on the node. The run's exit status."""
+    usage = "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--out <folder>] <forge arguments>..."
+    if not argv or argv[0].startswith("-"):
+        sys.exit(usage)
+    script = argv[0]
+    values, flags, arguments = _front_options(argv[1:], ("--salt", "--network", "--out"), ("--local",))
+    for required in ("--salt", "--network"):
+        if required not in values:
+            sys.exit(f"❌ {required} is required\n{usage}")
+    node, state_folder, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
+    contract = f"{script}_Deploy"
+    environ = {**os.environ, **invariant_settings(os.environ), NODE_VARIABLE: node}
+    print(f"verify-script {script}: {contract}, read on {node}", file=sys.stderr, flush=True)
+    # the newest batch the script saved: a dry run's and a broadcast's are both in the folder
+    saved = [path for path in (state_folder / "batch").glob("*.json") if batch_execution.script_of(path) == script]
+    if saved:
+        newest = max(saved, key=lambda path: path.stat().st_mtime_ns)
+        environ[BATCH_FILE_VARIABLE] = str(newest)
+        print(f"  batch file: {newest}", file=sys.stderr, flush=True)
+    else:
+        print(f"  batch file: none in {state_folder / 'batch'}", file=sys.stderr, flush=True)
+    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+    return _verify(contract, environ, folder, state_files, arguments)
+
+
+def verify_batch(argv: Sequence[str]) -> int:
+    """`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>`: the checks
+    of the batch, the contract `<Script>_Batch`, read on the node at the block it ran in. The run's exit status."""
+    usage = "❌ verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>..."
+    if not argv or argv[0].startswith("-"):
+        sys.exit(usage)
+    file = Path(argv[0])
+    values, flags, arguments = _front_options(argv[1:], ("--network", "--block", "--out"), ("--local",))
+    for required in ("--network", "--block"):
+        if required not in values:
+            sys.exit(f"❌ {required} is required\n{usage}")
+    if not re.fullmatch(r"[0-9]+", values["--block"]):
+        sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
+    block = int(values["--block"])
+    if not file.is_file():
+        sys.exit(f"❌ {file}: no such file")
+    script = batch_execution.script_of(file)
+    if script is None:
+        sys.exit(f"❌ {file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json")
+    content = json.loads(file.read_text())
+    salt = content.get("meta", {}).get("name")
+    if not salt:
+        sys.exit(f"❌ {file} names no salt in meta.name")
+    node, _state_folder, state_files = _node_state(values["--network"], "--local" in flags, salt)
+    contract = f"{script}_Batch"
+    calls = batch_execution.batch_calls(content)
+    print(f"verify-batch {file}: {contract}, read on {node} at block {block}", file=sys.stderr, flush=True)
+    transactions = batch_execution.block_transactions(node, block)
+    executed = batch_execution.execution(transactions, calls)
+    if executed is None:
+        sys.exit(
+            f"❌ block {block} on {node} holds no execution of {file}'s {_some(len(calls), 'call')}: it holds "
+            f"{_some(len(transactions), 'transaction')}, none of them the Safe's execution of those calls, and not "
+            "exactly those calls from one sender"
+        )
+    receipts = [batch_execution.receipt(node, transaction) for transaction in executed]
+    for transaction, receipt in zip(executed, receipts):
+        if receipt["status"] != "0x1":
+            sys.exit(f"❌ transaction {transaction}, of the batch's execution in block {block}, reverted")
+    print(f"  execution:  {', '.join(executed)}", file=sys.stderr, flush=True)
+    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+    folder.mkdir(parents=True, exist_ok=True)
+    transfers = folder / "transfers.tsv"
+    lines = batch_execution.transfers(receipts)
+    transfers.write_text("".join(f"{line}\n" for line in lines))
+    print(f"  transfers:  {transfers}, {_some(len(lines), 'transfer')}", file=sys.stderr, flush=True)
+    environ = {
+        **os.environ,
+        **invariant_settings(os.environ),
+        NODE_VARIABLE: node,
+        BLOCK_VARIABLE: str(block),
+        BATCH_FILE_VARIABLE: str(file),
+        TRANSFERS_VARIABLE: str(transfers),
+    }
+    return _verify(contract, environ, folder, state_files, arguments)

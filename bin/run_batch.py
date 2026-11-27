@@ -1,22 +1,20 @@
-"""run-batch: Safe batch files executed on the local node as their signer would, each batch in one block, applied whole
-or not at all.
+"""run-batch: a Safe batch file executed as its signer would, in one block, applied whole or not at all.
 
-On a network a batch is one Safe transaction: its calls land together in one block, or none of them does. On the local
-node, foundry.toml's `local`, run-batch stands in for the signers: it sends each call of the batch as its own
+`run-batch <file> --network <net> [--local]` mirrors run-script: the same switch names where the batch runs. On a
+network a batch is one Safe transaction, which the Safe's signers execute from the file loaded in the Safe app, so
+without `--local` run-batch sends nothing and says so. Its calls land together in one block, or none of them does. On
+the local node, foundry.toml's `local`, run-batch stands in for the signers: it sends each call of the batch as its own
 transaction, from the batch's signer, impersonated, and then mines them all into one block. The signer is `owner()` of
-the first call's target, or the address `--from` gives.
+the first call's target, or the address `--from` gives. The node's chain id must be the one the file names.
 
 Each call is sent at its own nonce, counted on from the signer's, without waiting for the one before it, with automatic
 mining off: the node estimates each call's gas on the state the calls before it leave. Then one block is mined. It must
 hold exactly the batch's calls, in order, and each must succeed. Otherwise the batch's pending calls are dropped and the
-node goes back to a snapshot taken before the batch, so nothing of it is applied, and the batches after it are not run.
-The node's mining mode is restored after each batch, whatever happened.
+node goes back to a snapshot taken before the batch, so nothing of it is applied. The node's mining mode is restored
+whatever happened. A node that mines on a timer is refused: it can mine a block while the batch's calls are being sent.
 
-The files are executed in the order given, each batch in a block of its own. Every file is read before any batch is
-sent. A node that mines on a timer is refused: it can mine a block while a batch's calls are being sent.
-
-A batch that lands whole prints its transactions, in the order they ran, comma-separated as run-verify's
-`--transactions` takes them: a check of the batch where it ran forks at the first and replays them.
+A batch that lands whole prints its block and its transactions, in the order they ran, and the verify-batch command
+that checks it at that block.
 
 `read_batch`, `send_command` and `block_problem` decide without running anything; `main` runs cast.
 """
@@ -25,12 +23,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 RPC = "local"
+# bao-base's command runner, which the check a landed batch names is run through
+BAO_BASE_RUN = Path(__file__).resolve().parent.parent / "run"
 
 
 @dataclass(frozen=True)
@@ -116,16 +118,27 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str]) -> int:
-    """Execute each batch file in `argv`, in order, and return the exit status: 0 when every batch landed whole."""
+    """Execute the batch file `argv` names on the local node, and return the exit status: 0 when the batch landed
+    whole."""
     parser = _ArgumentParser(
         prog="run-batch",
-        description="Execute Safe batch files on the local node as their signer, each batch in one block.",
+        description="Execute a Safe batch file as its signer would, in one block: on the local node, with --local.",
     )
-    parser.add_argument("file", nargs="+", type=Path, help="a Safe Transaction Builder batch file, as run-script saves")
-    parser.add_argument("--from", dest="signer", help="the signer, when not owner() of each batch's first target")
+    parser.add_argument("file", type=Path, help="a Safe Transaction Builder batch file, as run-script saves")
+    parser.add_argument("--network", required=True, help="the network the batch is for, e.g. mainnet")
+    parser.add_argument("--local", action="store_true", help="execute it on the local node, forked from the network")
+    parser.add_argument("--from", dest="signer", help="the signer, when not owner() of the first call's target")
     arguments = parser.parse_args(argv)
 
-    batches = [read_batch(path) for path in arguments.file]
+    batch = read_batch(arguments.file)
+    if not arguments.local:
+        sys.exit(
+            f"❌ on {arguments.network} the Safe's signers execute the batch, from {batch.path} loaded in the Safe app; "
+            "--local executes it on the local node"
+        )
+    chain_id = _ask(["chain-id"])
+    if chain_id != batch.chain_id:
+        sys.exit(f"❌ {batch.path} is for chain {batch.chain_id}, and the local node is chain {chain_id}")
     interval = _rpc("anvil_getIntervalMining")
     if interval:
         sys.exit(
@@ -134,77 +147,76 @@ def main(argv: list[str]) -> int:
         )
     automine = _rpc("anvil_getAutomine") is True
     rule = "=" * 54
-    for index, batch in enumerate(batches):
-        signer = arguments.signer
-        if signer is None:
-            first = batch.calls[0].to
-            done = subprocess.run(
-                ["cast", "call", first, "owner()(address)", "--rpc-url", RPC],
-                capture_output=True,
-                text=True,
-                check=False,
+    signer = arguments.signer
+    if signer is None:
+        first = batch.calls[0].to
+        done = subprocess.run(
+            ["cast", "call", first, "owner()(address)", "--rpc-url", RPC],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            sys.exit(
+                f"❌ {first}, the first call's target in {batch.path}, did not answer owner(): "
+                f"{done.stderr.strip()}\n   --from <address> names the batch's signer"
             )
+        signer = done.stdout.strip()
+
+    count = len(batch.calls)
+    print(rule, f"  RUN BATCH: {batch.path}", rule, sep="\n", file=sys.stderr)
+    print(f"  Description: {batch.description}", file=sys.stderr)
+    print(f"  Chain ID:    {batch.chain_id}", file=sys.stderr)
+    print(f"  Signer:      {signer}", file=sys.stderr)
+    print(f"  Calls:       {count}", file=sys.stderr)
+
+    # Each call is sent without waiting for the one before it and the block is mined once, so the node estimates each
+    # call on the state the earlier ones leave. What did not land whole is undone to the snapshot.
+    before = int(_ask(["block-number"]))
+    snapshot = _rpc("evm_snapshot")
+    failure = None
+    _rpc("evm_setAutomine", "false")
+    try:
+        nonce = int(_ask(["nonce", signer]))
+        transactions = []
+        for number, call in enumerate(batch.calls, start=1):
+            done = subprocess.run(send_command(call, signer, nonce + number - 1), capture_output=True, text=True)
             if done.returncode != 0:
-                sys.exit(
-                    f"❌ {first}, the first call's target in {batch.path}, did not answer owner(): "
-                    f"{done.stderr.strip()}\n   --from <address> names the batch's signer"
-                )
-            signer = done.stdout.strip()
-
-        count = len(batch.calls)
-        print(rule, f"  RUN BATCH: {batch.path}", rule, sep="\n", file=sys.stderr)
-        print(f"  Description: {batch.description}", file=sys.stderr)
-        print(f"  Chain ID:    {batch.chain_id}", file=sys.stderr)
-        print(f"  Signer:      {signer}", file=sys.stderr)
-        print(f"  Calls:       {count}", file=sys.stderr)
-
-        # Each call is sent without waiting for the one before it and the block is mined once, so the node estimates
-        # each call on the state the earlier ones leave. What did not land whole is undone to the snapshot.
-        before = int(_ask(["block-number"]))
-        snapshot = _rpc("evm_snapshot")
-        failure = None
-        _rpc("evm_setAutomine", "false")
-        try:
-            nonce = int(_ask(["nonce", signer]))
-            transactions = []
-            for number, call in enumerate(batch.calls, start=1):
-                done = subprocess.run(send_command(call, signer, nonce + number - 1), capture_output=True, text=True)
-                if done.returncode != 0:
-                    failure = f"call {number} of {count}, to {call.to}, was refused: {done.stderr.strip()}"
+                failure = f"call {number} of {count}, to {call.to}, was refused: {done.stderr.strip()}"
+                break
+            transactions.append(done.stdout.strip())
+            print(f"  [{number}/{count}] {call.to} {call.data[:10]} sent", file=sys.stderr)
+        if failure is None:
+            _rpc("evm_mine")
+            block = int(_ask(["block-number"]))
+            held = _rpc("eth_getBlockByNumber", hex(block), "false")["transactions"]  # type: ignore[index]
+            problem = block_problem(held, transactions)
+            if problem:
+                failure = f"block {block} {problem}"
+        if failure is None:
+            for number, (call, transaction) in enumerate(zip(batch.calls, transactions), start=1):
+                if _rpc("eth_getTransactionReceipt", transaction)["status"] != "0x1":  # type: ignore[index]
+                    failure = f"call {number} of {count}, to {call.to}, failed in block {block}"
                     break
-                transactions.append(done.stdout.strip())
-                print(f"  [{number}/{count}] {call.to} {call.data[:10]} sent", file=sys.stderr)
-            if failure is None:
-                _rpc("evm_mine")
-                block = int(_ask(["block-number"]))
-                held = _rpc("eth_getBlockByNumber", hex(block), "false")["transactions"]  # type: ignore[index]
-                problem = block_problem(held, transactions)
-                if problem:
-                    failure = f"block {block} {problem}"
-            if failure is None:
-                for number, (call, transaction) in enumerate(zip(batch.calls, transactions), start=1):
-                    if _rpc("eth_getTransactionReceipt", transaction)["status"] != "0x1":  # type: ignore[index]
-                        failure = f"call {number} of {count}, to {call.to}, failed in block {block}"
-                        break
-            if failure is not None:
-                _rpc("anvil_dropAllTransactions")
-                reverted = _rpc("evm_revert", str(snapshot))
-                if reverted is not True:
-                    sys.exit(f"❌ {failure}\n❌ evm_revert {snapshot} answered {json.dumps(reverted)}")
-        finally:
-            _rpc("evm_setAutomine", json.dumps(automine))
-
         if failure is not None:
-            print(f"  FAILED: {failure}", file=sys.stderr)
-            print(f"  Nothing of the batch is applied: the node is back at block {before}.", file=sys.stderr)
-            not_run = [str(later.path) for later in batches[index + 1 :]]
-            if not_run:
-                print(f"  Not run: {' '.join(not_run)}", file=sys.stderr)
-            print(rule, file=sys.stderr)
-            return 1
-        calls = "1 call" if count == 1 else f"{count} calls"
-        print(f"  COMPLETE: block {block} holds the batch's {calls}", file=sys.stderr)
-        listed = ",".join(transactions)
-        print(f"  Transactions: {listed}   (for a check: --transactions <NAME>={listed})", file=sys.stderr)
+            _rpc("anvil_dropAllTransactions")
+            reverted = _rpc("evm_revert", str(snapshot))
+            if reverted is not True:
+                sys.exit(f"❌ {failure}\n❌ evm_revert {snapshot} answered {json.dumps(reverted)}")
+    finally:
+        _rpc("evm_setAutomine", json.dumps(automine))
+
+    if failure is not None:
+        print(f"  FAILED: {failure}", file=sys.stderr)
+        print(f"  Nothing of the batch is applied: the node is back at block {before}.", file=sys.stderr)
         print(rule, file=sys.stderr)
+        return 1
+    calls = "1 call" if count == 1 else f"{count} calls"
+    print(f"  COMPLETE: block {block} holds the batch's {calls}", file=sys.stderr)
+    print(f"  Transactions: {','.join(transactions)}", file=sys.stderr)
+    run = os.path.relpath(BAO_BASE_RUN)
+    run = run if os.sep in run else f".{os.sep}{run}"
+    check = ["verify-batch", str(batch.path), "--network", arguments.network, "--local", "--block", str(block)]
+    print(f"  Its check:    {run} {shlex.join(check)}", file=sys.stderr)
+    print(rule, file=sys.stderr)
     return 0

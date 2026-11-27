@@ -607,8 +607,10 @@ three parts. Each is written once, and nothing restates another.
      run never executes its batches. It prints the transactions it sent, from
      forge's record, and ends by naming each batch it saved.
   2. The batch is executed by its signer: on mainnet the signers in the Safe app,
-     on a local node `lib/bao-base/run run-batch <file>`, which sends each call as
-     the multisig, mines them into one block, and prints their transactions.
+     on a local node `lib/bao-base/run run-batch <file> --network <net> --local`,
+     which sends each call as the multisig, mines them into one block, and
+     prints its block, its transactions and the `verify-batch` command that
+     checks it there.
   3. `lib/bao-base/run run-verify <campaign> --network <net> [--local]
      --transactions <NAME>=<hash>[,<hash>...] --state <file>...` runs the
      `-executed` checks: `--state` writes the listing the check names its reads

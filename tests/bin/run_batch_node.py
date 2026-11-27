@@ -2,6 +2,7 @@
 
 It keeps the node in the JSON file STUB_NODE names and appends each command it is handed, as a JSON list, to the file
 STUB_LOG names. The node is what run-batch reads and changes, with anvil's behavior as measured on anvil 1.9.0:
+- `chain_id`, what `cast chain-id` answers.
 - `block`, the head's number; `blocks`, each mined block's transaction hashes; `transactions`, each sent transaction's
   sender, target, data, value and nonce; `receipts`, each mined transaction's status; `nonces`, each account's count
   of mined transactions; `pending`, the hashes sent and not mined, in the order sent.
@@ -126,6 +127,8 @@ def main(arguments: list[str]) -> None:
         answer = json.dumps(_rpc(node, rest[0], rest[1:]))
     elif command == "block-number":
         answer = str(node["block"])
+    elif command == "chain-id":
+        answer = str(node["chain_id"])
     elif command == "nonce":
         answer = str(node["nonces"].get(rest[0].lower(), 0))
     elif command == "call" and rest[1] == "owner()(address)":

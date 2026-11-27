@@ -1,0 +1,149 @@
+"""A Safe batch's execution, found in the block it ran in, and the token transfers it made.
+
+A batch file holds the calls a batch makes, each a target, a value and data. It runs in one block, in one of two forms:
+- On a local node, run-batch sends each call as a transaction of its own from the batch's signer: the block holds
+  exactly the batch's transactions, each making one call, in order, from one sender.
+- On a network, the Safe's signers execute it as one transaction: `execTransaction` (0x6a761202) to MultiSend, by
+  delegatecall (operation 1), its data `multiSend(bytes)` (0x8d80ff0a) with the calls packed in it, each an operation
+  byte, a 20-byte target, a 32-byte value, a 32-byte length and the data. A batch of one call can be executed directly:
+  `execTransaction` to its target, by call (operation 0), with its data. Measured on mainnet on transaction
+  0xd8e34b0a1d0678cfceff19187e37cd430c51173f18ed9bd251b851f443c11a56, the 29 calls of BTC::stETH's v3 upgrade packed
+  through MultiSendCallOnly 1.4.1.
+
+`script_of`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution` and `transfers` decide without running
+anything; `block_transactions` and `receipt` ask the node through cast.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# a batch file's name, as run-script writes it: the script, the run's time, and a suffix naming the batch and its signer
+_BATCH_FILE = re.compile(r"(?P<script>.+?)_\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z(?:_.+)?\.json")
+_EXEC_TRANSACTION = bytes.fromhex("6a761202")
+_MULTI_SEND = bytes.fromhex("8d80ff0a")
+_CALL, _DELEGATECALL = 0, 1
+# keccak256("Transfer(address,address,uint256)"), the event an ERC-20 logs with its two parties indexed
+TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+# a call: its target and data in lowercase hex, and its value in wei
+Call = tuple[str, int, str]
+
+
+def script_of(batch_file: Path) -> str | None:
+    """The script that saved `batch_file`, from its name; None for a name run-script does not write."""
+    named = _BATCH_FILE.fullmatch(batch_file.name)
+    return named["script"] if named else None
+
+
+def batch_calls(content: dict) -> list[Call]:
+    """The calls a Safe Transaction Builder file's content holds, in order."""
+    return [(call["to"].lower(), int(call.get("value") or 0), call["data"].lower()) for call in content["transactions"]]
+
+
+def _word(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset : offset + 32], "big")
+
+
+def _bytes_at(data: bytes, offset: int) -> bytes:
+    """The ABI-encoded `bytes` whose head is at `offset`: its length, then its content."""
+    length = _word(data, offset)
+    return data[offset + 32 : offset + 32 + length]
+
+
+def unpack_multisend(packed: bytes) -> list[tuple[int, str, int, str]]:
+    """The calls MultiSend packs: each operation, target, value and data, in order. Packing that does not end exactly at
+    a call's end is refused."""
+    calls = []
+    at = 0
+    while at < len(packed):
+        if at + 85 > len(packed):
+            raise ValueError(f"the packed calls end {len(packed) - at} bytes into a call's 85-byte head")
+        operation = packed[at]
+        target = "0x" + packed[at + 1 : at + 21].hex()
+        value = int.from_bytes(packed[at + 21 : at + 53], "big")
+        length = int.from_bytes(packed[at + 53 : at + 85], "big")
+        if at + 85 + length > len(packed):
+            raise ValueError(f"a call's data runs {at + 85 + length - len(packed)} bytes past the packed calls")
+        calls.append((operation, target, value, "0x" + packed[at + 85 : at + 85 + length].hex()))
+        at += 85 + length
+    return calls
+
+
+def safe_calls(transaction_input: str) -> list[Call] | None:
+    """The calls a Safe's `execTransaction` makes: those it packs for MultiSend, or the one it makes directly. None for an
+    input that is not `execTransaction`, or that delegatecalls anything but MultiSend's `multiSend`, or packs a
+    delegatecall: a batch file holds calls only."""
+    data = bytes.fromhex(transaction_input.removeprefix("0x"))
+    if data[:4] != _EXEC_TRANSACTION or len(data) < 4 + 10 * 32:
+        return None
+    arguments = data[4:]
+    target = "0x" + arguments[12:32].hex()
+    value = _word(arguments, 32)
+    inner = _bytes_at(arguments, _word(arguments, 64))
+    operation = _word(arguments, 96)
+    if operation == _CALL:
+        return [(target, value, "0x" + inner.hex())]
+    if operation != _DELEGATECALL or inner[:4] != _MULTI_SEND:
+        return None
+    packed = _bytes_at(inner[4:], _word(inner[4:], 0))
+    unpacked = unpack_multisend(packed)
+    if any(kind != _CALL for kind, *_ in unpacked):
+        return None
+    return [(to, value, call_data) for _kind, to, value, call_data in unpacked]
+
+
+def execution(transactions: list[dict], calls: list[Call]) -> list[str] | None:
+    """The hashes of the transactions in a block, as eth_getBlockByNumber gives them in full, that execute `calls`: the
+    block's every transaction, when each makes one of the calls in order from one sender, as run-batch sends them on a
+    local node; or the one Safe execution that makes them, on a network. None when the block holds no execution of
+    them."""
+    sent = [
+        ((transaction["to"] or "").lower(), int(transaction["value"], 16), transaction["input"].lower())
+        for transaction in transactions
+    ]
+    senders = {transaction["from"].lower() for transaction in transactions}
+    if transactions and sent == calls and len(senders) == 1:
+        return [transaction["hash"] for transaction in transactions]
+    for transaction in transactions:
+        if safe_calls(transaction["input"]) == calls:
+            return [transaction["hash"]]
+    return None
+
+
+def transfers(receipts: list[dict]) -> list[str]:
+    """The ERC-20 `Transfer` logs of `receipts`, in order, a line each: token, from, to, amount in wei, tab-separated."""
+    lines = []
+    for receipt in receipts:
+        for log in receipt["logs"]:
+            topics = [topic.lower() for topic in log["topics"]]
+            if len(topics) == 3 and topics[0] == TRANSFER:
+                parties = ["0x" + topics[1][-40:], "0x" + topics[2][-40:]]
+                lines.append("\t".join([log["address"].lower(), *parties, str(int(log["data"], 16))]))
+    return lines
+
+
+def _rpc(node: str, method: str, *parameters: str) -> object:
+    """The node's answer to `method`, asked through cast. A cast that fails stops the run, with cast's own error."""
+    command = ["cast", "rpc", method, *parameters, "--rpc-url", node]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        sys.exit(f"❌ {' '.join(command)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
+    return json.loads(done.stdout)
+
+
+def block_transactions(node: str, block: int) -> list[dict]:
+    """The transactions of block `block` on `node`, in full. A block the node does not hold stops the run."""
+    found = _rpc(node, "eth_getBlockByNumber", hex(block), "true")
+    if found is None:
+        sys.exit(f"❌ {node} holds no block {block}")
+    return found["transactions"]  # type: ignore[index]
+
+
+def receipt(node: str, transaction: str) -> dict:
+    """The receipt of `transaction` on `node`."""
+    return _rpc(node, "eth_getTransactionReceipt", transaction)  # type: ignore[return-value]

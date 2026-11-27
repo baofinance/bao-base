@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -404,8 +405,11 @@ def main() -> None:
         run = os.path.relpath(BAO_BASE_RUN)
         run = run if os.sep in run else f".{os.sep}{run}"
         print("\n  Next, on the node, as each batch's signer, in this order:", file=sys.stderr)
-        print(f"    {run} run-batch \\", file=sys.stderr)
-        print(" \\\n".join(f"      {file}" for file in files), file=sys.stderr)
+        for file in files:
+            print(
+                f"    {run} {shlex.join(['run-batch', file, '--network', invocation.network, '--local'])}",
+                file=sys.stderr,
+            )
     if files and invocation.broadcast and not invocation.local:
         print("\n  Next, for the signers to execute in the Safe app, in this order:", file=sys.stderr)
         print("\n".join(f"    {file}" for file in files), file=sys.stderr)

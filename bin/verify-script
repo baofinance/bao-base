@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""`verify-script <Script> --salt <salt> --network <net> [--local] [--out <folder>] <forge test arguments>...`: the
+checks of the script's deploy, the contract `<Script>_Deploy` in script/verify/, read on the node the deploy ran on,
+which fail unless a test ran. It takes run-script's arguments. The command is forge_test_runs', which says what it is
+for."""
+
+import sys
+
+from forge_test_runs import verify_script
+
+sys.exit(verify_script(sys.argv[1:]))

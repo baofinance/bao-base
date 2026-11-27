@@ -1,0 +1,205 @@
+"""Tests for bin/batch_execution.py: a Safe batch's execution found in the block it ran in, and its token transfers.
+
+The Safe's form is asserted on a measured execution: transaction 0xd8e34b0a…1a56 in mainnet block 26,427,184, which
+executed the 29 calls of `fixtures/safe-execution/Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@
+harbor_multisig.json` through MultiSendCallOnly 1.4.1. Its input is `fixtures/safe-execution/execution-input.hex`.
+Every other input is encoded here, as `execTransaction` encodes its arguments.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+import batch_execution
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "safe-execution"
+BATCH_FILE = FIXTURES / "Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json"
+MEASURED_INPUT = (FIXTURES / "execution-input.hex").read_text().strip()
+MULTI_SEND_CALL_ONLY = "0x9641d764fc13c8b624c04430c7356c1c7c8102e2"
+TARGET = "0x" + "11" * 20
+OTHER = "0x" + "22" * 20
+SENDER = "0x" + "aa" * 20
+
+
+def _word(value: int) -> bytes:
+    return value.to_bytes(32, "big")
+
+
+def _exec_transaction(to: str, value: int, data: bytes, operation: int) -> str:
+    """An `execTransaction` input: to, value, data, operation, then no gas refund and one empty signature."""
+    padded = data + b"\0" * (-len(data) % 32)
+    head = [
+        bytes(12) + bytes.fromhex(to[2:]),
+        _word(value),
+        _word(10 * 32),  # data's offset
+        _word(operation),
+        _word(0),
+        _word(0),
+        _word(0),
+        bytes(32),
+        bytes(32),
+        _word(10 * 32 + 32 + len(padded)),  # signatures' offset
+    ]
+    body = _word(len(data)) + padded + _word(0)
+    return "0x6a761202" + b"".join(head).hex() + body.hex()
+
+
+def _multi_send(calls: list[tuple[int, str, int, bytes]]) -> bytes:
+    """`multiSend(bytes)` data packing `calls`, each an operation, target, value and data."""
+    packed = b"".join(
+        bytes([operation]) + bytes.fromhex(to[2:]) + _word(value) + _word(len(data)) + data
+        for operation, to, value, data in calls
+    )
+    padded = packed + b"\0" * (-len(packed) % 32)
+    return bytes.fromhex("8d80ff0a") + _word(32) + _word(len(packed)) + padded
+
+
+def _transaction(hash_: str, sender: str, to: str, value: int, data: str) -> dict:
+    return {"hash": hash_, "from": sender, "to": to, "value": hex(value), "input": data}
+
+
+# ── the batch file's name ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "name, script",
+    [
+        ("EmptyMarkets_SILVER_mainnet_2026-11-26T16:23:07Z_SILVER@harbor_multisig.json", "EmptyMarkets_SILVER_mainnet"),
+        (
+            "Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json",
+            "Upgrade_MarketsToV3_mainnet",
+        ),
+        ("Deploy_Minter_v2_mainnet_2026-03-24T16:44:50Z_harbor_multisig.json", "Deploy_Minter_v2_mainnet"),
+        ("UpdateVolatility_OGPlus_2026-01-15T21:56:04Z.json", "UpdateVolatility_OGPlus"),
+    ],
+)
+def test_the_script_is_what_the_file_name_holds_before_the_runs_time(name, script):
+    assert batch_execution.script_of(Path("deployments/mainnet/batch") / name) == script
+
+
+@pytest.mark.parametrize("name", ["Deploy.json", "EmptyMarkets_SILVER_mainnet_SILVER.json", "notes.txt"])
+def test_a_name_run_script_does_not_write_names_no_script(name):
+    assert batch_execution.script_of(Path(name)) is None
+
+
+# ── the Safe's form ───────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_measured_safe_execution_makes_exactly_its_batch_files_calls():
+    calls = batch_execution.batch_calls(json.loads(BATCH_FILE.read_text()))
+
+    assert len(calls) == 29
+    assert batch_execution.safe_calls(MEASURED_INPUT) == calls
+
+
+def test_multisend_unpacks_no_call_one_call_and_many_to_the_last_byte():
+    assert batch_execution.unpack_multisend(b"") == []
+    one = _multi_send([(0, TARGET, 5, b"\x12\x34")])[4 + 64 :][: 85 + 2]
+    assert batch_execution.unpack_multisend(one) == [(0, TARGET, 5, "0x1234")]
+    many = [(0, TARGET, 0, b"\x01"), (0, OTHER, 7, b""), (0, TARGET, 0, b"\x02\x03\x04")]
+    packed = _multi_send(many)[4 + 64 :][: sum(85 + len(data) for *_, data in many)]
+    assert batch_execution.unpack_multisend(packed) == [
+        (0, TARGET, 0, "0x01"),
+        (0, OTHER, 7, "0x"),
+        (0, TARGET, 0, "0x020304"),
+    ]
+
+
+def test_packing_that_stops_inside_a_call_is_refused():
+    packed = _multi_send([(0, TARGET, 0, b"\x01\x02")])[4 + 64 :][: 85 + 2]
+    with pytest.raises(ValueError, match="the packed calls end 40 bytes into a call's 85-byte head"):
+        batch_execution.unpack_multisend(packed[:40])
+    with pytest.raises(ValueError, match="a call's data runs 1 bytes past the packed calls"):
+        batch_execution.unpack_multisend(packed[:-1])
+
+
+def test_a_batch_of_one_call_executed_directly_makes_that_call():
+    made = batch_execution.safe_calls(_exec_transaction(TARGET, 3, b"\xab\xcd", 0))
+
+    assert made == [(TARGET, 3, "0xabcd")]
+
+
+def test_an_input_that_is_no_safe_execution_of_calls_makes_none():
+    # another function; a delegatecall to anything but multiSend; MultiSend packing a delegatecall
+    assert batch_execution.safe_calls("0xa9059cbb" + "00" * 64) is None
+    assert batch_execution.safe_calls(_exec_transaction(TARGET, 0, b"\x01\x02\x03\x04", 1)) is None
+    packed_delegatecall = _multi_send([(1, TARGET, 0, b"\x01")])
+    assert batch_execution.safe_calls(_exec_transaction(MULTI_SEND_CALL_ONLY, 0, packed_delegatecall, 1)) is None
+
+
+# ── the batch's execution in its block ────────────────────────────────────────────────────────────
+
+
+def test_a_local_node_block_of_the_batchs_calls_from_one_sender_is_its_execution():
+    calls = [(TARGET, 0, "0x01"), (OTHER, 0, "0x02")]
+    block = [_transaction("0xa", SENDER, TARGET, 0, "0x01"), _transaction("0xb", SENDER, OTHER, 0, "0x02")]
+
+    assert batch_execution.execution(block, calls) == ["0xa", "0xb"]
+
+
+def test_a_local_node_block_that_is_not_exactly_the_batch_is_no_execution_of_it():
+    calls = [(TARGET, 0, "0x01"), (OTHER, 0, "0x02")]
+    first, second = _transaction("0xa", SENDER, TARGET, 0, "0x01"), _transaction("0xb", SENDER, OTHER, 0, "0x02")
+    two_senders = [first, {**second, "from": "0x" + "bb" * 20}]
+    one_call_differs = [first, {**second, "input": "0x03"}]
+    another_order = [second, first]
+    for block in ([], [first], two_senders, one_call_differs, another_order, [first, second, first]):
+        assert batch_execution.execution(block, calls) is None, block
+
+
+def test_a_network_block_holding_the_safes_execution_among_others_is_its_execution():
+    calls = batch_execution.batch_calls(json.loads(BATCH_FILE.read_text()))
+    block = [
+        _transaction("0x1", OTHER, TARGET, 0, "0x"),
+        _transaction("0x2", SENDER, "0x9babfc1a1952a6ed2cac1922bffe80c0506364a2", 0, MEASURED_INPUT),
+        _transaction("0x3", OTHER, TARGET, 0, "0x"),
+    ]
+
+    assert batch_execution.execution(block, calls) == ["0x2"]
+
+
+def test_a_network_block_whose_safe_execution_differs_in_one_call_is_no_execution_of_the_batch():
+    calls = batch_execution.batch_calls(json.loads(BATCH_FILE.read_text()))
+    target, value, data = calls[5]
+    changed = [*calls[:5], (target, value, data[:-2] + ("00" if data[-2:] != "00" else "01")), *calls[6:]]
+    block = [_transaction("0x2", SENDER, "0x9babfc1a1952a6ed2cac1922bffe80c0506364a2", 0, MEASURED_INPUT)]
+
+    assert batch_execution.execution(block, changed) is None
+
+
+# ── the transfers ─────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_transfers_are_each_erc20_transfer_log_in_order():
+    def topic(address: str) -> str:
+        return "0x" + "00" * 12 + address[2:]
+
+    receipts = [
+        {
+            "logs": [
+                {"address": TARGET, "topics": [batch_execution.TRANSFER, topic(SENDER), topic(OTHER)], "data": hex(5)},
+                {"address": TARGET, "topics": ["0x" + "ee" * 32, topic(SENDER)], "data": "0x"},
+            ]
+        },
+        {
+            "logs": [
+                # an ERC-721 Transfer indexes its token id too: four topics, not a token amount
+                {
+                    "address": OTHER,
+                    "topics": [batch_execution.TRANSFER, topic(SENDER), topic(OTHER), "0x" + "00" * 32],
+                    "data": "0x",
+                },
+                {
+                    "address": OTHER,
+                    "topics": [batch_execution.TRANSFER, topic(OTHER), topic(SENDER)],
+                    "data": hex(10**18),
+                },
+            ]
+        },
+    ]
+
+    assert batch_execution.transfers(receipts) == [
+        f"{TARGET}\t{SENDER}\t{OTHER}\t5",
+        f"{OTHER}\t{OTHER}\t{SENDER}\t{10**18}",
+    ]

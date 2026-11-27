@@ -39,11 +39,18 @@ def batch_file(folder: Path, name: str, targets: range) -> Path:
 
 
 def run(
-    tmp_path: Path, files: list[Path], *arguments: str, **node: object
+    tmp_path: Path,
+    files: list[Path],
+    *arguments: str,
+    network: str | None = "mainnet",
+    local: bool = True,
+    **node: object,
 ) -> tuple[subprocess.CompletedProcess, dict, list[list[str]]]:
-    """Run bin/run-batch on `files` against a node at block 100 whose fields `node` overrides, and return what it did,
-    the node after it, and each command the stub was handed (without its `--rpc-url local`)."""
+    """Run bin/run-batch on `files`, for `network` and with `--local` unless they say otherwise, against a node at block
+    100 on chain 1 whose fields `node` overrides, and return what it did, the node after it, and each command the stub
+    was handed (without its `--rpc-url local`)."""
     state = {
+        "chain_id": "1",
         "block": 100,
         "blocks": {},
         "transactions": {},
@@ -70,8 +77,9 @@ def run(
     node_file = tmp_path / "node.json"
     node_file.write_text(json.dumps(state))
     log = tmp_path / "cast.log"
+    where = (["--network", network] if network is not None else []) + (["--local"] if local else [])
     done = subprocess.run(
-        [sys.executable, str(BIN / "run-batch"), *map(str, files), *arguments],
+        [sys.executable, str(BIN / "run-batch"), *map(str, files), *where, *arguments],
         cwd=tmp_path,
         env={
             **os.environ,
@@ -149,92 +157,118 @@ def test_each_batch_is_mined_into_one_block_with_its_calls_in_order(tmp_path):
         assert f"  COMPLETE: block 101 holds the batch's {calls}" in done.stderr.splitlines(), done.stderr
 
 
-def test_a_completed_batch_prints_its_transactions_for_a_check(tmp_path):
-    # The transactions of its block, in the order sent, comma-separated as run-verify's --transactions takes them:
-    # a check of the batch where it ran replays them. One call and three.
+def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
+    # The transactions of its block, in the order sent, and the verify-batch command that checks the batch at that
+    # block, run through bao-base's runner by its path from the working directory. One call and three.
     for count in (1, 3):
         case = tmp_path / str(count)
         case.mkdir()
-        done, node, _ = run(case, [batch_file(case, "a", range(1, count + 1))])
+        file = batch_file(case, "a", range(1, count + 1))
+        done, node, _ = run(case, [file])
 
         assert done.returncode == 0, done.stderr
-        listed = ",".join(node["blocks"]["101"])
         assert len(node["blocks"]["101"]) == count
-        line = f"  Transactions: {listed}   (for a check: --transactions <NAME>={listed})"
-        assert line in done.stderr.splitlines(), done.stderr
+        lines = done.stderr.splitlines()
+        assert f"  Transactions: {','.join(node['blocks']['101'])}" in lines, done.stderr
+        runner = os.path.relpath(BIN.parent / "run", case)
+        assert f"  Its check:    {runner} verify-batch {file} --network mainnet --local --block 101" in lines, lines
 
 
 def test_a_failed_batch_prints_no_transactions(tmp_path):
-    # Nothing of it is applied, so there is nothing for a check to replay.
+    # Nothing of it is applied, so there is nothing for a check to read.
     done, _, _ = run(tmp_path, [batch_file(tmp_path, "a", range(1, 3))], failing=[target(2)])
 
     assert done.returncode == 1
     assert "Transactions:" not in done.stderr, done.stderr
+    assert "Its check:" not in done.stderr, done.stderr
 
 
-def test_several_batches_each_take_a_block_of_their_own_in_the_order_given(tmp_path):
-    done, node, _ = run(tmp_path, [batch_file(tmp_path, "a", range(1, 3)), batch_file(tmp_path, "b", range(3, 4))])
+def test_two_files_are_refused(tmp_path):
+    # One batch, one block, one check: a second file is an argument run-batch does not take, and nothing is sent.
+    second = batch_file(tmp_path, "b", range(3, 4))
+    done, node, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 3)), second])
 
-    assert done.returncode == 0, done.stderr
-    assert mined(node, 101) == [(OWNER, target(1), 7), (OWNER, target(2), 8)]
-    assert mined(node, 102) == [(OWNER, target(3), 9)]
-    assert node["block"] == 102
+    assert done.returncode == 1
+    assert f"❌ unrecognized arguments: {second}" in done.stderr.splitlines(), done.stderr
+    assert commands == []
+    assert node["block"] == 100
 
 
-def test_every_file_is_read_before_any_batch_runs(tmp_path):
-    # A second file that is not there, or holds no call, stops the run before the first batch is sent.
-    first = batch_file(tmp_path, "a", range(1, 2))
+def test_a_file_that_is_not_there_or_holds_no_call_is_refused(tmp_path):
     missing = tmp_path / "missing.json"
     empty = batch_file(tmp_path, "empty", range(0))
-    for case, (second, refusal) in enumerate(
+    for case, (file, refusal) in enumerate(
         ((missing, f"❌ {missing}: no such file"), (empty, f"❌ {empty} holds no calls"))
     ):
         folder = tmp_path / str(case)
         folder.mkdir()
-        done, node, commands = run(folder, [first, second])
+        done, node, commands = run(folder, [file])
 
-        assert done.returncode == 1, second
+        assert done.returncode == 1, file
         assert refusal in done.stderr.splitlines(), done.stderr
-        assert commands == [], second
-        assert node["block"] == 100, second
+        assert commands == [], file
+        assert node["block"] == 100, file
 
 
-def test_a_call_refused_at_its_estimate_leaves_nothing_of_its_batch_applied(tmp_path):
-    # Batch b's second call is refused at its estimate. Its first call, sent and pending, is dropped, and the node goes
-    # back to the block before b, as a Safe transaction that reverts leaves nothing. Batch a, before it, stays applied;
-    # c, after it, is not run.
-    a, b, c = (
-        batch_file(tmp_path, name, targets)
-        for name, targets in (("a", range(1, 2)), ("b", range(2, 5)), ("c", range(5, 6)))
-    )
-    done, node, commands = run(tmp_path, [a, b, c], refused=[target(3)])
+def test_without_local_nothing_is_sent_and_the_safe_app_is_named(tmp_path):
+    # On a network the Safe's signers execute a batch: run-batch reads the file and touches no node.
+    file = batch_file(tmp_path, "a", range(1, 3))
+    done, node, commands = run(tmp_path, [file], local=False)
 
     assert done.returncode == 1
-    assert node["block"] == 101
-    assert mined(node, 101) == [(OWNER, target(1), 7)]
-    assert node["pending"] == []
-    assert node["nonces"][OWNER] == 8
-    assert sent(commands) == [target(1), target(2), target(3)]
+    assert (
+        f"❌ on mainnet the Safe's signers execute the batch, from {file} loaded in the Safe app; --local executes it "
+        "on the local node"
+    ) in done.stderr.splitlines(), done.stderr
+    assert commands == []
+    assert node["block"] == 100
+
+
+def test_a_batch_for_another_chain_than_the_nodes_is_refused(tmp_path):
+    file = batch_file(tmp_path, "a", range(1, 3))
+    done, node, commands = run(tmp_path, [file], chain_id="8453")
+
+    assert done.returncode == 1
+    assert f"❌ {file} is for chain 1, and the local node is chain 8453" in done.stderr.splitlines(), done.stderr
+    assert commands == [["chain-id"]]
+    assert node["block"] == 100
+
+
+def test_without_a_network_nothing_runs(tmp_path):
+    done, _, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 2))], network=None)
+
+    assert done.returncode == 1
+    assert "❌ the following arguments are required: --network" in done.stderr, done.stderr
+    assert commands == []
+
+
+def test_a_call_refused_at_its_estimate_leaves_nothing_of_the_batch_applied(tmp_path):
+    # The batch's second call is refused at its estimate. Its first call, sent and pending, is dropped, and the node
+    # goes back to the block before the batch, as a Safe transaction that reverts leaves nothing.
+    done, node, commands = run(tmp_path, [batch_file(tmp_path, "b", range(2, 5))], refused=[target(3)])
+
+    assert done.returncode == 1
+    assert (node["block"], node["blocks"], node["pending"]) == (100, {}, [])
+    assert node["nonces"][OWNER] == FIRST_NONCE
+    assert sent(commands) == [target(2), target(3)]
     lines = done.stderr.splitlines()
     assert (
         f"  FAILED: call 2 of 3, to {target(3)}, was refused: Error: Failed to estimate gas: server returned an error "
         f"response: error code 3: {REVERT_REASON}"
     ) in lines, done.stderr
-    assert "  Nothing of the batch is applied: the node is back at block 101." in lines, done.stderr
-    assert f"  Not run: {c}" in lines, done.stderr
+    assert "  Nothing of the batch is applied: the node is back at block 100." in lines, done.stderr
 
 
-def test_a_call_that_fails_in_the_block_leaves_nothing_of_its_batch_applied(tmp_path):
-    a, b = batch_file(tmp_path, "a", range(1, 2)), batch_file(tmp_path, "b", range(2, 5))
-    done, node, _ = run(tmp_path, [a, b], failing=[target(3)])
+def test_a_call_that_fails_in_the_block_leaves_nothing_of_the_batch_applied(tmp_path):
+    done, node, _ = run(tmp_path, [batch_file(tmp_path, "b", range(2, 5))], failing=[target(3)])
 
     assert done.returncode == 1
-    assert node["block"] == 101
-    assert "102" not in node["blocks"]
-    assert node["nonces"][OWNER] == 8
+    assert node["block"] == 100
+    assert "101" not in node["blocks"]
+    assert node["nonces"][OWNER] == FIRST_NONCE
     lines = done.stderr.splitlines()
-    assert f"  FAILED: call 2 of 3, to {target(3)}, failed in block 102" in lines, done.stderr
-    assert "  Nothing of the batch is applied: the node is back at block 101." in lines, done.stderr
+    assert f"  FAILED: call 2 of 3, to {target(3)}, failed in block 101" in lines, done.stderr
+    assert "  Nothing of the batch is applied: the node is back at block 100." in lines, done.stderr
 
 
 def test_a_block_that_does_not_hold_exactly_the_batch_leaves_nothing_applied(tmp_path):

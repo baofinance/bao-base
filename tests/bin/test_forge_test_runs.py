@@ -620,3 +620,372 @@ def test_a_campaign_run_reruns_a_provider_failure_once(tmp_path):
     assert second["argv"] == [*first["argv"], "--match-contract", "^(Gold)$"]
     assert seen["status"] == 0, seen["stderr"]
     assert seen["stdout"].count("the stub forge ran") == 2
+
+
+# ── verify-script and verify-batch ───────────────────────────────────────────────────────────────────
+# Each runs from a throwaway project with a stub forge and a stub cast on PATH. The stub cast answers
+# eth_getBlockByNumber and eth_getTransactionReceipt from a node held in a file, as the real one prints them.
+
+_SCRIPT = "EmptyMarkets_SILVER_mainnet"
+_SILVER_BATCH = f"{_SCRIPT}_2026-11-26T16:23:07Z_SILVER@harbor_multisig.json"
+_SAFE_EXECUTION = pathlib.Path(__file__).resolve().parent / "fixtures" / "safe-execution"
+_MEASURED_BATCH = "Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json"
+_TARGET_A = "0x" + "a1" * 20
+_TARGET_B = "0x" + "b2" * 20
+_SIGNER = "0x" + "5e" * 20
+_TOKEN = "0x" + "70" * 20
+_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+_STUB_CAST = """#!/usr/bin/env python3
+import json, os, sys
+arguments = sys.argv[1:]
+with open(os.environ["STUB_CAST_RECORD"], "a") as record:
+    record.write(json.dumps(arguments) + "\\n")
+node = json.load(open(os.environ["STUB_NODE"]))
+if arguments[:2] == ["rpc", "eth_getBlockByNumber"]:
+    print(json.dumps(node["blocks"].get(str(int(arguments[2], 16)))))
+elif arguments[:2] == ["rpc", "eth_getTransactionReceipt"]:
+    print(json.dumps(node["receipts"][arguments[2]]))
+else:
+    sys.exit(f"stub cast: no command {arguments}")
+"""
+
+
+def _batch(calls: list[tuple[str, str]], salt: str = "harbor_v1") -> dict:
+    """A Safe Transaction Builder file's content for `calls`, each a target and data, of the salt `salt`."""
+    return {
+        "version": "1.0",
+        "chainId": "1",
+        "meta": {"name": salt, "description": "SILVER: empty for a second genesis"},
+        "transactions": [{"to": to, "value": "0", "data": data} for to, data in calls],
+    }
+
+
+def _sent(hash_: str, to: str, data: str, sender: str = _SIGNER) -> dict:
+    """A transaction as eth_getBlockByNumber gives it in full."""
+    return {"hash": hash_, "from": sender, "to": to, "value": "0x0", "input": data}
+
+
+def _receipt(status: str = "0x1", logs: list[dict] | None = None) -> dict:
+    return {"status": status, "logs": logs or []}
+
+
+def _transfer_log(sender: str, receiver: str, amount: int) -> dict:
+    def topic(address: str) -> str:
+        return "0x" + "00" * 12 + address[2:]
+
+    return {"address": _TOKEN, "topics": [_TRANSFER_TOPIC, topic(sender), topic(receiver)], "data": hex(amount)}
+
+
+def _verify_run(
+    tmp_path: pathlib.Path,
+    command: str,
+    arguments: list[str],
+    batches: dict[str, dict] | None = None,
+    node: dict | None = None,
+    results: dict | None = None,
+    bao_base_state: bool = False,
+) -> dict:
+    """Run bin/<command> with `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
+    its node's state folders, `batches` in the node's batch folder (name to content, saved in the order given), and,
+    with `bao_base_state`, bao-base's state file at lib/bao-base. The stub forge writes `results`, by default one test of
+    the command's check passed; the stub cast answers from `node`. What forge and cast were called with, and the run's
+    status, output and working directory."""
+    work = tmp_path / "work"
+    (work / "script" / "verify").mkdir(parents=True, exist_ok=True)
+    for folder in (work / "deployments" / "mainnet", work / "deployments" / "local" / "mainnet"):
+        (folder / "batch").mkdir(parents=True, exist_ok=True)
+        (folder / "harbor_v1.state.json").write_text(json.dumps(_STATE))
+    if bao_base_state:
+        (work / "lib" / "bao-base" / "deployments" / "mainnet").mkdir(parents=True)
+        bao_base = {"proxies": {"bao::factory": {"address": "0x00000000000000000000000000000000000000B1"}}}
+        (work / "lib" / "bao-base" / "deployments" / "mainnet" / "state.json").write_text(json.dumps(bao_base))
+    for when, (name, content) in enumerate((batches or {}).items()):
+        file = work / "deployments" / "local" / "mainnet" / "batch" / name
+        file.write_text(json.dumps(content))
+        os.utime(file, ns=(1_000_000_000 * (when + 1),) * 2)
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    for name, body in (("forge", _STUB_FORGE), ("cast", _STUB_CAST)):
+        (stub_dir / name).write_text(body)
+        (stub_dir / name).chmod(0o755)
+    (tmp_path / "node.json").write_text(json.dumps(node or {"blocks": {}, "receipts": {}}))
+    check = f"{_SCRIPT}_{'Deploy' if command == 'verify-script' else 'Batch'}"
+    passed = _results(**{f"script/verify/emptying/Silver.t.sol:{check}": {"test_a()": None}})
+    results_file = tmp_path / "results.json"
+    results_file.write_text(json.dumps(passed if results is None else results))
+    env = {name: value for name, value in os.environ.items() if name not in _INVARIANT_SETTINGS}
+    env.update(
+        PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}",
+        STUB_FORGE_RECORD=str(tmp_path / "forge.json"),
+        STUB_FORGE_RESULTS=str(results_file),
+        STUB_CAST_RECORD=str(tmp_path / "cast.json"),
+        STUB_NODE=str(tmp_path / "node.json"),
+    )
+    done = subprocess.run(
+        [sys.executable, str(_BIN / command), *arguments],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    record, cast_record = tmp_path / "forge.json", tmp_path / "cast.json"
+    calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+    casts = [json.loads(line) for line in cast_record.read_text().splitlines()] if cast_record.exists() else []
+    return {"status": done.returncode, "stderr": done.stderr, "calls": calls, "casts": casts, "work": work}
+
+
+_ON_THE_NODE = ["--salt", "harbor_v1", "--network", "mainnet", "--local"]
+
+
+def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
+    # every check folder of script/verify/, the contract named after the script, its own build; the node, the listing of
+    # the node's state file, the folder of its readings, each named in the environment and printed
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE, "-vv"])
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    folder = f"tmp/verify/{_SCRIPT}_Deploy"
+    results = f"{folder}/results.json"
+    expected = forge_test_runs.command(
+        "verify", {}, ["-vv", "--match-contract", f"^{_SCRIPT}_Deploy$"], results=results
+    )
+    assert call["argv"] == expected[1:]
+    assert "out/_verify" in call["argv"] and "cache/_verify" in call["argv"]
+    assert call["env"]["FOUNDRY_TEST"] == "script/verify"
+    assert call["env"]["BAO_CHECK_NODE"] == "local"
+    assert call["env"]["BAO_CHECK_LISTING"] == f"{folder}/listing.tsv"
+    assert call["listing"].splitlines()[0] == "proxy\tGOLD::pool\t0x00000000000000000000000000000000000000A1"
+    assert call["env"]["BAO_CHECK_FOLDER"] == f"{folder}/checks"
+    lines = seen["stderr"].splitlines()
+    assert f"verify-script {_SCRIPT}: {_SCRIPT}_Deploy, read on local" in lines, lines
+    assert f"  listing:    {folder}/listing.tsv, from deployments/local/mainnet/harbor_v1.state.json" in lines, lines
+
+
+def test_verify_script_on_a_network_reads_its_state_folder_and_bao_bases(tmp_path):
+    seen = _verify_run(
+        tmp_path, "verify-script", [_SCRIPT, "--salt", "harbor_v1", "--network", "mainnet"], bao_base_state=True
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    assert call["env"]["BAO_CHECK_NODE"] == "mainnet"
+    assert "proxy\tbao::factory\t0x00000000000000000000000000000000000000B1" in call["listing"].splitlines()
+    sources = "deployments/mainnet/harbor_v1.state.json, lib/bao-base/deployments/mainnet/state.json"
+    assert f"  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
+
+
+def test_verify_script_names_the_newest_batch_the_script_saved(tmp_path):
+    # a dry run's and the broadcast's, the later saved last; another script's newer one, and one of a script whose name
+    # starts with this one's, are not the script's
+    older = f"{_SCRIPT}_2026-11-26T16:22:14Z_SILVER@harbor_multisig.json"
+    batches = {
+        older: _batch([(_TARGET_A, "0x01")]),
+        _SILVER_BATCH: _batch([(_TARGET_A, "0x01")]),
+        "EmptyMarkets_SILVER_mainnet_Again_2026-11-27T00:00:00Z_SILVER@harbor_multisig.json": _batch(
+            [(_TARGET_A, "0x02")]
+        ),
+        "EmptyMarkets_GOLD_mainnet_2026-11-27T00:00:00Z_GOLD@harbor_multisig.json": _batch([(_TARGET_A, "0x03")]),
+    }
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches=batches)
+
+    assert seen["status"] == 0, seen["stderr"]
+    newest = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    assert seen["calls"][0]["env"]["BAO_CHECK_BATCH_FILE"] == newest
+    assert f"  batch file: {newest}" in seen["stderr"].splitlines()
+
+
+def test_verify_script_names_no_batch_when_the_script_saved_none(tmp_path):
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE])
+
+    assert "BAO_CHECK_BATCH_FILE" not in seen["calls"][0]["env"]
+    assert "  batch file: none in deployments/local/mainnet/batch" in seen["stderr"].splitlines()
+
+
+def test_verify_script_that_ran_no_test_fails_naming_the_contract(tmp_path):
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results={})
+
+    assert seen["status"] == 1
+    assert (
+        f"❌ forge ran no test of {_SCRIPT}_Deploy in script/verify/: nothing was checked"
+        in seen["stderr"].splitlines()
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments, refusal",
+    [
+        ([_SCRIPT, "--network", "mainnet"], "❌ --salt is required"),
+        ([_SCRIPT, "--salt", "harbor_v1"], "❌ --network is required"),
+        (
+            [_SCRIPT, "--salt", "harbor_v2", "--network", "mainnet"],
+            "❌ deployments/mainnet/harbor_v2.state.json: no such file",
+        ),
+    ],
+)
+def test_verify_script_without_its_salt_its_network_or_the_state_file_is_refused(tmp_path, arguments, refusal):
+    seen = _verify_run(tmp_path, "verify-script", arguments)
+
+    assert seen["status"] == 1
+    assert refusal in seen["stderr"].splitlines(), seen["stderr"]
+    assert seen["calls"] == []
+
+
+def _local_execution(differing: bool = False) -> tuple[dict, dict]:
+    """The SILVER batch of two calls, and a node whose block 101 holds them from one signer, the second's data changed
+    when `differing`, each transaction's receipt logging one transfer."""
+    batch = _batch([(_TARGET_A, "0x01"), (_TARGET_B, "0x02")])
+    hash_a, hash_b = "0x" + "a" * 64, "0x" + "b" * 64
+    node = {
+        "blocks": {
+            "101": {
+                "transactions": [
+                    _sent(hash_a, _TARGET_A, "0x01"),
+                    _sent(hash_b, _TARGET_B, "0x03" if differing else "0x02"),
+                ]
+            }
+        },
+        "receipts": {
+            hash_a: _receipt(logs=[_transfer_log(_TARGET_A, _SIGNER, 7)]),
+            hash_b: _receipt(logs=[_transfer_log(_SIGNER, _TARGET_B, 5)]),
+        },
+    }
+    return batch, node
+
+
+def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(tmp_path):
+    batch, node = _local_execution()
+    file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [file, "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    folder = f"tmp/verify/{_SCRIPT}_Batch"
+    assert call["argv"][-2:] == ["--match-contract", f"^{_SCRIPT}_Batch$"]
+    assert (call["env"]["BAO_CHECK_NODE"], call["env"]["BAO_CHECK_BLOCK"]) == ("local", "101")
+    assert call["env"]["BAO_CHECK_BATCH_FILE"] == file
+    assert call["env"]["BAO_CHECK_TRANSFERS"] == f"{folder}/transfers.tsv"
+    assert (seen["work"] / folder / "transfers.tsv").read_text() == (
+        f"{_TOKEN}\t{_TARGET_A}\t{_SIGNER}\t7\n{_TOKEN}\t{_SIGNER}\t{_TARGET_B}\t5\n"
+    )
+    lines = seen["stderr"].splitlines()
+    assert f"  execution:  {'0x' + 'a' * 64}, {'0x' + 'b' * 64}" in lines, lines
+    assert f"  transfers:  {folder}/transfers.tsv, 2 transfers" in lines, lines
+    assert ["rpc", "eth_getBlockByNumber", "0x65", "true", "--rpc-url", "local"] in seen["casts"]
+
+
+def test_verify_batch_stops_before_forge_when_the_block_holds_no_execution_of_the_batch(tmp_path):
+    batch, node = _local_execution(differing=True)
+    file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [file, "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 1
+    assert (
+        f"❌ block 101 on local holds no execution of {file}'s 2 calls: it holds 2 transactions, none of them the Safe's "
+        "execution of those calls, and not exactly those calls from one sender"
+    ) in seen["stderr"].splitlines(), seen["stderr"]
+    assert seen["calls"] == []
+
+
+def test_verify_batch_on_a_network_finds_the_safes_execution_among_the_blocks_transactions(tmp_path):
+    # the measured execution of BTC::stETH's v3 upgrade, between two other transactions of its block
+    content = json.loads((_SAFE_EXECUTION / _MEASURED_BATCH).read_text())
+    measured = (_SAFE_EXECUTION / "execution-input.hex").read_text().strip()
+    execution = "0x" + "e" * 64
+    node = {
+        "blocks": {
+            "26427184": {
+                "transactions": [
+                    _sent("0x" + "1" * 64, _TARGET_A, "0x", sender=_TARGET_B),
+                    _sent(execution, "0x9babfc1a1952a6ed2cac1922bffe80c0506364a2", measured),
+                    _sent("0x" + "2" * 64, _TARGET_B, "0x", sender=_TARGET_A),
+                ]
+            }
+        },
+        "receipts": {execution: _receipt()},
+    }
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_MEASURED_BATCH}", "--network", "mainnet", "--block", "26427184"],
+        batches={_MEASURED_BATCH: content},
+        node=node,
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    assert seen["calls"][0]["env"]["BAO_CHECK_NODE"] == "mainnet"
+    assert seen["calls"][0]["argv"][-1] == "^Upgrade_MarketsToV3_mainnet_Batch$"
+    assert f"  execution:  {execution}" in seen["stderr"].splitlines()
+    assert ["rpc", "eth_getTransactionReceipt", execution, "--rpc-url", "mainnet"] in seen["casts"]
+
+
+def test_verify_batch_stops_when_the_execution_reverted(tmp_path):
+    batch, node = _local_execution()
+    node["receipts"]["0x" + "b" * 64]["status"] = "0x0"
+    file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [file, "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 1
+    assert (
+        f"❌ transaction {'0x' + 'b' * 64}, of the batch's execution in block 101, reverted"
+        in seen["stderr"].splitlines()
+    )
+    assert seen["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "arguments, refusal",
+    [
+        (["--network", "mainnet", "--local"], "❌ --block is required"),
+        (["--local", "--block", "101"], "❌ --network is required"),
+        (["--network", "mainnet", "--local", "--block", "latest"], "❌ --block takes a block number, not 'latest'"),
+        (["--network", "mainnet", "--local", "--block", "102"], "❌ local holds no block 102"),
+    ],
+)
+def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_refused(tmp_path, arguments, refusal):
+    batch, node = _local_execution()
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", *arguments],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 1
+    assert refusal in seen["stderr"].splitlines(), seen["stderr"]
+    assert seen["calls"] == []
+
+
+def test_verify_batch_refuses_a_file_not_named_as_run_script_names_a_batch(tmp_path):
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        ["deployments/local/mainnet/batch/Deploy.json", "--network", "mainnet", "--local", "--block", "101"],
+        batches={"Deploy.json": _batch([(_TARGET_A, "0x01")])},
+    )
+
+    assert seen["status"] == 1
+    assert (
+        "❌ Deploy.json is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json"
+        in seen["stderr"].splitlines()
+    )
+    assert (seen["calls"], seen["casts"]) == ([], [])

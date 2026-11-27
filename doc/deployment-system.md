@@ -81,9 +81,10 @@ The three worked flows:
 
 A script run saves its batches and executes none of them, on mainnet and on a local node alike. It ends by
 naming each, in the order saved. On mainnet the signers execute each in the Safe app. On a local node
-`run-batch` stands in for them, as the run's last lines print it: it sends each call as the batch's signer
-and mines the batch into one block, applied whole or not at all, as a Safe transaction is. It prints the
-batch's transactions, which a check of the batch where it ran replays.
+`run-batch <file> --network <net> --local` stands in for them, as the run's last lines print it: it sends each
+call as the batch's signer and mines the batch into one block, applied whole or not at all, as a Safe
+transaction is. It prints the batch's block, its transactions, and the `verify-batch` command that checks it at
+that block. Without `--local` it sends nothing: on the network the Safe's signers execute the batch.
 
 ## Checking a Batch
 
@@ -110,6 +111,15 @@ the transactions `run-batch` prints on a local node). `DeploymentCheckLib.begin(
 gives the checks where the batch ran (`--network`, `--local`, `--transactions`), and sorts each check's reads
 after forge. The listing, forge's results and the checks' reads go in one folder, `--out <folder>`, by default
 `tmp/<campaign>/`. Its output goes to the terminal only, as `run-script`'s and `run-batch`'s do.
+
+`verify-script <Script> --salt <salt> --network <net> [--local]` and `verify-batch <batch file> --network <net>
+[--local] --block <n>` run the checks of a deploy and of a batch, read on the node they ran on: the contracts
+named after the script, `<Script>_Deploy` and `<Script>_Batch`, wherever `script/verify/` holds them, failing when
+none ran. They name for the check, in the environment, the node, the listing of the node's state files, and the
+batch file: for verify-script the newest the script saved, for verify-batch the one given. verify-batch first
+finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
+one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
+It names the block, and the `Transfer` logs of that execution, which it writes to `transfers.tsv`.
 
 ## Context Gates: Production vs Test
 

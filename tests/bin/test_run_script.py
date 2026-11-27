@@ -674,11 +674,12 @@ def _next_steps(printed):
     return lines[starts[0] :] if starts else []
 
 
-def test_a_local_run_ends_with_one_run_batch_command_naming_each_batch_in_the_order_saved(
+def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_saved(
     project, tmp_path, monkeypatch, capsys
 ):
     # Two batches, saved in an order their names do not sort in. An earlier run's batch of the same script and another
-    # script's are in the folder too, and are not named. The command is bao-base's run-batch, by its path from here.
+    # script's are in the folder too, and are not named. Each command is bao-base's run-batch, by its path from here,
+    # for the run's network on the node.
     folder = tmp_path / "deployments" / "local" / "mainnet" / "batch"
     folder.mkdir(parents=True)
     (folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json").write_text("{}")
@@ -689,16 +690,17 @@ def test_a_local_run_ends_with_one_run_batch_command_naming_each_batch_in_the_or
     steps = _next_steps(capsys.readouterr().err)
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
     assert steps[0] == "  Next, on the node, as each batch's signer, in this order:", steps
-    command, *files = (line.strip().removesuffix(" \\").strip() for line in steps[1:])
-    run, name = command.split(" ")
-    assert (tmp_path / run).resolve() == _BAO_BASE / "run", command
-    assert name == "run-batch", command
-    assert files == [
-        f"deployments/local/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_seed@harbor_multisig.json",
-        f"deployments/local/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_configure@harbor_multisig.json",
-    ], steps
-    # one command, continued onto a line per file
-    assert [line.endswith(" \\") for line in steps[1:]] == [True, True, False], steps
+    commands = [line.split() for line in steps[1:]]
+    assert len(commands) == 2, steps
+    for (run, *arguments), batch in zip(commands, ("seed", "configure")):
+        assert (tmp_path / run).resolve() == _BAO_BASE / "run", run
+        assert arguments == [
+            "run-batch",
+            f"deployments/local/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_{batch}@harbor_multisig.json",
+            "--network",
+            "mainnet",
+            "--local",
+        ], steps
 
 
 def test_a_run_on_a_network_ends_naming_each_batch_for_the_safe_app(project, monkeypatch, capsys):

@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge test arguments>...`: the
+checks of the batch, the contract `<Script>_Batch` in script/verify/, read on the node at the block the batch ran in,
+which fail unless a test ran. It takes run-batch's arguments and the block. The command is forge_test_runs', which says
+what it is for."""
+
+import sys
+
+from forge_test_runs import verify_batch
+
+sys.exit(verify_batch(sys.argv[1:]))
