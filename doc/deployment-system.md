@@ -107,9 +107,11 @@ fork-block registry before the activity began, and compares the two (`Deployment
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the transfers
-  logged. A proxy on a pauser is read on the implementation it ran before its pause. An entry of a mapping at an
-  address no reading names is not seen. `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a
-  file.
+  logged. A proxy on a pauser is read on the implementation it ran before its pause. A proxy whose type differs
+  between the blocks is read by both types' layouts at both: a field only one layout has reads the same at both
+  while nothing writes its slot. A label both define alike is read once; one they define differently is read by
+  each, its type after it in brackets. An entry of a mapping at an address no reading names is not seen.
+  `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a file.
 - **What it requires.** Each storage value and account fact that differs is claimed: a value it ends with, the
   block time, an increase, a revert, or a change with its reason. Every other is the same at both blocks. A view's
   answer may differ unclaimed: it also reads the block's time and other contracts, such as an oracle, which move
@@ -118,7 +120,11 @@ fork-block registry before the activity began, and compares the two (`Deployment
   a proxy under it or one of the check's accounts, is one the check expects; each one it expects is logged.
 - **The code, for a deploy.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's code
   of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
-  libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check.
+  libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check. Each
+  library the code links is compared the same way, at the address the code holds for it, and so is each library a
+  library links; each place that holds a library's address holds the same one. forge places the build's copy of
+  each library at the address its deterministic deployer gives it in the check's own environment, so a library at
+  that address is read as forge's copy, not the node's.
 
 The readings at both blocks and the changes are written to the check's folder either way, a view's unclaimed
 change marked "unclaimed view", and the check ends on the block it checked, for the test to read more there. A

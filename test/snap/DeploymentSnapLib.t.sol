@@ -113,6 +113,15 @@ contract SnapHarness {
         (before, pausedAt) = DeploymentSnapLib.implementationBeforePause(proxy, _slotAt);
     }
 
+    function fieldValue(
+        string memory listing,
+        address proxy,
+        string memory contractType,
+        string memory label
+    ) external view returns (string memory) {
+        return DeploymentSnapLib.fieldValue(DeploymentSnapLib.parse(listing), proxy, contractType, label);
+    }
+
     function _slotAt(address proxy, uint256 blockNumber) internal returns (bytes32) {
         ++historyReads;
         Change memory change = _history[proxy];
@@ -502,6 +511,33 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", string.concat("balances[", vm.toString(pool), "]")), "0");
         // at the two proxies, alice, and the two addresses the views return
         assertEq(_labelsStartingWith(readings, "GOLD::pool", "balances["), 5);
+    }
+
+    function test_fieldValue_isTheFieldsReading() public {
+        // One field of a type's layout, read at a proxy on the active fork, is written as a reading writes it: at its
+        // offset and size, by its kind, whichever of the type's fields it is.
+        uint256 first = 0x0102 | (1 << 64) | (uint256(uint160(address(0xA11CE))) << 72);
+        vm.store(pool, bytes32(uint256(0)), bytes32(first));
+        vm.store(pool, bytes32(uint256(1)), bytes32(uint256(uint128(int128(-5)))));
+        string memory listing = _listing();
+
+        assertEq(SnapHarness(harness).fieldValue(listing, pool, "SnapTarget", "count"), "258");
+        assertEq(SnapHarness(harness).fieldValue(listing, pool, "SnapTarget", "token"), vm.toString(address(0xA11CE)));
+        assertEq(SnapHarness(harness).fieldValue(listing, pool, "SnapTarget", "drift"), "-5");
+    }
+
+    function test_fieldValue_refusesAFieldTheListingLacks() public {
+        // A field the listing does not define for the type is refused, naming the type and the label: a label no field
+        // has, a label another type's field has, and any label of a listing with no fields.
+        string memory listing = _listing();
+        string memory noFields = _proxies();
+
+        vm.expectRevert(abi.encodeWithSelector(DeploymentSnapLib.FieldNotListed.selector, "SnapTarget", "missing"));
+        SnapHarness(harness).fieldValue(listing, pool, "SnapTarget", "missing");
+        vm.expectRevert(abi.encodeWithSelector(DeploymentSnapLib.FieldNotListed.selector, "OtherType", "count"));
+        SnapHarness(harness).fieldValue(listing, pool, "OtherType", "count");
+        vm.expectRevert(abi.encodeWithSelector(DeploymentSnapLib.FieldNotListed.selector, "SnapTarget", "count"));
+        SnapHarness(harness).fieldValue(noFields, pool, "SnapTarget", "count");
     }
 
     function test_readsEntriesOfAnAddressKeyedMappingOnly() public {

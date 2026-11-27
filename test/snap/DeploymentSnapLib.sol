@@ -144,6 +144,7 @@ library DeploymentSnapLib {
     error ListingLineNotRead(string line);
     error SlotHistoryDisagrees(address proxy, uint256 blockNumber, bytes32 onChain, bytes32 onTheFork);
     error AnswerNotASlot(address proxy, uint256 blockNumber, bytes answer);
+    error FieldNotListed(string contractType, string label);
 
     // ── the listing ───────────────────────────────────────────────────────────────────────────────
 
@@ -265,7 +266,12 @@ library DeploymentSnapLib {
         Target[] memory found = targets(parsed, prefix, slotAt);
         address[] memory known = union(proxiesOf(found), extraKnown);
         known = union(known, returnedAddresses(parsed, found));
-        return readings(parsed, found, known, true);
+        string[][] memory layouts = new string[][](found.length);
+        for (uint256 i = 0; i < found.length; ++i) {
+            layouts[i] = new string[](1);
+            layouts[i][0] = found[i].contractType;
+        }
+        return readings(parsed, found, known, layouts);
     }
 
     /// Every proxy under `prefix`, in the listing's order, with the implementation each is read as: a paused proxy's
@@ -406,12 +412,14 @@ library DeploymentSnapLib {
     }
 
     /// The readings of the targets: their account facts and implementations, their views at the known addresses, and
-    /// with `withStorage` their storage.
+    /// their storage by the layout of each type `layouts` names for them, at the same index. A check reads a proxy whose
+    /// type changes between two points by both types' layouts at both. A label the layouts define alike is read once;
+    /// one they define differently is read by each, its type after it in brackets.
     function readings(
         Listing memory parsed,
         Target[] memory found,
         address[] memory known,
-        bool withStorage
+        string[][] memory layouts
     ) internal returns (Reading[] memory) {
         Readings memory read_ = Readings(new Reading[](64), 0);
         for (uint256 i = 0; i < found.length; ++i) {
@@ -427,10 +435,8 @@ library DeploymentSnapLib {
             }
         }
         _restore(found);
-        if (withStorage) {
-            for (uint256 i = 0; i < found.length; ++i) {
-                _storageReadings(parsed, found[i], known, read_);
-            }
+        for (uint256 i = 0; i < found.length; ++i) {
+            _storageReadings(parsed, found[i].proxy, layouts[i], known, read_);
         }
         Reading[] memory items = read_.items;
         uint256 length = read_.length;
@@ -457,24 +463,145 @@ library DeploymentSnapLib {
         }
     }
 
+    /// The value of the field `label` of `contractType`'s layout at `proxy`, on the active fork, written as a reading
+    /// writes it. A field the listing does not define for the type is refused, naming both.
+    function fieldValue(
+        Listing memory parsed,
+        address proxy,
+        string memory contractType,
+        string memory label
+    ) internal view returns (string memory) {
+        for (uint256 i = 0; i < parsed.fields.length; ++i) {
+            if (same(parsed.fields[i].contractType, contractType) && same(parsed.fields[i].label, label)) {
+                return _fieldReading(proxy, parsed.fields[i]);
+            }
+        }
+        revert FieldNotListed(contractType, label);
+    }
+
+    /// The value of `field` at `proxy`: its bytes in its slot's word, by its kind.
+    function _fieldReading(address proxy, Field memory field) private view returns (string memory) {
+        return valueAt(vm.load(proxy, bytes32(field.slot)), field.offset, field.size, field.kind);
+    }
+
+    /// The storage readings of `proxy` by the layout of each of `types`: each value at a fixed slot, and each value of a
+    /// mapping keyed by an address, at each known address.
     function _storageReadings(
         Listing memory parsed,
-        Target memory target,
+        Proxy memory proxy,
+        string[] memory types,
         address[] memory known,
         Readings memory read_
     ) private view {
-        for (uint256 j = 0; j < parsed.fields.length; ++j) {
-            Field memory field = parsed.fields[j];
-            if (same(field.contractType, target.contractType)) {
-                bytes32 word = vm.load(target.proxy.proxy, bytes32(field.slot));
-                _add(read_, target.proxy.key, field.label, valueAt(word, field.offset, field.size, field.kind), false);
+        (uint256[][] memory fieldsOf, uint256[][] memory entriesOf) = _ofEachType(parsed, types);
+        for (uint256 t = 0; t < types.length; ++t) {
+            for (uint256 j = 0; j < fieldsOf[t].length; ++j) {
+                Field memory field = parsed.fields[fieldsOf[t][j]];
+                (bool readBefore, bool definedOtherwise) = _fieldElsewhere(parsed.fields, fieldsOf, field, t);
+                if (readBefore && !definedOtherwise) {
+                    continue;
+                }
+                string memory label = definedOtherwise ? string.concat(field.label, " (", types[t], ")") : field.label;
+                string memory value = _fieldReading(proxy.proxy, field);
+                _add(read_, proxy.key, label, value, false);
+            }
+            for (uint256 j = 0; j < entriesOf[t].length; ++j) {
+                Entry memory entry = parsed.entries[entriesOf[t][j]];
+                (bool readBefore, bool definedOtherwise) = _entryElsewhere(parsed.entries, entriesOf, entry, t);
+                if (readBefore && !definedOtherwise) {
+                    continue;
+                }
+                _readEntry(proxy, entry, definedOtherwise ? string.concat(" (", types[t], ")") : "", known, read_);
             }
         }
-        for (uint256 j = 0; j < parsed.entries.length; ++j) {
-            Entry memory entry = parsed.entries[j];
-            bool byAddress = entry.keyKinds.length == 1 && same(entry.keyKinds[0], "address");
-            if (byAddress && same(entry.contractType, target.contractType)) {
-                _readEntry(target.proxy, entry, known, read_);
+    }
+
+    /// For each of `types`, the indices of its fields among the listing's, and of its entries keyed by one address.
+    function _ofEachType(
+        Listing memory parsed,
+        string[] memory types
+    ) private pure returns (uint256[][] memory fieldsOf, uint256[][] memory entriesOf) {
+        fieldsOf = new uint256[][](types.length);
+        entriesOf = new uint256[][](types.length);
+        for (uint256 t = 0; t < types.length; ++t) {
+            uint256[] memory fields = new uint256[](parsed.fields.length);
+            uint256 count;
+            for (uint256 j = 0; j < parsed.fields.length; ++j) {
+                if (same(parsed.fields[j].contractType, types[t])) {
+                    fields[count++] = j;
+                }
+            }
+            assembly ("memory-safe") {
+                mstore(fields, count)
+            }
+            fieldsOf[t] = fields;
+            uint256[] memory entries = new uint256[](parsed.entries.length);
+            count = 0;
+            for (uint256 j = 0; j < parsed.entries.length; ++j) {
+                Entry memory entry = parsed.entries[j];
+                bool byAddress = entry.keyKinds.length == 1 && same(entry.keyKinds[0], "address");
+                if (byAddress && same(entry.contractType, types[t])) {
+                    entries[count++] = j;
+                }
+            }
+            assembly ("memory-safe") {
+                mstore(entries, count)
+            }
+            entriesOf[t] = entries;
+        }
+    }
+
+    /// Whether a type before the `t`th defines `field`'s label as `field` does, so it was read already, and whether
+    /// another of the types defines it otherwise.
+    function _fieldElsewhere(
+        Field[] memory fields,
+        uint256[][] memory fieldsOf,
+        Field memory field,
+        uint256 t
+    ) private pure returns (bool readBefore, bool definedOtherwise) {
+        for (uint256 u = 0; u < fieldsOf.length; ++u) {
+            if (u == t) {
+                continue;
+            }
+            for (uint256 j = 0; j < fieldsOf[u].length; ++j) {
+                Field memory other = fields[fieldsOf[u][j]];
+                if (!same(other.label, field.label)) {
+                    continue;
+                }
+                bool alike = other.slot == field.slot &&
+                    other.offset == field.offset &&
+                    other.size == field.size &&
+                    same(other.kind, field.kind);
+                readBefore = readBefore || (alike && u < t);
+                definedOtherwise = definedOtherwise || !alike;
+            }
+        }
+    }
+
+    /// Whether a type before the `t`th defines `entry`'s label as `entry` does, so it was read already, and whether
+    /// another of the types defines it otherwise.
+    function _entryElsewhere(
+        Entry[] memory entries,
+        uint256[][] memory entriesOf,
+        Entry memory entry,
+        uint256 t
+    ) private pure returns (bool readBefore, bool definedOtherwise) {
+        for (uint256 u = 0; u < entriesOf.length; ++u) {
+            if (u == t) {
+                continue;
+            }
+            for (uint256 j = 0; j < entriesOf[u].length; ++j) {
+                Entry memory other = entries[entriesOf[u][j]];
+                if (!same(other.label, entry.label)) {
+                    continue;
+                }
+                bool alike = other.mappingSlot == entry.mappingSlot &&
+                    other.slots[0] == entry.slots[0] &&
+                    other.offset == entry.offset &&
+                    other.size == entry.size &&
+                    same(other.kind, entry.kind);
+                readBefore = readBefore || (alike && u < t);
+                definedOtherwise = definedOtherwise || !alike;
             }
         }
     }
@@ -523,16 +650,18 @@ library DeploymentSnapLib {
         }
     }
 
-    /// The readings of a value of a mapping keyed by an address, at each known address.
+    /// The readings of a value of a mapping keyed by an address, at each known address, each label followed by
+    /// `marker`.
     function _readEntry(
         Proxy memory proxy,
         Entry memory entry,
+        string memory marker,
         address[] memory known,
         Readings memory read_
     ) private view {
         for (uint256 i = 0; i < known.length; ++i) {
             uint256 slot = uint256(keccak256(abi.encode(known[i], entry.mappingSlot))) + entry.slots[0];
-            string memory label = vm.replace(entry.label, "{}", vm.toString(known[i]));
+            string memory label = string.concat(vm.replace(entry.label, "{}", vm.toString(known[i])), marker);
             bytes32 word = vm.load(proxy.proxy, bytes32(slot));
             _add(read_, proxy.key, label, valueAt(word, entry.offset, entry.size, entry.kind), false);
         }

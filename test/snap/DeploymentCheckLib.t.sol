@@ -60,6 +60,31 @@ contract CheckPool {
     }
 }
 
+/// The pool's next version, as an upgrade leaves it: its count renamed `total`, its credits moved to a slot of their
+/// own and the old slot kept unread, and a new `limit`.
+contract CheckPoolNext {
+    uint256 public total;
+    uint256 public stamp;
+    address public owner;
+    bool public open;
+    mapping(address => uint256) private _creditsUnused;
+    uint256 public limit;
+    mapping(address => uint256) public credits;
+
+    function setLimit(uint256 to) external {
+        limit = to;
+    }
+
+    function credit(address who, uint256 amount) external {
+        credits[who] += amount;
+    }
+
+    /// What a UUPS upgrade asks of the implementation it upgrades to.
+    function proxiableUUID() external pure returns (bytes32) {
+        return ERC1967Utils.IMPLEMENTATION_SLOT;
+    }
+}
+
 /// A token whose mints a check reads, each logged as a transfer.
 contract CheckToken {
     event Transfer(address indexed from, address indexed to, uint256 value);
@@ -197,6 +222,39 @@ contract DeploymentCheckLibTest is Test {
                 "address\t0\t0\t32\tuint"
             ),
             _line(string.concat("storage\tCheckToken\ttotalSupply\t", vm.toString(bytes32(uint256(1)))), "0\t32\tuint")
+        );
+    }
+
+    /// The listing with the pool's next version, `nextImplementation`, its views and its storage: `total` where the
+    /// count was, the old credits' slot as `creditsUnused`, `limit`, and `credits` in a slot of their own.
+    function _withTheNextVersion(address nextImplementation) private view returns (string memory listing) {
+        listing = string.concat(
+            _listing(true),
+            _line(string.concat("implementation\t", vm.toString(nextImplementation)), "CheckPoolNext"),
+            _view("CheckPoolNext", "total()", "none\tuint"),
+            _view("CheckPoolNext", "limit()", "none\tuint")
+        );
+        listing = string.concat(
+            listing,
+            _view("CheckPoolNext", "owner()", "none\taddress"),
+            _view("CheckPoolNext", "credits(address)", "address\tuint"),
+            _line(string.concat("storage\tCheckPoolNext\ttotal\t", vm.toString(bytes32(0))), "0\t32\tuint")
+        );
+        listing = string.concat(
+            listing,
+            _line(string.concat("storage\tCheckPoolNext\towner\t", vm.toString(bytes32(uint256(2)))), "0\t20\taddress"),
+            _line(
+                string.concat("entry\tCheckPoolNext\tcreditsUnused[{}]\t", vm.toString(bytes32(uint256(3)))),
+                "address\t0\t0\t32\tuint"
+            ),
+            _line(string.concat("storage\tCheckPoolNext\tlimit\t", vm.toString(bytes32(uint256(4)))), "0\t32\tuint")
+        );
+        listing = string.concat(
+            listing,
+            _line(
+                string.concat("entry\tCheckPoolNext\tcredits[{}]\t", vm.toString(bytes32(uint256(5)))),
+                "address\t0\t0\t32\tuint"
+            )
         );
     }
 
@@ -664,6 +722,79 @@ contract DeploymentCheckLibTest is Test {
             referencePoint,
             checked,
             _noTransfers()
+        );
+    }
+
+    // ── a change of implementation ────────────────────────────────────────────────────────────────
+
+    function test_checkAt_aProxyWhoseTypeChangesIsReadByBothLayouts() public {
+        // The pool moves to its next version between the points, and the upgrade writes nothing else. Its storage is
+        // read by both versions' layouts at both points, so a field of one layout only, a renamed one and a moved one
+        // each read the same at both: only the implementation is claimed. Its views are each version's own. The owner,
+        // which both layouts define alike, is read once.
+        address next = address(new CheckPoolNext());
+        CheckPool(pool).setCount(5);
+        CheckPool(pool).setOwner(alice);
+        CheckPool(pool).credit(alice, 3);
+        string memory folder = "tmp/check/at/next-version";
+        vm.createDir(folder, true);
+        vm.writeFile(string.concat(folder, "/before.tsv"), "marker");
+        uint256 referencePoint = vm.snapshotState();
+        CheckPool(pool).upgradeTo(next);
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.Claim[] memory claims = new DeploymentCheckLib.Claim[](1);
+        claims[0] = DeploymentCheckLib.becomes("GOLD::pool", "ERC-1967 implementation", _named(next, "CheckPoolNext"));
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_withTheNextVersion(next), claims, _noTransfers(), "next-version"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+
+        string memory owner = string.concat("GOLD::pool\towner\t", vm.toString(alice), "\n");
+        string memory before = vm.readFile(string.concat(folder, "/before.tsv"));
+        assertEq(vm.split(before, owner).length, 2, "the owner read once");
+        assertFalse(vm.contains(before, "marker"), "written by this run");
+    }
+
+    function test_checkAt_aWriteToAFieldOfTheNewLayoutIsAChange() public {
+        // After the upgrade the next version sets its limit and credits alice in its own slot: each is read at both
+        // points under the label its layout gives, the moved credits marked with their type.
+        address next = address(new CheckPoolNext());
+        CheckPool(pool).setOwner(alice);
+        CheckPool(pool).credit(alice, 3);
+        string memory folder = "tmp/check/at/next-version-written";
+        vm.createDir(folder, true);
+        vm.writeFile(string.concat(folder, "/changes.tsv"), "marker");
+        uint256 referencePoint = vm.snapshotState();
+        CheckPool(pool).upgradeTo(next);
+        CheckPoolNext(pool).setLimit(9);
+        CheckPoolNext(pool).credit(alice, 4);
+        uint256 checked = vm.snapshotState();
+        string memory atAlice = vm.toString(alice);
+        DeploymentCheckLib.Claim[] memory claims = _claims(
+            DeploymentCheckLib.becomes("GOLD::pool", "ERC-1967 implementation", _named(next, "CheckPoolNext")),
+            DeploymentCheckLib.becomes("GOLD::pool", "limit", uint256(9)),
+            DeploymentCheckLib.becomes(
+                "GOLD::pool",
+                string.concat("credits[", atAlice, "] (CheckPoolNext)"),
+                uint256(4)
+            )
+        );
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_withTheNextVersion(next), claims, _noTransfers(), "next-version-written"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+
+        string memory changes = vm.readFile(string.concat(folder, "/changes.tsv"));
+        assertTrue(vm.contains(changes, "GOLD::pool\tlimit\t0\t9\tbecomes 9"), "the limit, read at both points");
+        assertTrue(
+            vm.contains(changes, string.concat("GOLD::pool\tcredits[", atAlice, "] (CheckPoolNext)\t0\t4\tbecomes 4")),
+            "the moved credits, under their type"
         );
     }
 

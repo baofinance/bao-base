@@ -598,9 +598,10 @@ three parts. Each is written once, and nothing restates another.
   contracts, so it can move with nothing written. A claim on a view is checked
   as any other. A claim states the value a change ends with; `changes` with a
   reason only where the value cannot be known. The deploy check also compares
-  the code of each implementation the batch installs with the build's
-  (`DeployedCodeLib`). A batch's claims and transfers are a one-off, so they
-  live with its checks in `script/verify/`, never in `test/`.
+  the code of each implementation the batch installs, and of each library it
+  links, with the build's (`DeployedCodeLib`). A batch's claims and transfers
+  are a one-off, so they live with its checks in `script/verify/`, never in
+  `test/`.
 - **The same four commands run a batch on a local node and on mainnet;
   `--local` is the difference.** harbor's:
   1. `lib/bao-base/run run-script <Script> --salt <salt> --network <net>

@@ -181,15 +181,39 @@ library DeploymentCheckLib {
         known = DeploymentSnapLib.union(known, _transferParties(found));
         uint256 blockTime = block.timestamp;
         Reads memory reads;
-        reads.afterwards = DeploymentSnapLib.readings(parsed, atChecked, known, true);
+        reads.afterwards = DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference));
         select(referencePoint);
-        reads.before = DeploymentSnapLib.readings(parsed, atReference, known, true);
+        reads.before = DeploymentSnapLib.readings(parsed, atReference, known, _layouts(atReference, atChecked));
         select(checked);
         Judged memory judged = _judge(check.claims, reads, blockTime);
         _transferMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), found, judged);
         _write(check.folder, reads, judged);
         if (judged.failureCount > 0) {
             revert ClaimsFailed(_joined(judged.failures, judged.failureCount));
+        }
+    }
+
+    /// For each of `found`, the types whose layouts its storage is read by: its own, and the type it is read as in
+    /// `atTheOtherPoint`, where that is another. A proxy whose type changes between the points is read by both layouts
+    /// at both, so a field only one of them has reads the same at both while the batch leaves its slot unwritten.
+    function _layouts(
+        DeploymentSnapLib.Target[] memory found,
+        DeploymentSnapLib.Target[] memory atTheOtherPoint
+    ) private pure returns (string[][] memory layouts) {
+        layouts = new string[][](found.length);
+        for (uint256 i = 0; i < found.length; ++i) {
+            string memory other = found[i].contractType;
+            for (uint256 j = 0; j < atTheOtherPoint.length; ++j) {
+                if (atTheOtherPoint[j].proxy.proxy == found[i].proxy.proxy) {
+                    other = atTheOtherPoint[j].contractType;
+                }
+            }
+            bool typeChanges = keccak256(bytes(other)) != keccak256(bytes(found[i].contractType));
+            layouts[i] = new string[](typeChanges ? 2 : 1);
+            layouts[i][0] = found[i].contractType;
+            if (typeChanges) {
+                layouts[i][1] = other;
+            }
         }
     }
 
