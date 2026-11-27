@@ -10,7 +10,7 @@ import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 /// a check to compare. bin/snap writes the listing it reads, and says what the listing's lines are.
 /// @dev Each proxy of the listing whose key starts with the prefix is read. Its implementation is the one its ERC-1967
 /// slot holds, named by the listing's `implementation` lines, which come from the state files. A proxy's readings, each
-/// a contract key, a label and a value:
+/// a contract key, a label, a value, and whether the value is a view's answer:
 /// - `account balance`, `account nonce` and `account code hash`: the proxy's own;
 /// - `ERC-1967 implementation`: the address its slot holds, and that implementation's type;
 /// - each view of the type, labelled by its signature. A view that takes an address is read at each known address:
@@ -44,6 +44,8 @@ library DeploymentSnapLib {
         string contractKey;
         string label;
         string value;
+        /// a view's answer, which reads the block's time and other contracts as well as the proxy's storage
+        bool isView;
     }
 
     struct Proxy {
@@ -486,16 +488,16 @@ library DeploymentSnapLib {
     function _accountReadings(Target memory target, Readings memory read_) private view {
         Proxy memory proxy = target.proxy;
         address held = address(uint160(uint256(target.held)));
-        _add(read_, proxy.key, "account balance", vm.toString(proxy.proxy.balance));
-        _add(read_, proxy.key, "account nonce", vm.toString(vm.getNonce(proxy.proxy)));
-        _add(read_, proxy.key, "account code hash", vm.toString(proxy.proxy.codehash));
-        _add(read_, proxy.key, "ERC-1967 implementation", named(held, target.heldType));
+        _add(read_, proxy.key, "account balance", vm.toString(proxy.proxy.balance), false);
+        _add(read_, proxy.key, "account nonce", vm.toString(vm.getNonce(proxy.proxy)), false);
+        _add(read_, proxy.key, "account code hash", vm.toString(proxy.proxy.codehash), false);
+        _add(read_, proxy.key, "ERC-1967 implementation", named(held, target.heldType), false);
         if (target.paused) {
             string memory when = target.pause.byTheBatch
                 ? "by the batch"
                 : string.concat("at block ", vm.toString(target.pause.pausedAt));
             string memory before = string.concat(named(target.readAs, target.contractType), ", paused ", when);
-            _add(read_, proxy.key, "ERC-1967 implementation before the pause", before);
+            _add(read_, proxy.key, "ERC-1967 implementation before the pause", before, false);
         }
     }
 
@@ -509,7 +511,7 @@ library DeploymentSnapLib {
             Field memory field = parsed.fields[j];
             if (same(field.contractType, target.contractType)) {
                 bytes32 word = vm.load(target.proxy.proxy, bytes32(field.slot));
-                _add(read_, target.proxy.key, field.label, valueAt(word, field.offset, field.size, field.kind));
+                _add(read_, target.proxy.key, field.label, valueAt(word, field.offset, field.size, field.kind), false);
             }
         }
         for (uint256 j = 0; j < parsed.entries.length; ++j) {
@@ -552,7 +554,8 @@ library DeploymentSnapLib {
                 read_,
                 proxy.key,
                 view_.signature,
-                _call(proxy.proxy, view_.outputs, abi.encodePacked(view_.selector))
+                _call(proxy.proxy, view_.outputs, abi.encodePacked(view_.selector)),
+                true
             );
             return;
         }
@@ -560,7 +563,7 @@ library DeploymentSnapLib {
         for (uint256 i = 0; i < known.length; ++i) {
             string memory label = string.concat(name, "(", vm.toString(known[i]), ")");
             bytes memory data = abi.encodeWithSelector(view_.selector, known[i]);
-            _add(read_, proxy.key, label, _call(proxy.proxy, view_.outputs, data));
+            _add(read_, proxy.key, label, _call(proxy.proxy, view_.outputs, data), true);
         }
     }
 
@@ -575,7 +578,7 @@ library DeploymentSnapLib {
             uint256 slot = uint256(keccak256(abi.encode(known[i], entry.mappingSlot))) + entry.slots[0];
             string memory label = vm.replace(entry.label, "{}", vm.toString(known[i]));
             bytes32 word = vm.load(proxy.proxy, bytes32(slot));
-            _add(read_, proxy.key, label, valueAt(word, entry.offset, entry.size, entry.kind));
+            _add(read_, proxy.key, label, valueAt(word, entry.offset, entry.size, entry.kind), false);
         }
     }
 
@@ -844,7 +847,13 @@ library DeploymentSnapLib {
         }
     }
 
-    function _add(Readings memory read_, string memory key, string memory label, string memory value) private pure {
+    function _add(
+        Readings memory read_,
+        string memory key,
+        string memory label,
+        string memory value,
+        bool isView
+    ) private pure {
         if (read_.length == read_.items.length) {
             Reading[] memory larger = new Reading[](read_.items.length * 2);
             for (uint256 i = 0; i < read_.length; ++i) {
@@ -852,7 +861,7 @@ library DeploymentSnapLib {
             }
             read_.items = larger;
         }
-        read_.items[read_.length++] = Reading(key, label, value);
+        read_.items[read_.length++] = Reading(key, label, value, isView);
     }
 
     function _grown(address[] memory addresses) private pure returns (address[] memory larger) {

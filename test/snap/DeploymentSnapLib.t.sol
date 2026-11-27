@@ -276,20 +276,29 @@ contract DeploymentSnapLibTest is Test {
 
     // ── finding a reading ─────────────────────────────────────────────────────────────────────────
 
+    /// The one reading of `contractKey` labelled `label`.
+    function _reading(
+        DeploymentSnapLib.Reading[] memory readings,
+        string memory contractKey,
+        string memory label
+    ) private pure returns (DeploymentSnapLib.Reading memory reading) {
+        uint256 found;
+        for (uint256 i = 0; i < readings.length; ++i) {
+            if (_same(readings[i].contractKey, contractKey) && _same(readings[i].label, label)) {
+                reading = readings[i];
+                ++found;
+            }
+        }
+        require(found == 1, string.concat(contractKey, " ", label, ": ", vm.toString(found), " readings"));
+    }
+
     /// The value of the one reading of `contractKey` labelled `label`.
     function _value(
         DeploymentSnapLib.Reading[] memory readings,
         string memory contractKey,
         string memory label
-    ) private pure returns (string memory value) {
-        uint256 found;
-        for (uint256 i = 0; i < readings.length; ++i) {
-            if (_same(readings[i].contractKey, contractKey) && _same(readings[i].label, label)) {
-                value = readings[i].value;
-                ++found;
-            }
-        }
-        require(found == 1, string.concat(contractKey, " ", label, ": ", vm.toString(found), " readings"));
+    ) private pure returns (string memory) {
+        return _reading(readings, contractKey, label).value;
     }
 
     function _labelsStartingWith(
@@ -352,6 +361,23 @@ contract DeploymentSnapLibTest is Test {
             _value(readings, "GOLD::pool", "ERC-1967 implementation"),
             string.concat(vm.toString(target), " (SnapTarget)")
         );
+    }
+
+    function test_eachReadingSaysWhetherItIsAViewsAnswer() public {
+        // A view's answer is marked, with no argument and at a known address. An account fact, the implementation, a
+        // value at a fixed slot and a mapping's entry are not.
+        DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
+        string memory atThePool = vm.toString(pool);
+
+        assertTrue(_reading(readings, "GOLD::pool", "count()").isView, "a view");
+        assertTrue(
+            _reading(readings, "GOLD::pool", string.concat("balanceOf(", atThePool, ")")).isView,
+            "at an address"
+        );
+        assertFalse(_reading(readings, "GOLD::pool", "account balance").isView, "an account fact");
+        assertFalse(_reading(readings, "GOLD::pool", "ERC-1967 implementation").isView, "the implementation");
+        assertFalse(_reading(readings, "GOLD::pool", "count").isView, "a value at a fixed slot");
+        assertFalse(_reading(readings, "GOLD::pool", string.concat("balances[", atThePool, "]")).isView, "an entry");
     }
 
     // ── views ─────────────────────────────────────────────────────────────────────────────────────
@@ -662,7 +688,7 @@ contract DeploymentSnapLibTest is Test {
 
     function test_aReadingIsWrittenAsOneTabSeparatedLine() public pure {
         assertEq(
-            DeploymentSnapLib.line(DeploymentSnapLib.Reading("GOLD::pool", "count()", "42")),
+            DeploymentSnapLib.line(DeploymentSnapLib.Reading("GOLD::pool", "count()", "42", true)),
             "GOLD::pool\tcount()\t42"
         );
     }

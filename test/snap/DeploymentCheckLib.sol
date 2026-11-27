@@ -23,10 +23,11 @@ import {DeploymentDiffLib} from "@bao-test/snap/DeploymentDiffLib.sol";
 /// by exactly what the logs say. For a token of the listing it claims those views and the storage values that hold the
 /// same values before and after: a party's entry, and the supply.
 /// A claim names a contract key and a label, each with `*` matching any run of characters, and what the change must be.
-/// The check fails listing each change no claim or rule claims, each claim that claims nothing, each claim whose value
-/// is not what the change ends with, and each token that moved other than its transfers. Either way it writes the reads
-/// before and after, the changes and the writes outside the listing to the caller's folder, and ends at the state after
-/// the batch.
+/// The check fails listing each change no claim or rule claims, a view's aside, each claim that claims nothing, each
+/// claim whose value is not what the change ends with, and each token that moved other than its transfers. A view also
+/// reads the block's time and other contracts, so it can move with nothing written: its change needs no claim, and a
+/// claim on it is checked as any other. Either way it writes the reads before and after, the changes and the writes
+/// outside the listing to the caller's folder, and ends at the state after the batch.
 library DeploymentCheckLib {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -81,9 +82,10 @@ library DeploymentCheckLib {
         DeploymentSnapLib.Reading[] afterwards;
     }
 
-    /// The changes, what covers each, and the failures.
+    /// The changes, whether each is a view's, what covers each, and the failures.
     struct Judged {
         DeploymentDiffLib.Change[] changes;
+        bool[] views;
         string[] coveredBy;
         string[] failures;
         uint256 failureCount;
@@ -266,10 +268,11 @@ library DeploymentCheckLib {
     /// Checks the state at the point `checked` against the state at `referencePoint`, each moved to by `select`, a
     /// paused proxy's earlier implementation found in the history `slotAt` gives. The proxies under the prefix are read
     /// at both points, views and storage, at the check's addresses, those the proxies' views return at either point,
-    /// and the parties of the transfers `found`. Every reading that differs is claimed, and every claim claims a change.
-    /// Every transfer found of a token that is a proxy under the prefix, or whose sender or receiver is one or is one of
-    /// the check's accounts, is one the check expects, and every one it expects is found. The readings at both points
-    /// and the changes are written to the check's folder either way; it ends at the point checked.
+    /// and the parties of the transfers `found`. Every reading that differs is claimed, a view's aside, and every claim
+    /// claims a change: a view also reads the block's time and other contracts, which move between two points with
+    /// nothing written. Every transfer found of a token that is a proxy under the prefix, or whose sender or receiver is
+    /// one or is one of the check's accounts, is one the check expects, and every one it expects is found. The readings
+    /// at both points and the changes are written to the check's folder either way; it ends at the point checked.
     function checkAt(
         PointCheck memory check,
         uint256 referencePoint,
@@ -678,7 +681,7 @@ library DeploymentCheckLib {
         Reads memory reads,
         uint256 blockTime
     ) private pure returns (Judged memory judged) {
-        judged.changes = _changes(reads, diff.changes);
+        (judged.changes, judged.views) = _changes(reads, diff.changes);
         judged.coveredBy = new string[](judged.changes.length);
         judged.failures = new string[](judged.changes.length * 2 + claims.length + _partyCount(tokens) + tokens.length);
         uint256[] memory claimed = new uint256[](claims.length);
@@ -699,7 +702,7 @@ library DeploymentCheckLib {
                 }
                 judged.coveredBy[c] = _described(claims[k]);
             }
-            if (bytes(judged.coveredBy[c]).length == 0) {
+            if (bytes(judged.coveredBy[c]).length == 0 && !judged.views[c]) {
                 _fail(judged, string.concat("unclaimed: ", _shown(change)));
             }
         }
@@ -765,14 +768,15 @@ library DeploymentCheckLib {
     }
 
     /// The changes: each reading that differs, appears or goes, in the order read, then each storage change of the
-    /// diff no reading has the same contract key and label as.
+    /// diff no reading has the same contract key and label as; and whether each is a view's.
     function _changes(
         Reads memory reads,
         DeploymentDiffLib.Change[] memory stored
-    ) private pure returns (DeploymentDiffLib.Change[] memory found) {
+    ) private pure returns (DeploymentDiffLib.Change[] memory found, bool[] memory views) {
         DeploymentSnapLib.Reading[] memory before = reads.before;
         DeploymentSnapLib.Reading[] memory afterwards = reads.afterwards;
         found = new DeploymentDiffLib.Change[](before.length + afterwards.length + stored.length);
+        views = new bool[](found.length);
         uint256 count;
         bytes32[] memory afterIds = new bytes32[](afterwards.length);
         for (uint256 j = 0; j < afterwards.length; ++j) {
@@ -788,6 +792,7 @@ library DeploymentCheckLib {
                 cursor = j + 1;
             }
             if (!_same(before[i].value, value)) {
+                views[count] = before[i].isView;
                 found[count++] = DeploymentDiffLib.Change(
                     before[i].contractKey,
                     before[i].label,
@@ -799,6 +804,7 @@ library DeploymentCheckLib {
         for (uint256 j = 0; j < afterwards.length; ++j) {
             if (!matched[j]) {
                 DeploymentSnapLib.Reading memory appeared = afterwards[j];
+                views[count] = appeared.isView;
                 found[count++] = DeploymentDiffLib.Change(appeared.contractKey, appeared.label, NONE, appeared.value);
             }
         }
@@ -810,6 +816,7 @@ library DeploymentCheckLib {
         }
         assembly ("memory-safe") {
             mstore(found, count)
+            mstore(views, count)
         }
     }
 
@@ -848,8 +855,8 @@ library DeploymentCheckLib {
 
     // ── the files ─────────────────────────────────────────────────────────────────────────────────
 
-    /// `before.tsv` and `after.tsv`, a reading a line; `changes.tsv`, a change and what claims it a line; and
-    /// `outside.tsv`, a write outside the listing a line, in hex.
+    /// `before.tsv` and `after.tsv`, a reading a line; `changes.tsv`, a change and what claims it a line, "unclaimed"
+    /// when nothing does, "unclaimed view" for a view's; and `outside.tsv`, a write outside the listing a line, in hex.
     function _write(
         string memory folder,
         Reads memory reads,
@@ -863,7 +870,10 @@ library DeploymentCheckLib {
         vm.writeFile(changesPath, "");
         for (uint256 c = 0; c < judged.changes.length; ++c) {
             DeploymentDiffLib.Change memory change = judged.changes[c];
-            string memory claimedBy = bytes(judged.coveredBy[c]).length == 0 ? "unclaimed" : judged.coveredBy[c];
+            string memory claimedBy = judged.coveredBy[c];
+            if (bytes(claimedBy).length == 0) {
+                claimedBy = judged.views[c] ? "unclaimed view" : "unclaimed";
+            }
             string memory values = string.concat(change.before, "\t", change.afterwards, "\t", claimedBy);
             vm.writeLine(changesPath, string.concat(change.contractKey, "\t", change.label, "\t", values));
         }

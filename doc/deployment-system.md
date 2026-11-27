@@ -104,8 +104,9 @@ the transactions `run-batch` prints on a local node). `DeploymentCheckLib.begin(
 - **What it requires.** Each change claimed: a value it ends with, the block time, an increase, a revert, or a
   change with its reason. Each token's balances and supply moving by exactly its `Transfer` logs claims those
   changes itself. A change no claim covers, a claim that covers nothing, and a token that moved other than its
-  logs each fail the check, all listed. The reads before and after, the changes and the outside writes are
-  written to the check's folder either way.
+  logs each fail the check, all listed. A view's change needs no claim: a view also reads the block's time and
+  other contracts. A claim on a view is checked as any other. The reads before and after, the changes and the
+  outside writes are written to the check's folder either way.
 
 `run-verify <campaign>` runs the tests in `script/verify/<campaign>/`, writes the listing (`--state`, `--type`),
 gives the checks where the batch ran (`--network`, `--local`, `--transactions`), and sorts each check's reads
@@ -131,15 +132,18 @@ fork-block registry, and compares the two (`DeploymentCheckLib.checkAt`):
   at the check's addresses, those the proxies' views return at either block, and the parties of the transfers
   logged. A proxy on a pauser is read on the implementation it ran before its pause. An entry of a mapping at an
   address no reading names is not seen.
-- **What it requires.** Each reading that differs is claimed, as `end`'s claims are; every other reading is the
-  same at both blocks. Each transfer logged of a token under the prefix, or into or out of a proxy under it or one
-  of the check's accounts, is one the check expects; each one it expects is logged.
+- **What it requires.** Each storage value and account fact that differs is claimed, as `end`'s claims are; every
+  other is the same at both blocks. A view's answer may differ unclaimed: it also reads the block's time and other
+  contracts, such as an oracle, which move between two blocks with nothing written. A claim on a view is checked as
+  any other: its value, and that it changed. Each transfer logged of a token under the prefix, or into or out of a
+  proxy under it or one of the check's accounts, is one the check expects; each one it expects is logged.
 - **The code, for a deploy.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's code
   of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check.
 
-The readings at both blocks and the changes are written to the check's folder either way, and the check ends on
-the block it checked, for the test to read more there.
+The readings at both blocks and the changes are written to the check's folder either way, a view's unclaimed
+change marked "unclaimed view", and the check ends on the block it checked, for the test to read more there. A
+test that reads the node itself selects the block first: `selectTheNodeHead()` or `selectTheBatchBlock()`.
 
 ## Context Gates: Production vs Test
 

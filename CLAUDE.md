@@ -596,10 +596,12 @@ three parts. Each is written once, and nothing restates another.
   `end(check)` after. It reads the proxies' views before and after, names each
   storage write forge records by the layouts of the code that made it and of
   the proxy, and fails on any change no claim covers, on any claim that covers
-  nothing, and on any token that moved other than its `Transfer` logs. A claim
-  states the value a change ends with; `changes` with a reason only where the
-  value cannot be known. A batch's claims are a one-off, so they live with its
-  campaign in `script/verify/`, never in `test/`.
+  nothing, and on any token that moved other than its `Transfer` logs. A view's
+  change needs no claim: a view also reads the block's time and other
+  contracts, so it can move with nothing written. A claim on a view is checked
+  as any other. A claim states the value a change ends with; `changes` with a
+  reason only where the value cannot be known. A batch's claims are a one-off,
+  so they live with its campaign in `script/verify/`, never in `test/`.
 - **The same three commands run a batch on a local node and on mainnet;
   `--local` is the difference.** harbor's:
   1. `lib/bao-base/run run-script <Script> --network <net> [--local]

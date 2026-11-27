@@ -12,7 +12,8 @@ import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
 import {DeploymentCheckLib} from "@bao-test/snap/DeploymentCheckLib.sol";
 
-/// A pool a batch changes: values its views and its storage both show, and one view that reverts when it is empty.
+/// A pool a batch changes: values its views and its storage both show, one view that reverts when it is empty, and one
+/// that answers the block's time.
 contract CheckPool {
     error Empty(uint256 stamp);
 
@@ -51,6 +52,10 @@ contract CheckPool {
             revert Empty(stamp);
         }
         return count;
+    }
+
+    function clock() external view returns (uint256) {
+        return block.timestamp;
     }
 
     function upgradeTo(address next) external {
@@ -325,19 +330,12 @@ contract DeploymentCheckLibTest is Test {
     // ── what fails ────────────────────────────────────────────────────────────────────────────────
 
     function test_aChangeNoClaimCoversFails() public {
-        // Each change nothing claims is listed: the views that read it, then the storage value that holds it.
+        // The storage value nothing claims is listed. The views that read it may differ unclaimed.
         uint256 before = CheckHarness(harness).begin();
         CheckPool(pool).setCount(5);
         DeploymentCheckLib.Check memory check = _check(before, _none(), "unclaimed");
 
-        _expectFailure(
-            string.concat(
-                "unclaimed: GOLD::pool\tcount()\t0 -> 5\n",
-                "unclaimed: GOLD::pool\tfails()\t",
-                _reverted(0),
-                " -> 5\nunclaimed: GOLD::pool\tcount\t0 -> 5"
-            )
-        );
+        _expectFailure("unclaimed: GOLD::pool\tcount\t0 -> 5");
         CheckHarness(harness).end(check);
     }
 
@@ -938,22 +936,40 @@ contract DeploymentCheckLibAtTwoPointsTest is Test {
     }
 
     function test_checkAt_anUnclaimedChangeFails() public {
-        // Each reading that differs between the points and no claim covers is listed: the views, then the storage.
+        // The storage value that differs between the points and no claim covers is listed. The views that read it may
+        // differ unclaimed.
         (uint256 referencePoint, uint256 checked) = _countMoved(5, 7);
 
-        _expectFailure(
-            string.concat(
-                "unclaimed: GOLD::pool\tcount()\t5 -> 7\n",
-                "unclaimed: GOLD::pool\tfails()\t5 -> 7\n",
-                "unclaimed: GOLD::pool\tcount\t5 -> 7"
-            )
-        );
+        _expectFailure("unclaimed: GOLD::pool\tcount\t5 -> 7");
         CheckHarness(harness).checkAt(
             _pointCheck(_listing(true), _none(), _noTransfers(), "unclaimed"),
             referencePoint,
             checked,
             _noTransfers()
         );
+    }
+
+    function test_checkAt_anUnclaimedViewChangeDoesNotFail() public {
+        // A view of the block's time moves between the points with nothing written. It needs no claim, and the changes
+        // file writes it as an unclaimed view's, over a marker this run puts there first.
+        string memory folder = "tmp/check/at/unclaimed-view";
+        vm.createDir(folder, true);
+        vm.writeFile(string.concat(folder, "/changes.tsv"), "marker");
+        vm.warp(1_700_000_000);
+        uint256 referencePoint = vm.snapshotState();
+        vm.warp(1_700_000_600);
+        uint256 checked = vm.snapshotState();
+        string memory listing = string.concat(_listing(true), _view("CheckPool", "clock()", "none\tuint"));
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(listing, _none(), _noTransfers(), "unclaimed-view"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+
+        string memory changes = vm.readFile(string.concat(folder, "/changes.tsv"));
+        assertEq(changes, "GOLD::pool\tclock()\t1700000000\t1700000600\tunclaimed view\n", "the changes file");
     }
 
     function test_checkAt_aClaimCoveringNothingFails() public {

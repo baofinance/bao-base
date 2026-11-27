@@ -14,7 +14,8 @@ import {DeployedCodeLib} from "@bao-test/snap/DeployedCodeLib.sol";
 ///      (bin/forge_test_runs.py), each in `script/verify/`, each naming in the environment what the check reads. A
 ///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`
 ///      or `checkTheBatch` with the readings it expects to differ (DeploymentCheckLib's claims). The check ends on the
-///      block it checked, for the test to read more there.
+///      block it checked, for the test to read more there. A test that reads the node itself selects that block first:
+///      `selectTheNodeHead` for a deploy, `selectTheBatchBlock` for a batch.
 ///      The node's fork is at a block no registry holds, so it is taken by the cheatcode.
 abstract contract NodeCheck is BaoForkTest {
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
@@ -60,13 +61,25 @@ abstract contract NodeCheck is BaoForkTest {
         return transfersOf(vm.readFile(vm.envString(TRANSFERS)));
     }
 
+    // ── the blocks checked ────────────────────────────────────────────────────────────────────────
+
+    /// Selects the node at its head, where a deploy is checked; returns the fork.
+    function selectTheNodeHead() internal returns (uint256 forkId) {
+        return vm.createSelectFork(_node());
+    }
+
+    /// Selects the node at the block the batch ran in, where the batch is checked; returns the fork.
+    function selectTheBatchBlock() internal returns (uint256 forkId) {
+        return vm.createSelectFork(_node(), _batchBlock());
+    }
+
     // ── the checks ────────────────────────────────────────────────────────────────────────────────
 
     /// Checks the deploy at the node's head against `referenceBlock`: each implementation the batch file installs is
     /// the build's code of the type the listing names it by, and every reading `check` makes that differs is claimed.
     /// A deploy is expected to make no transfer. The code is checked first, and a failure of it stops the check.
     function checkTheDeploy(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
-        uint256 head = vm.createSelectFork(_node());
+        uint256 head = selectTheNodeHead();
         string memory failures = installedCodeFailures(check.listing, _batch());
         if (bytes(failures).length != 0) {
             revert CodeNotTheBuilds(failures);
@@ -85,8 +98,8 @@ abstract contract NodeCheck is BaoForkTest {
     /// Checks the batch at the block it ran in against `referenceBlock`: every reading `check` makes that differs is
     /// claimed, and each transfer the execution logged that `check` covers is one it expects.
     function checkTheBatch(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
+        uint256 checked = selectTheBatchBlock();
         uint256 referencePoint = _reference(referenceBlock);
-        uint256 checked = vm.createFork(_node(), _batchBlock());
         DeploymentCheckLib.Transfer[] memory logged = _transfersLogged();
         DeploymentCheckLib.checkAt(
             check,
