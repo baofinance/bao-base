@@ -5,7 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BaoTest} from "@bao-test/BaoTest.sol";
+import {BaoForkTest} from "@bao-test/BaoForkTest.sol";
+import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
 import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
@@ -755,8 +756,8 @@ contract DeploymentCheckLibTest is Test {
 
 /// A batch where it ran: two mined USDT transfers by one sender, the second spending from what the first left,
 /// replayed in turn on a fork made at the first.
-contract DeploymentCheckLibReplayTest is BaoTest {
-    bytes32 private constant FIRST = 0xd3257e6cf6263636441c2af629d715f2f5c6e324bc1c5cbe420541a96d6d26dd;
+contract DeploymentCheckLibReplayTest is BaoForkTest, BaoForkBlocks {
+    bytes32 private constant FIRST = USDT_TRANSFERS;
     bytes32 private constant SECOND = 0x56789792fc43c17027bd7d9bf2a4a4d5cc7f8290a36bcdd84f82ba2e8cee395b;
     address private constant USDT = 0xdAC17F958D2ee523a2206206994597C13D831ec7;
     address private constant SENDER = 0x46a87250486D95402EE3881FF660b3A11e5F2089;

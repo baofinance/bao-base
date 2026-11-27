@@ -5,14 +5,17 @@ folder made to describe it.
 [anvil options]` starts anvil forking the network foundry.toml's alias names, impersonating every account, its requests
 to the provider paced and retried. Any other option goes to anvil as given.
 
-A block is a number, which may hold `_`; `latest`, the chain's head; a name test/fork-blocks.toml lists, in `[blocks]`
-(the blocks tests fork at) or `[anvil.blocks]` (blocks only a node forks at); `today`, the last block before the day
-began, a day beginning at 06:00 local time so that every run on a day forks the same block; `yesterday` and `today-N`,
-counted back from today; a date, 06:00 on it; or a time, local unless it names a zone. A block means the state after
-it, as forge's fork at a block does; `--before` gives the block before.
+A block is a number, which may hold `_`; `latest`, the chain's head; a name the repo's fork-block registry holds, the
+blocks its tests fork at; `today`, the last block before the day began, a day beginning at 06:00 local time so that
+every run on a day forks the same block; `yesterday` and `today-N`, counted back from today; a date, 06:00 on it; or a
+time, local unless it names a zone. A block means the state after it, as forge's fork at a block does; `--before` gives
+the block before.
 
-A transaction is a hash, or a name test/fork-blocks.toml lists in `[transactions]` or `[anvil.transactions]`. It means
-the state before it, as forge's fork at a transaction does; `--after` applies it.
+A transaction is a hash, or a name the registry holds. It means the state before it, as forge's fork at a transaction
+does; `--after` applies it.
+
+The registry is read only when a name is given, from what `forge script script/ForkBlocks.s.sol --json` prints: the
+repo's blocks contract, as bao-base's `ForkBlockListing` prints it. A repo without that script holds no names.
 
 The local state folder, `deployments/local/<network>/`, must describe the node: a state file an earlier node left
 records contracts this node does not hold. `--state` empties it, makes it a copy of `deployments/<network>/`'s state
@@ -32,11 +35,11 @@ import shutil
 import subprocess
 import sys
 import time
-import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-FORK_BLOCKS = Path("test") / "fork-blocks.toml"
+# the script printing the repo's fork-block registry, as one line of JSON in what forge's --json prints
+FORK_BLOCK_LISTING = Path("script") / "ForkBlocks.s.sol"
 DAY_BEGINS_AT = 6  # o'clock, local time
 DATE_FORMS = ("%Y-%m-%d", "%d-%b-%Y", "%b-%d-%Y")
 TIME_FORMS = ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M%z", "%Y-%m-%dT%H:%M")
@@ -56,6 +59,21 @@ def _cast(arguments: list[str]) -> str:
     if done.returncode != 0:
         sys.exit(f"❌ cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return done.stdout.strip()
+
+
+def _fork_block_registry() -> tuple[dict[str, int], dict[str, str]]:
+    """The blocks and the transactions the repo's fork-block registry holds, by name, from the one line of JSON
+    `forge script script/ForkBlocks.s.sol --json` prints in its logs. A repo without the script holds none. A forge that
+    fails to run it, the registry refused included, stops the run with forge's own error."""
+    if not FORK_BLOCK_LISTING.is_file():
+        return {}, {}
+    done = subprocess.run(
+        ["forge", "script", str(FORK_BLOCK_LISTING), "--json"], capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        sys.exit(f"❌ forge script {FORK_BLOCK_LISTING} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
+    registry = json.loads(json.loads(done.stdout)["logs"][0])
+    return registry["blocks"], registry["transactions"]
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -91,23 +109,17 @@ def main(argv: list[str]) -> None:
     if (arguments.block is None) == (arguments.transaction is None):
         sys.exit("❌ give --block or --tx, one of them: the node forks at it")
 
-    listed = tomllib.loads(FORK_BLOCKS.read_text()) if FORK_BLOCKS.is_file() else {}
-    own = listed.get("anvil", {})
-    for kind in ("blocks", "transactions"):
-        twice = sorted(set(listed.get(kind, {})) & set(own.get(kind, {})))
-        if twice:
-            sys.exit(f"❌ {FORK_BLOCKS} names {', '.join(twice)} in [{kind}] and in [anvil.{kind}]")
-    blocks = {**listed.get("blocks", {}), **own.get("blocks", {})}
-    transactions = {**listed.get("transactions", {}), **own.get("transactions", {})}
-
     if arguments.transaction is not None:
         spec = arguments.transaction
-        transaction = transactions.get(spec, spec)
-        if not TRANSACTION_HASH.fullmatch(transaction):
-            sys.exit(
-                f"❌ '{spec}' is not a transaction hash or a transaction {FORK_BLOCKS} names "
-                f"({', '.join(transactions) or 'none'})"
-            )
+        transaction = spec
+        if not TRANSACTION_HASH.fullmatch(spec):
+            _, transactions = _fork_block_registry()
+            transaction = transactions.get(spec, spec)
+            if not TRANSACTION_HASH.fullmatch(transaction):
+                sys.exit(
+                    f"❌ '{spec}' is not a transaction hash or a transaction the fork-block registry names "
+                    f"({', '.join(transactions) or 'none'})"
+                )
         if arguments.around == "after":
             fork = ["--fork-transaction-hash", transaction]
             point = f"after transaction {transaction}"
@@ -133,8 +145,6 @@ def main(argv: list[str]) -> None:
             block = None
         elif re.fullmatch(r"[0-9][0-9_]*", spec):
             block = int(spec.replace("_", ""))
-        elif spec in blocks:
-            block = blocks[spec]
         else:
             # A day begins at 06:00 local time: today is the latest 06:00 that has passed, yesterday and today-N count
             # days back from it, and a plain date is 06:00 on that date. A value with a time keeps its time.
@@ -155,16 +165,21 @@ def main(argv: list[str]) -> None:
                 when = parsed.replace(hour=DAY_BEGINS_AT) if form in DATE_FORMS else parsed
                 break
             if when is None:
-                sys.exit(
-                    f"❌ '{spec}' is not a block number, latest, a block {FORK_BLOCKS} names "
-                    f"({', '.join(blocks) or 'none'}), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, "
-                    "Jul-4-2026) or a time (2025-12-01T12:00:00Z)"
-                )
-            when = when.astimezone()  # a time that names no zone is local time
-            if when.timestamp() > time.time():
-                sys.exit(f"❌ {when:%Y-%m-%d %H:%M %z} is in the future")
-            block = int(_cast(["find-block", str(int(when.timestamp())), "--rpc-url", network]))
-            found = f", the last block before {when:%Y-%m-%d %H:%M %z}"
+                # neither a day, a date nor a time: a name, which only the registry can resolve
+                blocks, _ = _fork_block_registry()
+                if spec not in blocks:
+                    sys.exit(
+                        f"❌ '{spec}' is not a block number, latest, a block the fork-block registry names "
+                        f"({', '.join(blocks) or 'none'}), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, "
+                        "Jul-4-2026) or a time (2025-12-01T12:00:00Z)"
+                    )
+                block = blocks[spec]
+            else:
+                when = when.astimezone()  # a time that names no zone is local time
+                if when.timestamp() > time.time():
+                    sys.exit(f"❌ {when:%Y-%m-%d %H:%M %z} is in the future")
+                block = int(_cast(["find-block", str(int(when.timestamp())), "--rpc-url", network]))
+                found = f", the last block before {when:%Y-%m-%d %H:%M %z}"
         if block is None and arguments.around == "before":
             # anvil counts a negative block back from the head
             fork, point = ["--fork-block-number", "-1"], "at the block before the latest"

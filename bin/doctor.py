@@ -925,20 +925,18 @@ def inline_config_problems(repo_root: Path) -> list[str]:
     return ["\n".join(lines)]
 
 
-# a fork cheatcode, or BaoTest's wrapper over it, given the endpoint's name as a literal
+# a fork cheatcode, or BaoForkTest's wrapper over it, given the endpoint's name as a literal
 _FORK_ENDPOINT = re.compile(r'\b(?:(?:createSelectFork|createFork)(?:AtTransaction)?|rpcUrl)\(\s*"(?P<name>[^"]*)"')
 # bao-base's test helpers, compiled into every project's tests, by their paths inside bao-base:
-# BaoTest.forkMainnetWithBaoFactory names its endpoint here, and BaoTest's fork wrappers end in the cheatcode here
-_INHERITED_FORK_HELPERS = (PurePath("test/BaoTest.sol"),)
-# the list BaoTest takes every fork from, at the path BaoTest.forkBlocksFile names, relative to the project root
-_FORK_BLOCKS = PurePath("test/fork-blocks.toml")
-# the most blocks and transactions a list holds before doctor complains: each is a cache of its own, fetched from
-# the provider on every machine's first run, and a burst of requests from every suite forking at it
+# BaoForkTest.forkMainnetWithBaoFactory names its endpoint here, and BaoForkTest's fork wrappers end in the cheatcode
+_INHERITED_FORK_HELPERS = (PurePath("test/BaoForkTest.sol"),)
+# the most blocks and transactions a repo adds to the fork-block registry before doctor complains: each is a cache of
+# its own, fetched from the provider on every machine's first run, and a burst of requests from every suite forking at it
 _FORK_POSITIONS_LIMIT = 8
-# a fork taken by the cheatcode, at a block the list need not hold
+# an entry of the fork-block registry, as a repo's blocks contract writes each one: ForkBlock("<name>", ...)
+_FORK_BLOCK_ENTRY = re.compile(r'\bForkBlock\(\s*"')
+# a fork taken by the cheatcode, at a block the registry need not hold
 _FORK_CHEATCODE = re.compile(r"\b(?P<call>_?vm\.(?:createSelectFork|createFork|rollFork))\s*\(")
-# a fork taken either way
-_FORK_CALL = re.compile(r"\b(?:_?vm\.)?(?:createSelectFork|createFork)(?:AtTransaction)?\s*\(")
 
 
 def _inherited_fork_helpers(bao_base_root: Path | None) -> list[Path]:
@@ -991,11 +989,11 @@ def _test_files(repo_root: Path, bao_base_root: Path | None) -> list[Path]:
 
 def fork_cheatcode_problems(repo_root: Path, bao_base_root: Path | None) -> list[str]:
     """Forks taken by a cheatcode in the test directory: `vm.createSelectFork`, `vm.createFork` and `vm.rollFork`,
-    `_vm.` included. A fork in test code goes through BaoTest's createFork or createSelectFork, which take it at
-    a block or transaction test/fork-blocks.toml lists and refuse any other; the cheatcode takes it at any block,
-    listed or not. BaoTest's own wrappers, which end in the cheatcode, are left out, and so is script/: a
-    campaign meets the chain's head, or a capture's block, by the cheatcode. Returns one block listing each
-    line, or [] when every fork in the test directory goes through BaoTest."""
+    `_vm.` included. A fork in test code goes through BaoForkTest's createFork or createSelectFork, which take it at
+    a block or transaction the repo's fork-block registry holds and refuse any other; the cheatcode takes it at any
+    block, registered or not. BaoForkTest's own wrappers, which end in the cheatcode, are left out, and so is
+    script/: a campaign meets the chain's head, or a capture's block, by the cheatcode. Returns one block listing
+    each line, or [] when every fork in the test directory goes through BaoForkTest."""
     found: list[str] = []
     for path in _test_files(repo_root, bao_base_root):
         shown = path.relative_to(repo_root).as_posix()
@@ -1004,86 +1002,37 @@ def fork_cheatcode_problems(repo_root: Path, bao_base_root: Path | None) -> list
                 found.append(f"{shown}:{number}  {matched['call']}")
     if not found:
         return []
-    lines = [f"These tests fork by a cheatcode, at a block {_FORK_BLOCKS.as_posix()} need not hold:"]
+    lines = ["These tests fork by a cheatcode, at a block the fork-block registry need not hold:"]
     lines.extend(f"  {entry}" for entry in found)
     lines.append(
-        "  Repair: take the fork through BaoTest's createFork or createSelectFork, at a listed block, name or "
-        "transaction; in place of rollFork, a second fork at a listed block."
+        "  Repair: take the fork through BaoForkTest's createFork or createSelectFork, at a registered block or "
+        "transaction; in place of rollFork, a second fork at a registered block."
     )
     return ["\n".join(lines)]
 
 
-def fork_blocks_list_problems(repo_root: Path, bao_base_root: Path | None) -> list[str]:
-    """test/fork-blocks.toml, the blocks and transactions BaoTest takes a fork at: it holds a block named
-    `default`, names none `latest` - the name of the highest block listed - and holds at most 8 blocks and
-    transactions together, each being a cache of its own, fetched from the provider on every machine's first
-    run, and a burst of requests from every suite forking at it. Each block is a number and each transaction a
-    32-byte hash, as BaoTest parses them. A test directory that forks with no list is reported too. Returns
-    one problem a line, or [] when the list is as described, or absent where nothing forks."""
-    file = repo_root / _FORK_BLOCKS
-    shown = _FORK_BLOCKS.as_posix()
-    if not file.is_file():
-        forking = [
-            path.relative_to(repo_root).as_posix()
-            for path in _test_files(repo_root, bao_base_root)
-            if _FORK_CALL.search(path.read_text())
-        ]
-        if not forking:
-            return []
-        return [
-            f"{shown} is not there, and these tests fork: {', '.join(forking)}.\n"
-            f"  Repair: write {shown} with [blocks] and a block named default, any block after the last deployment "
-            f"the tests read."
-        ]
-    listed = load_toml(file)
-    problems: list[str] = []
-    tables: dict[str, dict[str, Any]] = {}
-    for table in ("blocks", "transactions"):
-        value = listed.get(table, {})
-        if isinstance(value, dict):
-            tables[table] = cast(dict[str, Any], value)
-        else:
-            problems.append(f"{shown}: [{table}] is {value!r}, not a table of name = value entries.")
-            tables[table] = {}
-    blocks, transactions = tables["blocks"], tables["transactions"]
-    if "default" not in blocks:
-        problems.append(f'{shown} has no block named "default", the block for every test the block does not matter to.')
-    if "latest" in blocks:
-        problems.append(f'{shown} names a block "latest", the name of the highest block listed.')
-    for name, value in blocks.items():
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            problems.append(f'{shown}: block "{name}" is {value!r}, not a block number.')
-    for name, value in transactions.items():
-        if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{64}", value):
-            problems.append(f'{shown}: transaction "{name}" is {value!r}, not a 32-byte hash.')
-    count = len(blocks) + len(transactions)
-    if count > _FORK_POSITIONS_LIMIT:
-        problems.append(
-            f"{shown} lists {count} blocks and transactions; doctor's limit is {_FORK_POSITIONS_LIMIT}. Each is a "
-            f"cache of its own and a burst of requests from every suite forking at it.\n"
-            f"  Repair: fork at a block already listed where the block does not matter, and drop the entries no test "
-            f"names."
-        )
-    return problems
-
-
-def fork_blocks_permission_problems(repo_root: Path) -> list[str]:
-    """test/fork-blocks.toml, which BaoTest reads at every fork a test takes, is under a path an fs_permissions
-    entry in foundry.toml grants read access to: forge refuses a read elsewhere. The entries are read as
-    `forge config` reports them, an access of "read" or "read-write", the latter printed as true. Returns one
-    problem naming the file, or [] when an entry covers it or the file is not there."""
-    file = repo_root / _FORK_BLOCKS
-    if not file.is_file():
+def fork_blocks_count_problems(repo_root: Path) -> list[str]:
+    """The blocks and transactions a repo adds to the fork-block registry, at most 8: each is a cache of its own,
+    fetched from the provider on every machine's first run, and a burst of requests from every suite forking at it.
+    A repo adds one with each `ForkBlock("<name>", ...)` entry its blocks contract writes, in the Solidity under
+    forge's script directory, comment lines aside. The entries a repo's registry takes from its parent's are the
+    parent's to count. Returns one problem naming each file and its entries, or [] when the repo adds at most 8."""
+    directory = repo_root / forge_config(repo_root)["script"]
+    added: dict[str, int] = {}
+    for path in sorted(directory.rglob("*.sol")):
+        code = [line for line in path.read_text().splitlines() if not line.lstrip().startswith(("//", "*", "/*"))]
+        entries = sum(len(_FORK_BLOCK_ENTRY.findall(line)) for line in code)
+        if entries:
+            added[path.relative_to(repo_root).as_posix()] = entries
+    count = sum(added.values())
+    if count <= _FORK_POSITIONS_LIMIT:
         return []
-    for entry in forge_config(repo_root).get("fs_permissions", []):
-        grants_read = entry.get("access") in ("read", "read-write", True)
-        if grants_read and file.resolve().is_relative_to((repo_root / entry["path"]).resolve()):
-            return []
-    shown = _FORK_BLOCKS.as_posix()
+    files = ", ".join(f"{name} ({entries})" for name, entries in added.items())
     return [
-        f"{shown} is read by every fork a test takes, and no fs_permissions entry in foundry.toml grants read "
-        f"access to a path holding it.\n"
-        f'  Repair: add {{ access = "read", path = "./{shown}" }} to fs_permissions in foundry.toml.'
+        f"The repo adds {count} blocks and transactions to the fork-block registry, in {files}; doctor's limit is "
+        f"{_FORK_POSITIONS_LIMIT}. Each is a cache of its own and a burst of requests from every suite forking at it.\n"
+        f"  Repair: fork at a block already registered where the block does not matter, and drop the entries no test "
+        f"names."
     ]
 
 
@@ -1844,30 +1793,21 @@ def build_checks(
             fork_endpoint_problems(repo_root, bao_base_root),
         ),
         Check(
-            "every fork in test code is at a block the list holds",
-            "a fork in test code goes through BaoTest, which takes it only at a block or transaction "
-            "test/fork-blocks.toml lists. A cheatcode fork is taken at any block, and the list does not see it: "
+            "every fork in test code is at a block the registry holds",
+            "a fork in test code goes through BaoForkTest, which takes it only at a block or transaction the repo's "
+            "fork-block registry holds. A cheatcode fork is taken at any block, and the registry does not see it: "
             "each block is a cache of its own, fetched from the provider on every machine's first run and a burst "
             "of requests from every suite forking at it",
-            "the fork's block is not counted by the list, and at the chain's head is fetched from the provider on "
-            "every run, on every machine",
+            "the fork's block is not counted by the registry, and at the chain's head is fetched from the provider "
+            "on every run, on every machine",
             fork_cheatcode_problems(repo_root, bao_base_root),
         ),
         Check(
-            "test/fork-blocks.toml lists a default block and few others",
-            "BaoTest forks at the block listed under default when a test does not care which, at the highest "
-            "listed for latest, and at any other block or transaction only when listed; a block is a number and a "
-            "transaction a hash, as BaoTest parses them. Few, because each is a cache and a burst of requests of "
-            "its own",
-            "a fork fails at its creation, or the provider's quota goes on blocks that could have been one",
-            fork_blocks_list_problems(repo_root, bao_base_root),
-        ),
-        Check(
-            "forge lets the tests read test/fork-blocks.toml",
-            "BaoTest reads the list at every fork a test takes, and forge allows a read only under a path an "
-            "fs_permissions entry in foundry.toml grants",
-            "every fork in every test fails at its creation",
-            fork_blocks_permission_problems(repo_root),
+            "the repo adds few blocks to the fork-block registry",
+            "each block and transaction a repo's blocks contract adds to the registry is a cache of its own and a "
+            "burst of requests from every suite forking at it",
+            "the provider's quota goes on blocks that could have been one",
+            fork_blocks_count_problems(repo_root),
         ),
         workflow_copy.check(repo_root, bao_base_root),
         Check(

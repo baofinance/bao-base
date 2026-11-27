@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
-import {BaoTest} from "@bao-test/BaoTest.sol";
+import {BaoForkTest} from "@bao-test/BaoForkTest.sol";
+import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 
 // ═══════════════════════════════════════════════════════════════
@@ -29,14 +30,14 @@ import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 // real and either alone is sufficient.
 // ═══════════════════════════════════════════════════════════════
 
-contract BaoFactoryAcrossForksTest is BaoTest {
+contract BaoFactoryAcrossForksTest is BaoForkTest, BaoForkBlocks {
     /// Ensuring the factory before selecting a fork does not carry into it: the caller is an operator
     /// beforehand and is not one afterwards. This is the mechanism the ordering rule exists for.
     function test_aFactoryEnsuredBeforeTheForkDoesNotSurviveIt() public {
         address factory = _ensureBaoFactory();
         assertTrue(IBaoFactory(factory).isCurrentOperator(address(this)), "operator registered before the fork");
 
-        createSelectFork("mainnet");
+        createSelectFork("mainnet", AFTER_THE_DEPLOYMENTS);
 
         assertFalse(
             IBaoFactory(factory).isCurrentOperator(address(this)),
@@ -47,7 +48,7 @@ contract BaoFactoryAcrossForksTest is BaoTest {
     /// The paired primitive puts the two steps in the only order that works, so a suite cannot interleave
     /// them wrongly: afterwards the factory is present on the fork and the caller may deploy through it.
     function test_forkMainnetWithBaoFactoryLeavesTheCallerRegisteredOnTheFork() public {
-        address factory = forkMainnetWithBaoFactory();
+        address factory = forkMainnetWithBaoFactory(AFTER_THE_DEPLOYMENTS);
 
         assertGt(factory.code.length, 0, "the factory is present on the fork");
         assertTrue(IBaoFactory(factory).isCurrentOperator(address(this)), "the caller is registered on the fork");
@@ -59,7 +60,7 @@ contract BaoFactoryAcrossForksTest is BaoTest {
     function test_forkMainnetWithBaoFactoryRegistersEvenAfterAnEarlierPreForkEnsure() public {
         _ensureBaoFactory();
 
-        address factory = forkMainnetWithBaoFactory();
+        address factory = forkMainnetWithBaoFactory(AFTER_THE_DEPLOYMENTS);
 
         assertTrue(IBaoFactory(factory).isCurrentOperator(address(this)), "the caller is registered on the fork");
     }

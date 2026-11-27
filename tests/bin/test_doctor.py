@@ -1915,141 +1915,80 @@ def test_fork_endpoints_count_an_entry_in_table_form_whose_url_is_an_unset_varia
 
 
 def test_fork_endpoints_include_the_helpers_a_projects_tests_inherit(tmp_path):
-    # BaoTest.forkMainnetWithBaoFactory names its endpoint in bao-base's test helpers, which every project's tests compile, so
-    # a project forking nowhere in its own sources still needs that entry
+    # BaoForkTest.forkMainnetWithBaoFactory names its endpoint in bao-base's test helpers, which every project's tests
+    # compile, so a project forking nowhere in its own sources still needs that entry
     repo = _with_rpc_endpoints(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), "")
     problems = doctor.fork_endpoint_problems(repo, _BAO_BASE)
     assert len(problems) == 1
-    assert "BaoTest.sol:" in problems[0], problems[0]
+    assert "BaoForkTest.sol:" in problems[0], problems[0]
     assert '"mainnet"' in problems[0], problems[0]
     assert doctor.fork_endpoint_problems(_with_rpc_endpoints(repo, 'mainnet = "http://127.0.0.1:1"\n'), _BAO_BASE) == []
 
 
-# ── every fork in test code is at a listed block ───────────────────────────────────────────────────────
-# BaoTest takes a fork only at a block or transaction test/fork-blocks.toml lists, reading the file under forge's
-# fs_permissions, and a cheatcode fork in the test directory bypasses the list. Each test builds a project in
-# tmp_path and is given no bao-base, and so no inherited helpers, unless it is about them.
-def _with_fs_permissions(repo: pathlib.Path, entries: str) -> pathlib.Path:
-    (repo / "foundry.toml").write_text(f"[profile.default]\nfs_permissions = [{entries}]\n")
-    return repo
-
-
-def _with_fork_blocks(repo: pathlib.Path, body: str) -> pathlib.Path:
-    (repo / "test").mkdir(exist_ok=True)
-    (repo / "test" / "fork-blocks.toml").write_text(body)
-    return repo
-
-
-_A_DEFAULT_LISTED = "[blocks]\ndefault = 1\n"
+# ── every fork in test code is at a registered block ───────────────────────────────────────────────────
+# BaoForkTest takes a fork only at a block or transaction the repo's fork-block registry holds, and a cheatcode fork in
+# the test directory bypasses the registry. A repo adds an entry with each ForkBlock("<name>", ...) its blocks contract
+# writes under the script directory. Each test builds a project in tmp_path and is given no bao-base, and so no
+# inherited helpers, unless it is about them.
 _A_TEST_FORKING_THROUGH_BAOTEST = {
     "test/B.t.sol": 'contract BTest { function setUp() public { createSelectForkAtTransaction("mainnet", h); } }\n'
 }
 
 
-def test_fork_blocks_permission_clean_without_the_file(tmp_path):
-    repo = _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), "")
-    assert doctor.fork_blocks_permission_problems(repo) == []
+def _blocks_contract(entries: int, transactions: int = 0) -> str:
+    """A blocks contract adding `entries` blocks and `transactions` transactions to the registry, one per line."""
+    lines = [f'        entries[{i}] = ForkBlock("b{i}", {i + 1}, bytes32(0));' for i in range(entries)]
+    lines += [
+        f'        entries[{entries + i}] = ForkBlock("t{i}", 0, bytes32(uint256({i + 1})));'
+        for i in range(transactions)
+    ]
+    return "contract BlocksContract {\n    function _forkBlocks() {\n" + "\n".join(lines) + "\n    }\n}\n"
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        '{ access = "read", path = "./" }',
-        '{ access = "read", path = "./test" }',
-        '{ access = "read", path = "./test/fork-blocks.toml" }',
-        '{ access = "read-write", path = "./" }',
-    ],
-)
-def test_fork_blocks_permission_clean_when_an_entry_grants_read_over_the_file(tmp_path, entry):
-    repo = _with_fork_blocks(
-        _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), entry),
-        _A_DEFAULT_LISTED,
+def test_fork_blocks_count_clean_when_the_repo_adds_none(tmp_path):
+    repo = _forge_project(tmp_path / "host", _used_by_a_test_and_a_script())
+    assert doctor.fork_blocks_count_problems(repo) == []
+
+
+def test_fork_blocks_count_clean_with_eight_entries_in_two_files_a_transaction_counting_as_one(tmp_path):
+    repo = _forge_project(
+        tmp_path / "host",
+        _used_by_a_test_and_a_script()
+        | {"script/BlocksA.sol": _blocks_contract(5, 1), "script/deep/BlocksB.sol": _blocks_contract(2)},
     )
-    assert doctor.fork_blocks_permission_problems(repo) == []
+    assert doctor.fork_blocks_count_problems(repo) == []
 
 
-def test_fork_blocks_permission_report_no_entry_granting_read_over_the_file(tmp_path):
-    # write access to the root, and read access beside the file, grant no read of it
-    repo = _with_fork_blocks(
-        _with_fs_permissions(
-            _forge_project(tmp_path / "host", _used_by_a_test_and_a_script()),
-            '{ access = "write", path = "./" }, { access = "read", path = "./script" }',
-        ),
-        _A_DEFAULT_LISTED,
+def test_fork_blocks_count_report_nine_entries_naming_each_file(tmp_path):
+    repo = _forge_project(
+        tmp_path / "host",
+        _used_by_a_test_and_a_script()
+        | {"script/BlocksA.sol": _blocks_contract(6, 1), "script/deep/BlocksB.sol": _blocks_contract(2)},
     )
-    problems = doctor.fork_blocks_permission_problems(repo)
+    problems = doctor.fork_blocks_count_problems(repo)
     assert len(problems) == 1
-    assert "test/fork-blocks.toml" in problems[0], problems[0]
-    assert 'Repair: add { access = "read", path = "./test/fork-blocks.toml" } to fs_permissions' in problems[0], (
-        problems[0]
+    assert (
+        "The repo adds 9 blocks and transactions to the fork-block registry, in script/BlocksA.sol (7), "
+        "script/deep/BlocksB.sol (2); doctor's limit is 8." in problems[0]
+    ), problems[0]
+
+
+def test_fork_blocks_count_leaves_out_comment_lines_and_files_outside_the_script_directory(tmp_path):
+    # a documentation line naming an entry adds none, and neither does a parent's registry under lib/ nor a test's
+    # fixture registry under test/
+    comments = (
+        '// entries[0] = ForkBlock("a", 1, bytes32(0));\n/// ForkBlock("b", 2, bytes32(0))\n * ForkBlock("c", 3)\n'
     )
-
-
-def test_fork_blocks_list_clean_without_the_file_when_nothing_forks(tmp_path):
-    repo = _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), "")
-    assert doctor.fork_blocks_list_problems(repo, None) == []
-
-
-def test_fork_blocks_list_report_a_missing_file_when_a_test_forks(tmp_path):
-    repo = _with_fs_permissions(
-        _forge_project(tmp_path / "host", _used_by_a_test_and_a_script() | _A_TEST_FORKING_THROUGH_BAOTEST), ""
+    repo = _forge_project(
+        tmp_path / "host",
+        _used_by_a_test_and_a_script()
+        | {
+            "script/Blocks.sol": _blocks_contract(8) + comments,
+            "lib/parent/script/ParentBlocks.sol": _blocks_contract(9),
+            "test/Fixture.t.sol": _blocks_contract(9),
+        },
     )
-    problems = doctor.fork_blocks_list_problems(repo, None)
-    assert len(problems) == 1
-    assert "test/B.t.sol" in problems[0], problems[0]
-    assert "test/fork-blocks.toml is not there" in problems[0], problems[0]
-
-
-def test_fork_blocks_list_clean_with_a_default_and_eight_positions(tmp_path):
-    blocks = "".join(f"b{i} = {i + 2}\n" for i in range(6))
-    repo = _with_fork_blocks(
-        _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), ""),
-        f'[blocks]\ndefault = 1\n{blocks}\n[transactions]\nt = "0x{"ab" * 32}"\n',
-    )
-    assert doctor.fork_blocks_list_problems(repo, None) == []
-
-
-def test_fork_blocks_list_report_nine_positions_a_transaction_counting_as_one(tmp_path):
-    blocks = "".join(f"b{i} = {i + 2}\n" for i in range(7))
-    repo = _with_fork_blocks(
-        _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), ""),
-        f'[blocks]\ndefault = 1\n{blocks}\n[transactions]\nt = "0x{"ab" * 32}"\n',
-    )
-    problems = doctor.fork_blocks_list_problems(repo, None)
-    assert len(problems) == 1
-    assert "test/fork-blocks.toml lists 9 blocks and transactions" in problems[0], problems[0]
-    assert "doctor's limit is 8" in problems[0], problems[0]
-
-
-def test_fork_blocks_list_report_a_missing_default(tmp_path):
-    repo = _with_fork_blocks(
-        _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), ""),
-        "[blocks]\nnewer = 5\n",
-    )
-    problems = doctor.fork_blocks_list_problems(repo, None)
-    assert len(problems) == 1
-    assert 'test/fork-blocks.toml has no block named "default"' in problems[0], problems[0]
-
-
-def test_fork_blocks_list_report_a_block_named_latest(tmp_path):
-    repo = _with_fork_blocks(
-        _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), ""),
-        "[blocks]\ndefault = 1\nlatest = 5\n",
-    )
-    problems = doctor.fork_blocks_list_problems(repo, None)
-    assert len(problems) == 1
-    assert 'test/fork-blocks.toml names a block "latest"' in problems[0], problems[0]
-
-
-def test_fork_blocks_list_report_a_block_that_is_no_number_and_a_transaction_that_is_no_hash(tmp_path):
-    repo = _with_fork_blocks(
-        _with_fs_permissions(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), ""),
-        '[blocks]\ndefault = 1\nnewer = "soon"\n\n[transactions]\nt = "0x12"\n',
-    )
-    problems = doctor.fork_blocks_list_problems(repo, None)
-    assert len(problems) == 2, problems
-    assert "block \"newer\" is 'soon', not a block number" in problems[0], problems[0]
-    assert "transaction \"t\" is '0x12', not a 32-byte hash" in problems[1], problems[1]
+    assert doctor.fork_blocks_count_problems(repo) == []
 
 
 def test_fork_cheatcodes_clean_when_every_fork_goes_through_baotest(tmp_path):
@@ -2079,15 +2018,15 @@ def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_pa
     assert "test/B.t.sol:5  _vm.createFork" in problems[0], problems[0]
     assert "test/B.t.sol:6  vm.rollFork" in problems[0], problems[0]
     assert "script/" not in problems[0], problems[0]
-    assert "Repair: take the fork through BaoTest's createFork or createSelectFork" in problems[0], problems[0]
+    assert "Repair: take the fork through BaoForkTest's createFork or createSelectFork" in problems[0], problems[0]
 
 
 def test_fork_cheatcodes_except_the_helpers_a_projects_tests_inherit(tmp_path):
-    # BaoTest's wrappers end in the cheatcode, and sit in the test directory when bao-base is the project
+    # BaoForkTest's wrappers end in the cheatcode, and sit in the test directory when bao-base is the project
     repo = _forge_project(
         tmp_path / "host",
         _used_by_a_test_and_a_script()
-        | {"test/BaoTest.sol": 'contract BaoTest { function f() internal { vm.createFork("mainnet"); } }\n'},
+        | {"test/BaoForkTest.sol": 'contract BaoForkTest { function f() internal { vm.createFork("mainnet"); } }\n'},
     )
     assert doctor.fork_cheatcode_problems(repo, repo) == []
 
@@ -2187,7 +2126,9 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
                 {"[python]": {"editor.defaultFormatter": "charliermarsh.ruff"}, "ruff.path": ["bin/ruff"]}
             ),
             "pyproject.toml": "[tool.ruff]\nline-length = 120\n",
-            "test/BaoTest.sol": 'contract BaoTest { function f() internal { vm.createSelectFork("fixture-endpoint"); } }\n',
+            "test/BaoForkTest.sol": (
+                'contract BaoForkTest { function f() internal { vm.createSelectFork("fixture-endpoint"); } }\n'
+            ),
         },
     )
     _git(bao_base, "add", "-A")
@@ -2211,8 +2152,8 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
     assert found[".vscode/settings.json uses bao-base's ruff"] == []
     assert found["ruff's settings extend bao-base's"] == []
     endpoints = "\n".join(found["every endpoint a fork names is in foundry.toml"])
-    assert 'lib/bao-base/test/BaoTest.sol:1  "fixture-endpoint"' in endpoints, endpoints
-    assert '"mainnet"' not in endpoints, "the running copy's BaoTest is not the project's"
+    assert 'lib/bao-base/test/BaoForkTest.sol:1  "fixture-endpoint"' in endpoints, endpoints
+    assert '"mainnet"' not in endpoints, "the running copy's BaoForkTest is not the project's"
     # the running copy caps the compiler; the project's bao-base has no foundry.toml, so no cap
     cap = "\n".join(found["the compiler cap is bao-base's"])
     assert "forge config in bao-base (lib/bao-base) gives no compiler cap for every file" in cap, cap

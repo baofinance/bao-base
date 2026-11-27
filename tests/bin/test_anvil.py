@@ -1,16 +1,18 @@
 """Tests for bin/anvil: a local node forked from a network at a block or a transaction the command names, and the
 local state folder made to describe it.
 
-A block is a number, `latest` (the chain's head), a name `test/fork-blocks.toml` lists (in `[blocks]`, which tests fork
-at, or `[anvil.blocks]`, which only a node does), a day, a date or a time. A day starts at 06:00 local time:
+A block is a number, `latest` (the chain's head), a name the repo's fork-block registry holds (as forge prints it from
+`script/ForkBlocks.s.sol`), a day, a date or a time. A day starts at 06:00 local time:
 `--block today` is the last block before the start of today, so every run on a day forks the same block; `yesterday`
 and `today-N` count days back from it, and a plain date is 06:00 on that date. A value with a time keeps its time. A
 block means the state after it; `--before` gives the block before. A transaction means the state before it, as forge's
 fork at a transaction does; `--after` applies it.
 
-Hermetic: the entry runs in a made-up project folder, with `anvil` and `cast` stubs on PATH that record each command
-they are handed. The cast stub answers a time with FOUND_BLOCK, and a transaction with TRANSACTION_BLOCK, the position
-STUB_INDEX gives (3 by default), and PREVIOUS as the transaction ahead of it.
+Hermetic: the entry runs in a made-up project folder, with `anvil`, `cast` and `forge` stubs on PATH that record each
+command they are handed. The cast stub answers a time with FOUND_BLOCK, and a transaction with TRANSACTION_BLOCK, the
+position STUB_INDEX gives (3 by default), and PREVIOUS as the transaction ahead of it. The forge stub answers the
+registry's listing as forge does: one line of JSON on stdout whose logs hold the registry, or, when STUB_REFUSAL is set,
+exit 1 and "Error: script failed: <the refusal>" on stderr.
 """
 
 import json
@@ -28,23 +30,22 @@ TRANSACTION_BLOCK = 26204584
 PREVIOUS = "0x" + "9" * 64
 HASH = "0x" + "1" * 64
 LISTED_TRANSACTION = "0xb8701591c0fa3ee44a9f42379d167261f70e0532f7c0cea6fcda26ef999df3db"
-NODE_TRANSACTION = "0x14ce80309b26d251b5e1e71c8aa03df677917cd627cf35b825767c97b3fcb84f"
+SECOND_TRANSACTION = "0x14ce80309b26d251b5e1e71c8aa03df677917cd627cf35b825767c97b3fcb84f"
 DAY_STARTS_AT = time(6)
 PACING = ["--retries", "100", "--fork-retry-backoff", "5000", "--compute-units-per-second", "50"]
 
-FORK_BLOCKS = f"""
-[blocks]
-default = 24699497
-usd-oracles-live = 26_308_489
+# the registry the forge stub prints, as `forge script script/ForkBlocks.s.sol --json` prints a repo's
+REGISTRY = {
+    "blocks": {"after-the-deployments": 24699497, "usd-oracles-live": 26308489, "factory": 24046017},
+    "transactions": {"btc-steth-exploit": LISTED_TRANSACTION, "eur-steth-exploit": SECOND_TRANSACTION},
+}
+LISTING = ["forge", "script", "script/ForkBlocks.s.sol", "--json"]
 
-[transactions]
-btc-steth-exploit = "{LISTED_TRANSACTION}"
-
-[anvil.blocks]
-factory = 24046017
-
-[anvil.transactions]
-eur-steth-exploit = "{NODE_TRANSACTION}"
+FORGE_ANSWERS = """if os.environ.get("STUB_REFUSAL"):
+    print("Error: script failed: " + os.environ["STUB_REFUSAL"], file=sys.stderr)
+    sys.exit(1)
+registry = open(os.environ["STUB_REGISTRY"]).read()
+print(json.dumps({"logs": [registry], "returns": {}, "success": True, "raw_logs": []}))
 """
 
 NETWORK_FILE = {"saltPrefix": "harbor_v1", "writtenBy": "a mainnet run"}
@@ -74,18 +75,21 @@ def run(
     answer: str = "",
     zone: str | None = None,
     index: int = 3,
-    fork_blocks: str = FORK_BLOCKS,
+    registry: dict | None = REGISTRY,
+    refusal: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, Path, list[list[str]]]:
-    """Run bin/anvil in a project folder whose test/fork-blocks.toml is `fork_blocks`, answering its question with
-    `answer`, in the time zone `zone`, and return what it did, the local state folder, and each command the stubs were
-    handed.
+    """Run bin/anvil in a project folder whose fork-block registry is `registry`, with no script/ForkBlocks.s.sol for
+    None, the listing refused with `refusal` when given, answering its question with `answer`, in the time zone `zone`,
+    and return what it did, the local state folder, and each command the stubs were handed.
 
     deployments/mainnet holds one state file; deployments/local/mainnet an older copy of it, a file of its own, and a
     batch folder."""
     project = tmp_path / "project"
-    (project / "test").mkdir(parents=True)
+    (project / "script").mkdir(parents=True)
     (project / "foundry.toml").write_text("[profile.default]\n")
-    (project / "test" / "fork-blocks.toml").write_text(fork_blocks)
+    if registry is not None:
+        (project / "script" / "ForkBlocks.s.sol").write_text("// the stub forge prints the registry\n")
+    (tmp_path / "registry.json").write_text(json.dumps(registry or {}))
     network = project / "deployments" / "mainnet"
     local = project / "deployments" / "local" / "mainnet"
     network.mkdir(parents=True)
@@ -97,7 +101,7 @@ def run(
 
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    for name, body in (("anvil", ""), ("cast", CAST_ANSWERS)):
+    for name, body in (("anvil", ""), ("cast", CAST_ANSWERS), ("forge", FORGE_ANSWERS)):
         stub = stubs / name
         stub.write_text(f"#!{sys.executable}\n" + STUB.format(name=name, body=body))
         stub.chmod(0o755)
@@ -108,7 +112,10 @@ def run(
         "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(log),
         "STUB_INDEX": str(index),
+        "STUB_REGISTRY": str(tmp_path / "registry.json"),
     }
+    if refusal is not None:
+        environment["STUB_REFUSAL"] = refusal
     if zone is not None:
         environment["TZ"] = zone
     done = subprocess.run(
@@ -180,35 +187,45 @@ def test_before_a_block_forks_the_block_before_it(tmp_path):
     assert "Forking mainnet at block 26204583, the block before 26204584" in done.stdout.splitlines(), done.stdout
 
 
-def test_a_named_block_is_read_from_fork_blocks_toml(tmp_path):
-    # a block tests fork at, and a block only a node forks at; no cast lookup for either
+def test_a_named_block_is_read_from_the_registry(tmp_path):
+    # the registry is listed once, through forge, and no cast lookup is made
     for case, (name, block) in enumerate((("usd-oracles-live", "26308489"), ("factory", "24046017"))):
         done, _, commands = run(tmp_path / str(case), *ON_MAINNET, "--block", name)
 
         assert done.returncode == 0, done.stderr
         assert forked_at(commands) == ["--fork-block-number", block], name
-        assert [command for command in commands if command[0] == "cast"] == [], name
+        assert [command for command in commands if command[0] in ("forge", "cast")] == [LISTING], commands
 
 
-def test_a_name_listed_for_tests_and_for_a_node_is_refused(tmp_path):
-    # One name, two values: which one a node forks at would depend on the order the tables are read in
-    for case, (fork_blocks, refusal) in enumerate(
-        (
-            (
-                "[blocks]\nfactory = 1\n[anvil.blocks]\nfactory = 2\n",
-                "❌ test/fork-blocks.toml names factory in [blocks] and in [anvil.blocks]",
-            ),
-            (
-                f'[transactions]\nexploit = "{HASH}"\n[anvil.transactions]\nexploit = "{PREVIOUS}"\n',
-                "❌ test/fork-blocks.toml names exploit in [transactions] and in [anvil.transactions]",
-            ),
-        )
-    ):
-        done, _, commands = run(tmp_path / str(case), *ON_MAINNET, "--block", "latest", fork_blocks=fork_blocks)
+def test_a_number_latest_or_a_hash_does_not_read_the_registry(tmp_path):
+    # forge runs only for a value that may be a name
+    for case, arguments in enumerate((["--block", "latest"], ["--block", "26_204_584"], ["--tx", HASH, "--after"])):
+        done, _, commands = run(tmp_path / str(case), *ON_MAINNET, *arguments)
 
-        assert done.returncode == 1, fork_blocks
-        assert refusal in done.stderr.splitlines(), done.stderr
-        assert commands == [], fork_blocks
+        assert done.returncode == 0, done.stderr
+        assert [command for command in commands if command[0] == "forge"] == [], arguments
+
+
+def test_a_registry_forge_refuses_stops_the_run_with_forges_error(tmp_path):
+    refusal = "the fork-block registry names factory twice"
+    done, _, commands = run(tmp_path, *ON_MAINNET, "--block", "factory", refusal=refusal)
+
+    assert done.returncode == 1
+    assert (
+        f"❌ forge script script/ForkBlocks.s.sol failed: Error: script failed: {refusal}" in done.stderr.splitlines()
+    ), done.stderr
+    assert commands == [LISTING]
+
+
+def test_a_name_in_a_repo_without_the_listing_script_is_refused_naming_none(tmp_path):
+    done, _, commands = run(tmp_path, *ON_MAINNET, "--tx", "btc-steth-exploit", registry=None)
+
+    assert done.returncode == 1
+    assert (
+        "❌ 'btc-steth-exploit' is not a transaction hash or a transaction the fork-block registry names (none)"
+        in done.stderr.splitlines()
+    ), done.stderr
+    assert commands == []
 
 
 # ── Transactions ──────────────────────────────────────────────────────────────────────────────────
@@ -216,10 +233,10 @@ def test_a_name_listed_for_tests_and_for_a_node_is_refused(tmp_path):
 
 def test_a_transaction_means_the_state_before_it(tmp_path):
     # anvil forks at the state after a transaction: the state before one is the state after the transaction ahead of it
-    # in its block, and for a block's first transaction the end of the block before. A hash, and the names
-    # test/fork-blocks.toml gives, for a test's fork and for a node's.
+    # in its block, and for a block's first transaction the end of the block before. A hash, and two names the
+    # registry gives.
     for case, (spec, transaction) in enumerate(
-        ((HASH, HASH), ("btc-steth-exploit", LISTED_TRANSACTION), ("eur-steth-exploit", NODE_TRANSACTION))
+        ((HASH, HASH), ("btc-steth-exploit", LISTED_TRANSACTION), ("eur-steth-exploit", SECOND_TRANSACTION))
     ):
         done, _, commands = run(tmp_path / str(case), *ON_MAINNET, "--tx", spec)
 
@@ -275,20 +292,20 @@ def test_a_value_that_is_not_a_block_day_date_or_time_is_refused(tmp_path):
 
     assert done.returncode == 1
     assert (
-        "❌ 'someday' is not a block number, latest, a block test/fork-blocks.toml names (default, usd-oracles-live, "
-        "factory), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, Jul-4-2026) or a time "
+        "❌ 'someday' is not a block number, latest, a block the fork-block registry names (after-the-deployments, "
+        "usd-oracles-live, factory), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, Jul-4-2026) or a time "
         "(2025-12-01T12:00:00Z)"
     ) in done.stderr.splitlines(), done.stderr
-    assert commands == []
+    assert commands == [LISTING]
 
     done, _, commands = run(tmp_path / "tx", *ON_MAINNET, "--tx", "0x1234")
 
     assert done.returncode == 1
     assert (
-        "❌ '0x1234' is not a transaction hash or a transaction test/fork-blocks.toml names (btc-steth-exploit, "
+        "❌ '0x1234' is not a transaction hash or a transaction the fork-block registry names (btc-steth-exploit, "
         "eur-steth-exploit)"
     ) in done.stderr.splitlines(), done.stderr
-    assert commands == []
+    assert commands == [LISTING]
 
 
 # ── Days, dates and times ─────────────────────────────────────────────────────────────────────────
