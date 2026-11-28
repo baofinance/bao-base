@@ -116,14 +116,34 @@ contract CheckHarness {
         _history[proxy] = Change(bytes32(uint256(uint160(before))), bytes32(uint256(uint160(afterwards))), changedAt);
     }
 
-    /// The check at two points, the points snapshots of the test's state.
+    /// The check at two points, the points snapshots of the test's state, the execution having logged `found` and no
+    /// role update.
     function checkAt(
         DeploymentCheckLib.PointCheck memory check,
         uint256 referencePoint,
         uint256 checked,
         DeploymentCheckLib.Transfer[] memory found
     ) external {
-        DeploymentCheckLib.checkAt(check, referencePoint, checked, found, _revertTo, _slotAt);
+        DeploymentCheckLib.Logged memory logged = DeploymentCheckLib.Logged(
+            found,
+            new DeploymentCheckLib.RoleUpdate[](0)
+        );
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, logged, _revertTo, _slotAt);
+    }
+
+    /// The check at two points, the points snapshots of the test's state, the execution having logged
+    /// `roleUpdatesFound` and no transfer.
+    function checkAt(
+        DeploymentCheckLib.PointCheck memory check,
+        uint256 referencePoint,
+        uint256 checked,
+        DeploymentCheckLib.RoleUpdate[] memory roleUpdatesFound
+    ) external {
+        DeploymentCheckLib.Logged memory logged = DeploymentCheckLib.Logged(
+            new DeploymentCheckLib.Transfer[](0),
+            roleUpdatesFound
+        );
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, logged, _revertTo, _slotAt);
     }
 
     function _revertTo(uint256 point) internal {
@@ -282,7 +302,20 @@ contract DeploymentCheckLibTest is Test {
                 claims,
                 accounts,
                 transfers,
+                new DeploymentCheckLib.RoleUpdate[](0),
                 string.concat("tmp/check/at/", folder)
+            );
+    }
+
+    /// A role update as the check's failures write it.
+    function _shown(DeploymentCheckLib.RoleUpdate memory update) private pure returns (string memory) {
+        return
+            string.concat(
+                vm.toString(update.contractAddress),
+                "\t",
+                vm.toString(update.holder),
+                "\t",
+                vm.toString(update.roles)
             );
     }
 
@@ -933,6 +966,61 @@ contract DeploymentCheckLibTest is Test {
             checked,
             _transfers(paid)
         );
+    }
+
+    function test_checkAt_aRoleUpdateLoggedNotExpectedFails() public {
+        // A role update a proxy under the prefix logged, which the check does not expect, fails, named.
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.RoleUpdate[] memory found = new DeploymentCheckLib.RoleUpdate[](1);
+        found[0] = DeploymentCheckLib.RoleUpdate(pool, alice, 3);
+
+        _expectFailure(string.concat("roles updated, not expected: ", _shown(found[0])));
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _noTransfers(), "role-update-unexpected"),
+            referencePoint,
+            checked,
+            found
+        );
+    }
+
+    function test_checkAt_aRoleUpdateExpectedNotLoggedFails() public {
+        // A role update the check expects, which no proxy logged, fails, named.
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.PointCheck memory check = _pointCheck(
+            _listing(true),
+            _none(),
+            _noTransfers(),
+            "role-update-missing"
+        );
+        check.roleUpdates = new DeploymentCheckLib.RoleUpdate[](1);
+        check.roleUpdates[0] = DeploymentCheckLib.RoleUpdate(pool, alice, 3);
+
+        _expectFailure(string.concat("expected, roles not updated: ", _shown(check.roleUpdates[0])));
+        CheckHarness(harness).checkAt(check, referencePoint, checked, new DeploymentCheckLib.RoleUpdate[](0));
+    }
+
+    function test_checkAt_expectedRoleUpdatesLoggedPass() public {
+        // Two role updates expected, each logged once, pass: matched by contract, holder and roles, in any order. A
+        // role update a contract outside the prefix logged is not the check's.
+        uint256 referencePoint = vm.snapshotState();
+        uint256 checked = vm.snapshotState();
+        DeploymentCheckLib.PointCheck memory check = _pointCheck(
+            _listing(true),
+            _none(),
+            _noTransfers(),
+            "role-updates"
+        );
+        check.roleUpdates = new DeploymentCheckLib.RoleUpdate[](2);
+        check.roleUpdates[0] = DeploymentCheckLib.RoleUpdate(pool, alice, 3);
+        check.roleUpdates[1] = DeploymentCheckLib.RoleUpdate(pool, bob, 1);
+        DeploymentCheckLib.RoleUpdate[] memory found = new DeploymentCheckLib.RoleUpdate[](3);
+        found[0] = DeploymentCheckLib.RoleUpdate(outsideToken, alice, 7);
+        found[1] = DeploymentCheckLib.RoleUpdate(pool, bob, 1);
+        found[2] = DeploymentCheckLib.RoleUpdate(pool, alice, 3);
+
+        CheckHarness(harness).checkAt(check, referencePoint, checked, found);
     }
 
     function test_checkAt_aTransferFoundNotExpectedFails() public {

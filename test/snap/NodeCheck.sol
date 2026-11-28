@@ -16,17 +16,21 @@ import {DeployedCodeLib} from "@bao-test/snap/DeployedCodeLib.sol";
 ///      or `checkTheBatch` with the readings it expects to differ (DeploymentCheckLib's claims). The check ends on the
 ///      block it checked, for the test to read more there. A test that reads the node itself selects that block first:
 ///      `selectTheNodeHead` for a deploy, `selectTheBatchBlock` for a batch.
-///      The node's fork is at a block no registry holds, so it is taken by the cheatcode.
+///      The node's fork is at a block no registry holds, so it is taken by the cheatcode. Each code a check compares
+///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
+///      deterministic address, whatever the node holds there.
 abstract contract NodeCheck is BaoForkTest {
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
     /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block a batch ran in; and the
-    /// file of the `Transfer` logs of its execution there.
+    /// files of the `Transfer` and the `RolesUpdated` logs of its execution there.
     string internal constant NODE = "BAO_CHECK_NODE";
     string internal constant BATCH_FILE = "BAO_CHECK_BATCH_FILE";
     string internal constant BLOCK = "BAO_CHECK_BLOCK";
     string internal constant TRANSFERS = "BAO_CHECK_TRANSFERS";
+    string internal constant ROLE_UPDATES = "BAO_CHECK_ROLE_UPDATES";
 
     error TransferLineNotRead(string line);
+    error RoleUpdateLineNotRead(string line);
     error CodeNotTheBuilds(string report);
 
     // ── the inputs ────────────────────────────────────────────────────────────────────────────────
@@ -61,6 +65,11 @@ abstract contract NodeCheck is BaoForkTest {
         return transfersOf(vm.readFile(vm.envString(TRANSFERS)));
     }
 
+    /// The role updates the batch's execution logged.
+    function _roleUpdatesLogged() internal view virtual returns (DeploymentCheckLib.RoleUpdate[] memory) {
+        return roleUpdatesOf(vm.readFile(vm.envString(ROLE_UPDATES)));
+    }
+
     // ── the blocks checked ────────────────────────────────────────────────────────────────────────
 
     /// Selects the node at its head, where a deploy is checked; returns the fork.
@@ -76,31 +85,36 @@ abstract contract NodeCheck is BaoForkTest {
     // ── the checks ────────────────────────────────────────────────────────────────────────────────
 
     /// Checks the deploy at the node's head against `referenceBlock`: each implementation the batch file installs is
-    /// the build's code of the type the listing names it by, and every reading `check` makes that differs is claimed.
-    /// A deploy is expected to make no transfer. The code is checked first, and a failure of it stops the check.
+    /// the build's code of the type the listing names it by, read on the node, and every reading `check` makes that
+    /// differs is claimed. A deploy is expected to log no transfer and no role update. The code is checked first, and
+    /// a failure of it stops the check.
     function checkTheDeploy(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
         uint256 head = selectTheNodeHead();
-        string memory failures = installedCodeFailures(check.listing, _batch());
-        if (bytes(failures).length != 0) {
-            revert CodeNotTheBuilds(failures);
-        }
+        _requireTheBuildsCode(check.listing);
         uint256 referencePoint = _reference(referenceBlock);
+        DeploymentCheckLib.Logged memory none = DeploymentCheckLib.Logged(
+            new DeploymentCheckLib.Transfer[](0),
+            new DeploymentCheckLib.RoleUpdate[](0)
+        );
         DeploymentCheckLib.checkAt(
             check,
             referencePoint,
             head,
-            new DeploymentCheckLib.Transfer[](0),
+            none,
             _selectFork,
             DeploymentSnapLib.implementationSlotOnChainAt
         );
     }
 
-    /// Checks the batch at the block it ran in against `referenceBlock`: every reading `check` makes that differs is
-    /// claimed, and each transfer the execution logged that `check` covers is one it expects.
+    /// Checks the batch at the block it ran in against `referenceBlock`: each implementation the batch file installs is
+    /// the build's code, read on the node, as the deploy check finds it; every reading `check` makes that differs is
+    /// claimed; and each transfer and role update the execution logged that `check` covers is one it expects. The code
+    /// is checked first, and a failure of it stops the check.
     function checkTheBatch(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
         uint256 checked = selectTheBatchBlock();
+        _requireTheBuildsCode(check.listing);
         uint256 referencePoint = _reference(referenceBlock);
-        DeploymentCheckLib.Transfer[] memory logged = _transfersLogged();
+        DeploymentCheckLib.Logged memory logged = DeploymentCheckLib.Logged(_transfersLogged(), _roleUpdatesLogged());
         DeploymentCheckLib.checkAt(
             check,
             referencePoint,
@@ -112,15 +126,19 @@ abstract contract NodeCheck is BaoForkTest {
     }
 
     /// What is wrong with each implementation the batch `batch` installs, as the build's code of the type `listing`
-    /// names it by, a line each; "" when nothing is.
-    function installedCodeFailures(string memory listing, string memory batch) internal view returns (string memory) {
+    /// names it by, each code read by `codeOf`, a line each; "" when nothing is.
+    function installedCodeFailures(
+        string memory listing,
+        string memory batch,
+        function(address) returns (bytes memory) codeOf
+    ) internal returns (string memory) {
         DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(listing);
         address[] memory implementations = DeployedCodeLib.installed(batch);
         string memory failures = "";
         for (uint256 i = 0; i < implementations.length; ++i) {
             (bool named, string memory contractType) = DeploymentSnapLib.typeOf(parsed, implementations[i]);
             string memory failure = named
-                ? DeployedCodeLib.failure(implementations[i], contractType)
+                ? DeployedCodeLib.failure(implementations[i], contractType, codeOf)
                 : string.concat("the listing names no implementation at ", vm.toString(implementations[i]));
             if (bytes(failure).length != 0) {
                 failures = string.concat(failures, bytes(failures).length == 0 ? "" : "\n", failure);
@@ -152,6 +170,45 @@ abstract contract NodeCheck is BaoForkTest {
         }
         assembly ("memory-safe") {
             mstore(transfers, count)
+        }
+    }
+
+    /// The role updates of a role updates file, verify-batch's: a line each, the contract, the holder and the roles it
+    /// has after the update, tab-separated. A line of other fields stops it.
+    function roleUpdatesOf(string memory text) internal pure returns (DeploymentCheckLib.RoleUpdate[] memory updates) {
+        string[] memory lines = vm.split(text, "\n");
+        updates = new DeploymentCheckLib.RoleUpdate[](lines.length);
+        uint256 count;
+        for (uint256 i = 0; i < lines.length; ++i) {
+            if (bytes(lines[i]).length == 0) {
+                continue;
+            }
+            string[] memory fields = vm.split(lines[i], "\t");
+            if (fields.length != 3) {
+                revert RoleUpdateLineNotRead(lines[i]);
+            }
+            updates[count++] = DeploymentCheckLib.RoleUpdate(
+                vm.parseAddress(fields[0]),
+                vm.parseAddress(fields[1]),
+                vm.parseUint(fields[2])
+            );
+        }
+        assembly ("memory-safe") {
+            mstore(updates, count)
+        }
+    }
+
+    /// The code at `account` on the node, at the block selected, asked of the node itself: the fork holds forge's own
+    /// copy of each library of the build at its deterministic address, whatever the node holds there.
+    function _codeOnTheNode(address account) internal returns (bytes memory) {
+        return DeploymentSnapLib.codeOnChainAt(account, block.number);
+    }
+
+    /// Stop the check unless each implementation the batch file installs is the build's code, read on the node.
+    function _requireTheBuildsCode(string memory listing) private {
+        string memory failures = installedCodeFailures(listing, _batch(), _codeOnTheNode);
+        if (bytes(failures).length != 0) {
+            revert CodeNotTheBuilds(failures);
         }
     }
 

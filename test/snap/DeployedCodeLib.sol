@@ -17,6 +17,10 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/U
 /// the library is in. Each place that holds a library's address holds the same address. A library's code begins by
 /// pushing its own address, which its artifact holds as 20 zero bytes and its creation writes (Solidity's call
 /// protection for libraries): there, the code holds the address it is at.
+/// Every code is read by the reader the caller gives, the account's and each library's. A check of a node gives one that
+/// asks the node (`DeploymentSnapLib.codeOnChainAt`): before any test runs, forge places its own copy of each library of
+/// the build at the address its deterministic deployer gives the library, and a fork holds that copy there, whatever
+/// the node holds.
 /// The type's artifact is `<build>/<Type>.sol/<Type>.json`, as forge writes the artifact of a contract in a file named
 /// after it; the build's folder is the folder of the artifact forge's lookup by deployed code names. The lookup finds
 /// only the folder. It is no identity check: on forge 1.10.0 it named a contract's artifact for a copy of its code with
@@ -39,6 +43,13 @@ library DeployedCodeLib {
         string file;
         string name;
         Range[] places;
+    }
+
+    /// What each comparison of a code with the build reads by: the build's folder, and the reader of the code at an
+    /// address.
+    struct Comparison {
+        string build;
+        function(address) returns (bytes memory) codeOf;
     }
 
     /// An upgrade a call of a batch makes: the proxy it calls, and the implementation `upgradeToAndCall` installs in it,
@@ -94,9 +105,13 @@ library DeployedCodeLib {
     /// What differs between the code at `account` and `contractType`'s code in the build, or "" when nothing does:
     /// that the account has no code, that no artifact of the build is near its code, that the build has no artifact
     /// of the type, the two lengths, or the bytes that differ, with the artifact nearest the code when it is another;
-    /// or the first library it links that is not the build's, and what differs in it.
-    function failure(address account, string memory contractType) internal view returns (string memory) {
-        bytes memory code = account.code;
+    /// or the first library it links that is not the build's, and what differs in it. Each code is read by `codeOf`.
+    function failure(
+        address account,
+        string memory contractType,
+        function(address) returns (bytes memory) codeOf
+    ) internal returns (string memory) {
+        bytes memory code = codeOf(account);
         string memory at = vm.toString(account);
         if (code.length == 0) {
             return string.concat(at, " has no code");
@@ -112,50 +127,68 @@ library DeployedCodeLib {
             }
             return string.concat("no artifact of the build is near the code at ", at);
         }
-        // the lookup's path is `<build>/<File>.sol/<Contract>.json`: the build's folder is all before its last two parts
-        bytes memory text = bytes(nearest);
-        uint256 cut = text.length;
-        uint256 slashes;
-        while (slashes < 2) {
-            --cut;
-            if (text[cut] == "/") {
-                ++slashes;
-            }
-        }
-        string memory build = string(_slice(text, 0, cut));
-        string memory nearestArtifact = string(_slice(text, cut + 1, text.length));
         string memory artifact = string.concat(contractType, ".sol/", contractType, ".json");
-        string memory note = keccak256(bytes(nearestArtifact)) == keccak256(bytes(artifact))
-            ? ""
-            : string.concat("; the artifact nearest it is ", nearestArtifact);
-        return _failure(build, account, artifact, contractType, note);
+        string memory build;
+        string memory note;
+        // each block of what follows keeps its locals to itself, which the stack holds no more of
+        {
+            // the lookup's path is `<build>/<File>.sol/<Contract>.json`: the build's folder is all before its last two
+            // parts
+            bytes memory text = bytes(nearest);
+            uint256 cut = text.length;
+            uint256 slashes;
+            while (slashes < 2) {
+                --cut;
+                if (text[cut] == "/") {
+                    ++slashes;
+                }
+            }
+            build = string(_slice(text, 0, cut));
+            string memory nearestArtifact = string(_slice(text, cut + 1, text.length));
+            note = keccak256(bytes(nearestArtifact)) == keccak256(bytes(artifact))
+                ? ""
+                : string.concat("; the artifact nearest it is ", nearestArtifact);
+        }
+        return _failure(Comparison(build, codeOf), account, code, artifact, contractType, note);
     }
 
-    /// What differs between the code at `account` and `name`'s, the artifact `artifact` of the build `build`, or ""
-    /// when nothing does: that the build has no such artifact; the two lengths or the bytes that differ, followed by
-    /// `note`; or the first library the code links that is not the build's, and what differs in it.
+    /// What differs between `code`, the code at `account`, and `name`'s, the artifact `artifact` of the comparison's
+    /// build, or "" when nothing does: that the build has no such artifact; the two lengths or the bytes that differ,
+    /// followed by `note`; or the first library the code links that is not the build's, and what differs in it.
     function _failure(
-        string memory build,
+        Comparison memory comparison,
         address account,
+        bytes memory code,
         string memory artifact,
         string memory name,
         string memory note
-    ) private view returns (string memory) {
+    ) private returns (string memory) {
         string memory json;
         {
-            string memory path = string.concat(build, "/", artifact);
+            string memory path = string.concat(comparison.build, "/", artifact);
             if (!vm.exists(path)) {
                 return string.concat("the build has no artifact ", artifact);
             }
             json = vm.readFile(path);
         }
-        {
-            string memory difference = _difference(account, json, name);
-            if (bytes(difference).length != 0) {
-                return string.concat("the code at ", vm.toString(account), " ", difference, note);
-            }
+        // the comparison sets bytes to zero, in a copy
+        string memory difference = _difference(account, bytes.concat(code), json, name);
+        if (bytes(difference).length != 0) {
+            return string.concat("the code at ", vm.toString(account), " ", difference, note);
         }
-        bytes memory code = account.code;
+        return _linksFailure(comparison, account, code, json);
+    }
+
+    /// The first library `code`, the code at `account` of the artifact `json`, links whose code is not the library's in
+    /// the build, and what differs in it, or "" when each is: two places holding different addresses, or what differs
+    /// between the code the comparison reads at the address and the library's. Split from `_failure`, which is otherwise
+    /// too deep for the stack.
+    function _linksFailure(
+        Comparison memory comparison,
+        address account,
+        bytes memory code,
+        string memory json
+    ) private returns (string memory) {
         Link[] memory links = _links(json);
         for (uint256 i = 0; i < links.length; ++i) {
             string memory linksAt = string.concat(
@@ -179,8 +212,9 @@ library DeployedCodeLib {
                 }
             }
             string memory found = _failure(
-                build,
+                comparison,
                 linked,
+                comparison.codeOf(linked),
                 string.concat(links[i].file, "/", links[i].name, ".json"),
                 links[i].name,
                 ""
@@ -192,12 +226,16 @@ library DeployedCodeLib {
         return "";
     }
 
-    /// How the code at `account` differs from the code of the artifact `json`, of the type `name`, or "" when it does
-    /// not: the two lengths, or the bytes that differ once both are set to zero where the artifact places the
+    /// How `code`, the code at `account`, differs from the code of the artifact `json`, of the type `name`, or "" when
+    /// it does not: the two lengths, or the bytes that differ once both are set to zero where the artifact places the
     /// immutables, the libraries' addresses and the metadata, with a library's own address where its code pushes it.
-    /// Split from `_failure`, which is otherwise too deep for the stack.
-    function _difference(address account, string memory json, string memory name) private view returns (string memory) {
-        bytes memory code = account.code;
+    /// It sets bytes of `code` to zero. Split from `_failure`, which is otherwise too deep for the stack.
+    function _difference(
+        address account,
+        bytes memory code,
+        string memory json,
+        string memory name
+    ) private view returns (string memory) {
         // a library's address is a placeholder in the artifact, `__$` and 34 hex digits and `$__`: 20 bytes, set to
         // zero below with the libraries' addresses
         string memory object = vm.parseJsonString(json, ".deployedBytecode.object");

@@ -118,13 +118,18 @@ fork-block registry before the activity began, and compares the two (`Deployment
   between two blocks with nothing written. A claim on a view is checked as any other: its value, and that it
   changed. A claim that covers nothing fails. Each transfer logged of a token under the prefix, or into or out of
   a proxy under it or one of the check's accounts, is one the check expects; each one it expects is logged.
-- **The code, for a deploy.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's code
-  of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
+- **The roles.** A holder's roles are kept where no storage layout names them (BaoRoles' assembly), so they are
+  read only by a view. Their every change is checked by its log instead: each `RolesUpdated` a proxy under the
+  prefix logged in the execution, the contract, the holder and the roles it has after it, is one the check
+  expects, and each one it expects is logged. This sees a grant to any address, named by the check or not.
+- **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
+  code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check. Each
   library the code links is compared the same way, at the address the code holds for it, and so is each library a
-  library links; each place that holds a library's address holds the same one. forge places the build's copy of
-  each library at the address its deterministic deployer gives it in the check's own environment, so a library at
-  that address is read as forge's copy, not the node's.
+  library links; each place that holds a library's address holds the same one. Every code is asked of the node
+  (`eth_getCode`): before any test runs, forge places the build's copy of each library at the address its
+  deterministic deployer gives it, the address the deploy places the library at, and a fork holds that copy
+  there, whatever the node holds. A library the deploy did not place fails the check.
 
 The readings at both blocks and the changes are written to the check's folder either way, a view's unclaimed
 change marked "unclaimed view", and the check ends on the block it checked, for the test to read more there. A

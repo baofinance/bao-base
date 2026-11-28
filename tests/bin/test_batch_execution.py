@@ -203,3 +203,31 @@ def test_the_transfers_are_each_erc20_transfer_log_in_order():
         f"{TARGET}\t{SENDER}\t{OTHER}\t5",
         f"{OTHER}\t{OTHER}\t{SENDER}\t{10**18}",
     ]
+
+
+# ── the role updates ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_role_updates_are_each_roles_updated_log_in_order():
+    def holder(address: str) -> str:
+        return "0x" + "00" * 12 + address[2:]
+
+    def roles(value: int) -> str:
+        return "0x" + f"{value:064x}"
+
+    receipts = [
+        {
+            "logs": [
+                {"address": TARGET, "topics": [batch_execution.ROLES_UPDATED, holder(SENDER), roles(3)], "data": "0x"},
+                {"address": TARGET, "topics": [batch_execution.TRANSFER, holder(SENDER), holder(OTHER)], "data": "0x5"},
+            ]
+        },
+        {
+            "logs": [
+                {"address": OTHER, "topics": ["0x" + "ee" * 32, holder(SENDER), roles(1)], "data": "0x"},
+                {"address": OTHER, "topics": [batch_execution.ROLES_UPDATED, holder(OTHER), roles(0)], "data": "0x"},
+            ]
+        },
+    ]
+
+    assert batch_execution.role_updates(receipts) == [f"{TARGET}\t{SENDER}\t3", f"{OTHER}\t{OTHER}\t0"]

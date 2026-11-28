@@ -449,6 +449,7 @@ _TARGET_B = "0x" + "b2" * 20
 _SIGNER = "0x" + "5e" * 20
 _TOKEN = "0x" + "70" * 20
 _TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+_ROLES_UPDATED_TOPIC = "0x715ad5ce61fc9595c7b415289d59cf203f23a94fa06f04af7e489a0a76e1fe26"
 _STUB_CAST = """#!/usr/bin/env python3
 import json, os, sys
 arguments = sys.argv[1:]
@@ -488,6 +489,15 @@ def _transfer_log(sender: str, receiver: str, amount: int) -> dict:
         return "0x" + "00" * 12 + address[2:]
 
     return {"address": _TOKEN, "topics": [_TRANSFER_TOPIC, topic(sender), topic(receiver)], "data": hex(amount)}
+
+
+def _roles_log(contract: str, holder: str, roles: int) -> dict:
+    """A `RolesUpdated` log of `contract`: `holder` has `roles` after it."""
+    return {
+        "address": contract,
+        "topics": [_ROLES_UPDATED_TOPIC, "0x" + "00" * 12 + holder[2:], "0x" + f"{roles:064x}"],
+        "data": "0x",
+    }
 
 
 def _verify_run(
@@ -735,7 +745,7 @@ def _local_execution(differing: bool = False) -> tuple[dict, dict]:
             }
         },
         "receipts": {
-            hash_a: _receipt(logs=[_transfer_log(_TARGET_A, _SIGNER, 7)]),
+            hash_a: _receipt(logs=[_transfer_log(_TARGET_A, _SIGNER, 7), _roles_log(_TARGET_A, _SIGNER, 3)]),
             hash_b: _receipt(logs=[_transfer_log(_SIGNER, _TARGET_B, 5)]),
         },
     }
@@ -763,9 +773,12 @@ def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(
     assert (seen["work"] / folder / "transfers.tsv").read_text() == (
         f"{_TOKEN}\t{_TARGET_A}\t{_SIGNER}\t7\n{_TOKEN}\t{_SIGNER}\t{_TARGET_B}\t5\n"
     )
+    assert call["env"]["BAO_CHECK_ROLE_UPDATES"] == f"{folder}/role-updates.tsv"
+    assert (seen["work"] / folder / "role-updates.tsv").read_text() == f"{_TARGET_A}\t{_SIGNER}\t3\n"
     lines = seen["stderr"].splitlines()
     assert f"  execution:  {'0x' + 'a' * 64}, {'0x' + 'b' * 64}" in lines, lines
     assert f"  transfers:  {folder}/transfers.tsv, 2 transfers" in lines, lines
+    assert f"  role updates: {folder}/role-updates.tsv, 1 role update" in lines, lines
     assert ["rpc", "eth_getBlockByNumber", "0x65", "true", "--rpc-url", "local"] in seen["casts"]
 
 

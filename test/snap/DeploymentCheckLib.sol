@@ -8,14 +8,17 @@ import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
 /// @notice A check of the state at a point against the state at a reference point, each read and nothing executed:
 /// every change is claimed, and every claim claims a change.
 /// @dev The proxies under a key prefix are read at both points, views and storage by layout, at the same known
-/// addresses: the check's own, those the proxies' views with no argument return at either point, and each party of the
-/// transfers found. A proxy on a pauser is read on the implementation it ran before its pause.
+/// addresses: the check's own, those the proxies' views with no argument return at either point, each party of the
+/// transfers logged, and each holder of the role updates logged. A proxy on a pauser is read on the implementation it
+/// ran before its pause.
 /// A claim names a contract key and a label, each with `*` matching any run of characters, and what the change must be.
 /// The check fails listing each change no claim claims, a view's aside, each claim that claims nothing, each claim whose
-/// value is not what the change ends with, each transfer found that it does not expect, and each it expects that is not
-/// found. A view also reads the block's time and other contracts, so it can move with nothing written: its change needs
-/// no claim, and a claim on it is checked as any other. Either way it writes the readings at both points and the
-/// changes to the check's folder, and ends at the point checked.
+/// value is not what the change ends with, each transfer or role update logged that it does not expect, and each it
+/// expects that is not logged. A view also reads the block's time and other contracts, so it can move with nothing
+/// written: its change needs no claim, and a claim on it is checked as any other. A holder's roles are kept where no
+/// storage layout names them, so they are read by a view, and their every change is checked by its `RolesUpdated`
+/// log. Either way it writes the readings at both points and the changes to the check's folder, and ends at the point
+/// checked.
 library DeploymentCheckLib {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -46,9 +49,24 @@ library DeploymentCheckLib {
         uint256 amount;
     }
 
+    /// A change of a holder's roles in a contract, as the contract's `RolesUpdated` log gives it: the contract, the
+    /// holder, and the roles the holder has after the change.
+    struct RoleUpdate {
+        address contractAddress;
+        address holder;
+        uint256 roles;
+    }
+
+    /// What the execution of the action checked logged: its transfers and its role updates, each in the order logged.
+    struct Logged {
+        Transfer[] transfers;
+        RoleUpdate[] roleUpdates;
+    }
+
     /// A check of the state at a point against the state at a reference point: the listing, the prefix of the proxies
     /// whose views and storage are read, addresses to read them at, the claims, the accounts besides those proxies
-    /// whose transfers are checked, the transfers expected, and the folder its files go to.
+    /// whose transfers are checked, the transfers expected, the role updates of those proxies expected, and the folder
+    /// its files go to.
     struct PointCheck {
         string listing;
         string prefix;
@@ -56,6 +74,7 @@ library DeploymentCheckLib {
         Claim[] claims;
         address[] accounts;
         Transfer[] transfers;
+        RoleUpdate[] roleUpdates;
         string folder;
     }
 
@@ -157,16 +176,17 @@ library DeploymentCheckLib {
     /// Checks the state at the point `checked` against the state at `referencePoint`, each moved to by `select`, a
     /// paused proxy's earlier implementation found in the history `slotAt` gives. The proxies under the prefix are read
     /// at both points, views and storage, at the check's addresses, those the proxies' views return at either point,
-    /// and the parties of the transfers `found`. Every reading that differs is claimed, a view's aside, and every claim
-    /// claims a change: a view also reads the block's time and other contracts, which move between two points with
-    /// nothing written. Every transfer found of a token that is a proxy under the prefix, or whose sender or receiver is
-    /// one or is one of the check's accounts, is one the check expects, and every one it expects is found. The readings
-    /// at both points and the changes are written to the check's folder either way; it ends at the point checked.
+    /// the parties of the transfers `logged` and the holders of its role updates. Every reading that differs is
+    /// claimed, a view's aside, and every claim claims a change: a view also reads the block's time and other contracts,
+    /// which move between two points with nothing written. Every transfer logged of a token that is a proxy under the
+    /// prefix, or whose sender or receiver is one or is one of the check's accounts, is one the check expects, and every
+    /// one it expects is logged; so is every role update a proxy under the prefix logged. The readings at both points and
+    /// the changes are written to the check's folder either way; it ends at the point checked.
     function checkAt(
         PointCheck memory check,
         uint256 referencePoint,
         uint256 checked,
-        Transfer[] memory found,
+        Logged memory logged,
         function(uint256) select,
         function(address, uint256) returns (bytes32) slotAt
     ) internal {
@@ -178,7 +198,8 @@ library DeploymentCheckLib {
         select(checked);
         DeploymentSnapLib.Target[] memory atChecked = DeploymentSnapLib.targets(parsed, check.prefix, slotAt);
         known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atChecked));
-        known = DeploymentSnapLib.union(known, _transferParties(found));
+        known = DeploymentSnapLib.union(known, _transferParties(logged.transfers));
+        known = DeploymentSnapLib.union(known, _roleHolders(logged.roleUpdates));
         uint256 blockTime = block.timestamp;
         Reads memory reads;
         reads.afterwards = DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference));
@@ -186,7 +207,8 @@ library DeploymentCheckLib {
         reads.before = DeploymentSnapLib.readings(parsed, atReference, known, _layouts(atReference, atChecked));
         select(checked);
         Judged memory judged = _judge(check.claims, reads, blockTime);
-        _transferMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), found, judged);
+        _transferMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), logged.transfers, judged);
+        _roleUpdateMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), logged.roleUpdates, judged);
         _write(check.folder, reads, judged);
         if (judged.failureCount > 0) {
             revert ClaimsFailed(_joined(judged.failures, judged.failureCount));
@@ -278,6 +300,63 @@ library DeploymentCheckLib {
             address[] memory pair = new address[](2);
             (pair[0], pair[1]) = (transfers[t].from, transfers[t].to);
             parties = DeploymentSnapLib.union(parties, pair);
+        }
+    }
+
+    // ── the role updates ──────────────────────────────────────────────────────────────────────────
+
+    /// Each role update found of a contract among `proxies` that the check does not expect, and each it expects that
+    /// is not found, as a failure. A role update found matches one expected, once.
+    function _roleUpdateMismatches(
+        PointCheck memory check,
+        address[] memory proxies,
+        RoleUpdate[] memory found,
+        Judged memory judged
+    ) private pure {
+        bool[] memory matched = new bool[](check.roleUpdates.length);
+        for (uint256 f = 0; f < found.length; ++f) {
+            if (!_includes(proxies, found[f].contractAddress)) {
+                continue;
+            }
+            bool expected;
+            for (uint256 e = 0; e < check.roleUpdates.length && !expected; ++e) {
+                if (!matched[e] && _sameRoleUpdate(check.roleUpdates[e], found[f])) {
+                    (matched[e], expected) = (true, true);
+                }
+            }
+            if (!expected) {
+                _fail(judged, string.concat("roles updated, not expected: ", _shownRoleUpdate(found[f])));
+            }
+        }
+        for (uint256 e = 0; e < check.roleUpdates.length; ++e) {
+            if (!matched[e]) {
+                _fail(judged, string.concat("expected, roles not updated: ", _shownRoleUpdate(check.roleUpdates[e])));
+            }
+        }
+    }
+
+    function _sameRoleUpdate(RoleUpdate memory a, RoleUpdate memory b) private pure returns (bool) {
+        return a.contractAddress == b.contractAddress && a.holder == b.holder && a.roles == b.roles;
+    }
+
+    function _shownRoleUpdate(RoleUpdate memory update) private pure returns (string memory) {
+        return
+            string.concat(
+                vm.toString(update.contractAddress),
+                "\t",
+                vm.toString(update.holder),
+                "\t",
+                vm.toString(update.roles)
+            );
+    }
+
+    /// Each holder of `updates`, once.
+    function _roleHolders(RoleUpdate[] memory updates) private pure returns (address[] memory holders) {
+        holders = new address[](0);
+        for (uint256 u = 0; u < updates.length; ++u) {
+            address[] memory one = new address[](1);
+            one[0] = updates[u].holder;
+            holders = DeploymentSnapLib.union(holders, one);
         }
     }
 

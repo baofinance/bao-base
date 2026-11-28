@@ -1,4 +1,4 @@
-"""A Safe batch's execution, found in the block it ran in, and the token transfers it made.
+"""A Safe batch's execution, found in the block it ran in, and the token transfers and the role updates it made.
 
 A batch file holds the calls a batch makes, each a target, a value and data. It runs in one block, in one of two forms:
 - On a local node, run-batch sends each call as a transaction of its own from the batch's signer: the block holds
@@ -10,8 +10,8 @@ A batch file holds the calls a batch makes, each a target, a value and data. It 
   0xd8e34b0a1d0678cfceff19187e37cd430c51173f18ed9bd251b851f443c11a56, the 29 calls of BTC::stETH's v3 upgrade packed
   through MultiSendCallOnly 1.4.1.
 
-`script_of`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution` and `transfers` decide without running
-anything; `block_transactions` and `receipt` ask the node through cast.
+`script_of`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `transfers` and `role_updates` decide without
+running anything; `block_transactions` and `receipt` ask the node through cast.
 """
 
 from __future__ import annotations
@@ -29,6 +29,9 @@ _MULTI_SEND = bytes.fromhex("8d80ff0a")
 _CALL, _DELEGATECALL = 0, 1
 # keccak256("Transfer(address,address,uint256)"), the event an ERC-20 logs with its two parties indexed
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+# keccak256("RolesUpdated(address,uint256)"), the event a contract with roles (BaoRoles) logs at each grant and removal,
+# the holder and the roles it has after it indexed
+ROLES_UPDATED = "0x715ad5ce61fc9595c7b415289d59cf203f23a94fa06f04af7e489a0a76e1fe26"
 
 # a call: its target and data in lowercase hex, and its value in wei
 Call = tuple[str, int, str]
@@ -124,6 +127,18 @@ def transfers(receipts: list[dict]) -> list[str]:
             if len(topics) == 3 and topics[0] == TRANSFER:
                 parties = ["0x" + topics[1][-40:], "0x" + topics[2][-40:]]
                 lines.append("\t".join([log["address"].lower(), *parties, str(int(log["data"], 16))]))
+    return lines
+
+
+def role_updates(receipts: list[dict]) -> list[str]:
+    """The `RolesUpdated` logs of `receipts`, in order, a line each: the contract, the holder and the roles it has after
+    the update, tab-separated."""
+    lines = []
+    for receipt in receipts:
+        for log in receipt["logs"]:
+            topics = [topic.lower() for topic in log["topics"]]
+            if len(topics) == 3 and topics[0] == ROLES_UPDATED:
+                lines.append("\t".join([log["address"].lower(), "0x" + topics[1][-40:], str(int(topics[2], 16))]))
     return lines
 
 

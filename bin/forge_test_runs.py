@@ -130,8 +130,8 @@ report would be partial.
   is BAO_CHECK_BATCH_FILE, for verify-script the newest the script saved in the node's batch folder, none when
   it saved none. verify-batch first finds the batch's execution in the block (bin/batch_execution.py),
   stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK,
-  and the Transfer logs of the execution, written to transfers.tsv, BAO_CHECK_TRANSFERS. Each run prints what
-  it names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
+  the Transfer logs of the execution, written to transfers.tsv, BAO_CHECK_TRANSFERS, and its RolesUpdated logs,
+  written to role-updates.tsv, BAO_CHECK_ROLE_UPDATES. Each run prints what it names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
   test's result there (results.json), and a failure the provider caused is re-run once, as the test run's are.
 """
 
@@ -169,14 +169,15 @@ _EVERY_RUN = [*_LIFTED, "--nmp", "script/**/*.t.sol"]
 CHECKS = Path("script/verify")
 
 # what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
-# check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer logs of its
-# execution there
+# check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer and the
+# RolesUpdated logs of its execution there
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
 NODE_VARIABLE = "BAO_CHECK_NODE"
 BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
 BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
 TRANSFERS_VARIABLE = "BAO_CHECK_TRANSFERS"
+ROLE_UPDATES_VARIABLE = "BAO_CHECK_ROLE_UPDATES"
 
 
 def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
@@ -524,6 +525,10 @@ def verify_batch(argv: Sequence[str]) -> int:
     lines = batch_execution.transfers(receipts)
     transfers.write_text("".join(f"{line}\n" for line in lines))
     print(f"  transfers:  {transfers}, {_some(len(lines), 'transfer')}", file=sys.stderr, flush=True)
+    role_updates = folder / "role-updates.tsv"
+    updates = batch_execution.role_updates(receipts)
+    role_updates.write_text("".join(f"{line}\n" for line in updates))
+    print(f"  role updates: {role_updates}, {_some(len(updates), 'role update')}", file=sys.stderr, flush=True)
     environ = {
         **os.environ,
         **invariant_settings(os.environ),
@@ -531,5 +536,6 @@ def verify_batch(argv: Sequence[str]) -> int:
         BLOCK_VARIABLE: str(block),
         BATCH_FILE_VARIABLE: str(file),
         TRANSFERS_VARIABLE: str(transfers),
+        ROLE_UPDATES_VARIABLE: str(role_updates),
     }
     return _verify(contract, environ, folder, state_files, arguments)

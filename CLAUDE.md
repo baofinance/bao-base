@@ -592,16 +592,19 @@ three parts. Each is written once, and nothing restates another.
   reads the proxies under a prefix at both blocks, views and storage by layout.
   It fails on a storage value or account fact that changed with no claim, on a
   claim that covers nothing, on a claimed value the change does not end with,
-  and on a transfer of the execution, of our tokens or into or out of our
-  contracts and the multisig, other than those the check expects. A view's
+  on a transfer of the execution, of our tokens or into or out of our
+  contracts and the multisig, other than those the check expects, and on a
+  role update of our contracts other than those it expects (their
+  `RolesUpdated` logs: no storage layout names a holder's roles). A view's
   change needs no claim: a view also reads the block's time and other
   contracts, so it can move with nothing written. A claim on a view is checked
   as any other. A claim states the value a change ends with; `changes` with a
-  reason only where the value cannot be known. The deploy check also compares
-  the code of each implementation the batch installs, and of each library it
-  links, with the build's (`DeployedCodeLib`). A batch's claims and transfers
-  are a one-off, so they live with its checks in `script/verify/`, never in
-  `test/`.
+  reason only where the value cannot be known. Both checks also compare the
+  code of each implementation the batch installs, and of each library it
+  links, with the build's (`DeployedCodeLib`), each code asked of the node:
+  forge places its own copy of each library in a check's environment. A
+  batch's claims, transfers and role updates are a one-off, so they live with
+  its checks in `script/verify/`, never in `test/`.
 - **The same four commands run a batch on a local node and on mainnet;
   `--local` is the difference.** harbor's:
   1. `lib/bao-base/run run-script <Script> --salt <salt> --network <net>

@@ -715,6 +715,13 @@ library DeploymentSnapLib {
         return bytes32(answer);
     }
 
+    /// The chain's code at `account` at a block, asked of the active fork's node. Before any test runs, forge places its
+    /// own copy of each library of the build at the address its deterministic deployer gives the library, and a fork
+    /// holds that copy there, whatever the node holds.
+    function codeOnChainAt(address account, uint256 blockNumber) internal returns (bytes memory) {
+        return vm.rpc("eth_getCode", string.concat('["', vm.toString(account), '","', _quantity(blockNumber), '"]'));
+    }
+
     /// A reading as one line of a snap file: `<contract key>\t<label>\t<value>`.
     function line(Reading memory reading) internal pure returns (string memory) {
         return string.concat(reading.contractKey, "\t", reading.label, "\t", reading.value);
