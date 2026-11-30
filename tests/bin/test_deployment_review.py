@@ -136,6 +136,54 @@ def baseline_for(address: str = "0xAA", commit: str = "a" * 40) -> Baseline:
     )
 
 
+def test_a_baseline_linking_a_library_its_state_file_does_not_record_is_found(repo):
+    # A deploy records in its state file each library its contracts link: one it left out is one nothing proves. Foo is
+    # in two state files and links two libraries. state.json records both, other.json only L1, so other.json lacks L2.
+    # Bar links one library, which its state file records; Baz links none.
+    first, second = "0x" + "11" * 20, "0x" + "22" * 20
+    library = {"contractSource": "src/L1.sol", "contractType": "L1", "deploymentTime": "2026-03-21T13:41:23Z"}
+    manifests = repo / "deployments" / "mainnet"
+    manifests.joinpath("state.json").write_text(
+        json.dumps(
+            {
+                "network": "mainnet",
+                "chainId": 1,
+                "implementations": {
+                    "0xAA": {"contractSource": "src/Foo.sol", "contractType": "Foo"},
+                    "0xBB": {"contractSource": "src/Foo.sol", "contractType": "Bar"},
+                    "0xCC": {"contractSource": "src/Foo.sol", "contractType": "Baz"},
+                },
+                "libraries": {
+                    first.upper().replace("0X", "0x"): library,
+                    second: {**library, "contractSource": "src/L2.sol", "contractType": "L2"},
+                },
+            }
+        )
+    )
+    manifests.joinpath("other.json").write_text(
+        json.dumps(
+            {
+                "network": "mainnet",
+                "chainId": 1,
+                "implementations": {"0xAA": {"contractSource": "src/Foo.sol", "contractType": "Foo"}},
+                "libraries": {first: library},
+            }
+        )
+    )
+    foo = replace(
+        baseline_for(),
+        stateFiles=["deployments/mainnet/state.json", "deployments/mainnet/other.json"],
+        libraries={"src/L1.sol:L1": first, "src/L2.sol:L2": second},
+    )
+    bar = replace(baseline_for(address="0xBB"), contractType="Bar", libraries={"src/L1.sol:L1": first})
+    baz = replace(baseline_for(address="0xCC"), contractType="Baz")
+    write_baselines(repo, add(add(add({}, foo), bar), baz))
+
+    found = review(repo)
+
+    assert found.unrecorded_libraries == [(foo, "deployments/mainnet/other.json", "src/L2.sol:L2", second)]
+
+
 def test_a_repository_that_has_recorded_nothing_yet_has_everything_unrecovered(repo):
     # The state every repo is in on the day this lands. It must not be a failure, or the check is red
     # from the moment it exists until the backlog is burnt down - which is how a check stops being read.

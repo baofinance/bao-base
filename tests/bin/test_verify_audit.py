@@ -1597,6 +1597,35 @@ def test_a_missing_deployment_tag_fails_and_names_its_repair(fix):
     assert status == 0, output
 
 
+def test_a_contract_linking_a_library_its_state_file_does_not_record_fails_the_check(fix):
+    # The deploy recorded the contract and not the library it links, so nothing proves the library. The check stops,
+    # naming the state file, the contract and the library, and what records it.
+    import json
+
+    _recorded(fix)
+    record = json.loads((fix.work / "deployed.json").read_text())
+    linked = "0x" + "11" * 20
+    record["baselines"][f"1/{ADDRESS_AA}"]["libraries"] = {"src/L.sol:L": linked}
+    fix.write("deployed.json", json.dumps(record))
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    lines = output.splitlines()
+    assert any(
+        "1 library link(s) of recorded contracts are not in the state file that records the contract" in line
+        for line in lines
+    ), output
+    assert any(
+        f"deployments/mainnet/state.json: Foo {ADDRESS_AA} links src/L.sol:L at {linked}, which the file does not record"
+        in line
+        for line in lines
+    ), output
+    assert any(
+        "run-script records the libraries a broadcast linked; record-libraries records" in line for line in lines
+    ), output
+
+
 def test_the_missing_tag_error_lists_each_tag_with_the_contracts_it_covers(fix):
     # Each missing tag is one to make, so the error counts tags and lists each once, with the contracts it
     # covers under it.

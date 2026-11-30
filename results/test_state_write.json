@@ -7,5 +7,6 @@
   "baoFactory": "0x0000000000000000000000000000000000000123",
   "lastUpdated": "1970-01-01T00:00:01Z",
   "implementations": {},
+  "libraries": {},
   "proxies": {}
 }

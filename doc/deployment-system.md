@@ -57,7 +57,10 @@ them — even while still codeless — exactly as it references its own not-yet-
 - **`DeploymentState`** (library) — JSON state files: `load` an existing run's state, `fresh` for a run
   starting from nothing, `save` (atomic write, creating the file's folder). The state file paths come from
   `DEPLOY_STATE_FILE_READ` / `DEPLOY_STATE_FILE_WRITE`, and the batch folder from `DEPLOY_STATE_DIR`, each read
-  through a `virtual` function that a test overrides instead of setting the variable.
+  through a `virtual` function that a test overrides instead of setting the variable. A state file records the
+  implementations, the external libraries they link, and the proxies. The libraries are named only in forge's
+  record of a run, so run-script records them after a broadcast (`bin/deployment_state.py`), and
+  `record-libraries` records one a deploy left out; every load and save carries them.
 
 ## Deploy-Run Lifecycle
 

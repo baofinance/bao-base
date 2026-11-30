@@ -35,8 +35,11 @@ from pathlib import Path
 # The third field says whether the section's KEY is the address. Format A keys by address and carries
 # no `address` field, so the key is the only place it is; format B keys by SYMBOL and puts the address
 # in the entry, so falling back to the key there invents an address out of a feed name.
+# Format A's `libraries` are the external libraries a deploy linked, keyed by address as its
+# implementations are: deployed contracts built from source like any other.
 _SECTIONS = {
     "implementations": ("contractSource", "contractType", True),
+    "libraries": ("contractSource", "contractType", True),
     "oracles": ("contractPath", None, False),  # name comes from the path's ":Name" suffix
 }
 

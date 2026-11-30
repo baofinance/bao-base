@@ -12,13 +12,15 @@ library JsonSerializer {
     uint256 internal constant SCHEMA_VERSION = 1;
 
     function renderState(DeploymentTypes.State memory state) internal view returns (string memory) {
-        DeploymentTypes.ImplementationRecord[] memory implementationsSorted = sortedImplementations(
-            state.implementations
+        string memory sections = string.concat(
+            ',"implementations":{',
+            renderImplementationsMap(sortedImplementations(state.implementations)),
+            '},"libraries":{',
+            renderLibrariesMap(sortedLibraries(state.libraries)),
+            '},"proxies":{',
+            renderProxiesMap(sortedProxies(state.proxies), state.saltPrefix),
+            "}}"
         );
-        DeploymentTypes.ProxyRecord[] memory proxiesSorted = sortedProxies(state.proxies);
-
-        string memory implementationsJson = renderImplementationsMap(implementationsSorted);
-        string memory proxiesJson = renderProxiesMap(proxiesSorted, state.saltPrefix);
 
         return
             string.concat(
@@ -34,11 +36,7 @@ library JsonSerializer {
                 _quote(LibString.toHexStringChecksummed(state.baoFactory)),
                 ',"lastUpdated":',
                 _quote(formatTimestamp(block.timestamp)),
-                ',"implementations":{',
-                implementationsJson,
-                '},"proxies":{',
-                proxiesJson,
-                "}}"
+                sections
             );
     }
 
@@ -57,6 +55,27 @@ library JsonSerializer {
                 '":{"proxy":',
                 _quote(rec.proxy),
                 ',"contractSource":',
+                _quote(rec.contractSource),
+                ',"contractType":',
+                _quote(rec.contractType),
+                ',"deploymentTime":',
+                _quote(formatTimestamp(uint256(rec.deploymentTime))),
+                "}"
+            );
+            body = bytes(body).length == 0 ? entry : string.concat(body, ",", entry);
+        }
+    }
+
+    /// @notice The `libraries` section's entries, keyed by the checksummed address, in the order given.
+    function renderLibrariesMap(
+        DeploymentTypes.LibraryRecord[] memory records
+    ) internal pure returns (string memory body) {
+        for (uint256 i = 0; i < records.length; ++i) {
+            DeploymentTypes.LibraryRecord memory rec = records[i];
+            string memory entry = string.concat(
+                '"',
+                LibString.toHexStringChecksummed(rec.libraryAddress),
+                '":{"contractSource":',
                 _quote(rec.contractSource),
                 ',"contractType":',
                 _quote(rec.contractType),
@@ -196,6 +215,34 @@ library JsonSerializer {
             }
         }
         return sorted;
+    }
+
+    /// @notice `records` sorted by type, then by time, then by address: each library's deployments together, oldest
+    ///         first. Bytes compare as `LibString.cmp` compares them, so the order is the same in any language.
+    function sortedLibraries(
+        DeploymentTypes.LibraryRecord[] memory records
+    ) internal pure returns (DeploymentTypes.LibraryRecord[] memory sorted) {
+        uint256 len = records.length;
+        sorted = new DeploymentTypes.LibraryRecord[](len);
+        for (uint256 i = 0; i < len; ++i) {
+            sorted[i] = records[i];
+        }
+        // Selection sort
+        for (uint256 i = 0; i < len; ++i) {
+            uint256 first = i;
+            for (uint256 j = i + 1; j < len; ++j) {
+                int256 byType = LibString.cmp(sorted[j].contractType, sorted[first].contractType);
+                bool earlier = byType != 0
+                    ? byType < 0
+                    : sorted[j].deploymentTime != sorted[first].deploymentTime
+                        ? sorted[j].deploymentTime < sorted[first].deploymentTime
+                        : sorted[j].libraryAddress < sorted[first].libraryAddress;
+                if (earlier) {
+                    first = j;
+                }
+            }
+            (sorted[i], sorted[first]) = (sorted[first], sorted[i]);
+        }
     }
 
     function sortedProxies(

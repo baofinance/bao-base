@@ -886,6 +886,23 @@ def _check_baselines(found: Review) -> int:
             " when the deploy happened.\033[0m\n"
         )
 
+    if found.unrecorded_libraries:
+        failures = 1
+        _err(
+            f"\033[31mERROR: {len(found.unrecorded_libraries)} library link(s) of recorded contracts are not in the"
+            " state file that records the contract, so nothing proves those libraries:\033[0m\n"
+        )
+        for baseline, state_file, library, address in found.unrecorded_libraries:
+            _err(
+                f"\033[31m  {state_file}: {baseline.contractType} {baseline.address} links {library} at {address},"
+                " which the file does not record\033[0m\n"
+            )
+        _err(
+            "       run-script records the libraries a broadcast linked; record-libraries records one a deploy left"
+            " out: `lib/bao-base/run record-libraries <state-file> --at <the time of the block that created it>"
+            " <file>:<Library>:<address>`\n"
+        )
+
     return failures
 
 

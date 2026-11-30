@@ -77,6 +77,7 @@ from deployment_recovery import (
     checkouts_by_repository,
     export_tree,
     install_toolchain,
+    library_own_address,
     link_libraries,
     pins_other_than,
     run_git,
@@ -208,6 +209,11 @@ def _deployment(address: str, chain: str, claimed: str) -> tuple[tuple[int, str]
 # lib/bao-factory, which Python cannot import; a test holds the two equal.
 BAO_FACTORY = "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458"
 
+# The deterministic deployer forge creates each external library a script links through, the same on every
+# chain. A copy of forge-std's `CREATE2_FACTORY` (lib/forge-std/src/Base.sol), which Python cannot import; a
+# test holds the two equal.
+CREATE2_DEPLOYER = "0x4e59b44847b379578588920cA78FbF26c0B4956C"
+
 
 def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | None, str]:
     """The payload that created the contract - its creation bytecode with the constructor's arguments
@@ -218,10 +224,12 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
     transaction that created it is in that block, and a transaction that creates a contract at top level
     names it in its receipt's `contractAddress`. That transaction's input IS the payload.
 
-    A contract created INSIDE another transaction has no receipt naming it. In this fleet that is
-    BaoFactory, which creates every proxy and names each in its `Deployed` event; its source is not
-    proved, so the answer is that fact rather than a payload. Anything else - no receipt, no event - is
-    said with the block it was read from.
+    A contract created INSIDE another transaction has no receipt naming it. forge creates each library a
+    script links by a call to the CREATE2 deployer, whose input is a 32-byte salt and then the creation
+    code: the call whose salt and code give this address (EIP-1014) created it, and its code is the
+    payload. BaoFactory creates every proxy and names each in its `Deployed` event; its source is not
+    proved, so the answer is that fact rather than a payload. Anything else - no receipt, no call, no
+    event - is said with the block it was read from.
 
     Which of these it was is a fact about the deployment, the same at every commit, so it is read once,
     before the search. A node that cannot be asked answers in its own words, because that is a problem
@@ -239,6 +247,22 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
             if not isinstance(sent, dict) or not str(sent.get("input", "")).startswith("0x"):
                 return None, f"`cast rpc eth_getTransactionByHash` answered {answer[:60]!r}, which is not a transaction"
             return bytes.fromhex(sent["input"][2:]), ""
+        deployer = bytes.fromhex(CREATE2_DEPLOYER[2:])
+        for receipt in receipts:
+            if (receipt.get("to") or "").lower() != CREATE2_DEPLOYER.lower():
+                continue
+            answer = _cast("rpc", "eth_getTransactionByHash", receipt["transactionHash"], "--rpc-url", chain)
+            sent = _json_or_none(answer)
+            if not isinstance(sent, dict) or not str(sent.get("input", "")).startswith("0x"):
+                return None, f"`cast rpc eth_getTransactionByHash` answered {answer[:60]!r}, which is not a transaction"
+            called = bytes.fromhex(sent["input"][2:])
+            salt, creation = called[:32], called[32:]
+            # keccak256(0xff ++ deployer ++ salt ++ keccak256(creation)), its last 20 bytes: where CREATE2 creates it
+            if (
+                creation
+                and _keccak256(b"\xff" + deployer + salt + bytes.fromhex(_keccak256(creation)))[-40:] == wanted[2:]
+            ):
+                return creation, ""
     except _ChainRefused as refused:
         return None, str(refused)
     # `Deployed(address indexed deployed, bytes32 indexed salt, uint256 indexed value)`, as IBaoFactory declares it.
@@ -256,7 +280,10 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
                     f"created by BaoFactory in transaction {receipt['transactionHash']}, and a contract the factory "
                     "creates is not proved against source"
                 )
-    return None, f"no transaction in block {block} created it, and no BaoFactory `Deployed` event there names it"
+    return None, (
+        f"no transaction in block {block} created it, no call there to the CREATE2 deployer gives its address, and no"
+        " BaoFactory `Deployed` event there names it"
+    )
 
 
 def _construct(creation: str, chain: str, block: int) -> tuple[bytes | None, str]:
@@ -932,7 +959,10 @@ def recover(
                 explained, unexplained = differences(
                     strip_metadata(wants.onchain),
                     strip_metadata(produced),
-                    [own_address_immutable(immutable_regions, entry.address)],
+                    [
+                        own_address_immutable(immutable_regions, entry.address),
+                        library_own_address(artefact["deployedBytecode"], entry.address),
+                    ],
                 )
                 if unexplained:
                     say(0, "      NOT PROVED HERE: the constructor does not reproduce what is deployed —")

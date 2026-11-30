@@ -17,7 +17,8 @@ On a local node the runner prepares the node for the run: it funds BaoFactory's 
 run sends as anvil's default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
-forge's record of the run, comma-separated as a check of the deploy takes them.
+forge's record of the run, comma-separated as a check of the deploy takes them, and records in the state
+file it kept each external library the record says the run linked.
 
 The work is split so that what gets run is decided by functions that decide nothing else:
 `forge_arguments`, `forge_command` and `solidity_environment` are pure, take no processes and touch
@@ -38,6 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from deployment_state import StateFileRefused, record_libraries
 from forge_config import forge_config
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
@@ -247,23 +249,18 @@ def promote_or_discard(pending: Path, final: Path, broadcast: bool) -> str | Non
     return f"promoted .pending -> {final}"
 
 
-def deploy_transactions(folder: Path, since_ms: int) -> list[str]:
-    """The transactions forge's record in `folder` names for a run started at `since_ms`, in the order sent: none
-    when no record there is from that run. After a broadcast forge writes `<function>-latest.json`, holding each
-    transaction it sent and the time it was written, in milliseconds."""
+def this_runs_record(folder: Path, since_ms: int) -> tuple[Path, dict] | None:
+    """forge's record in `folder` of a run started at `since_ms`, and where it is: None when no record there is from
+    that run. After a broadcast forge writes `<function>-latest.json`, holding each transaction it sent, each library
+    it linked (`<path>:<Name>:<address>`), and the time it was written, in milliseconds."""
     records = [
         path for path in sorted(folder.glob("*-latest.json")) if json.loads(path.read_text())["timestamp"] >= since_ms
     ]
     if not records:
-        return []
+        return None
     if len(records) > 1:
         sys.exit(f"❌ forge wrote more than one record since the run started: {', '.join(map(str, records))}")
-    sent = []
-    for number, transaction in enumerate(json.loads(records[0].read_text())["transactions"], start=1):
-        if transaction.get("hash") is None:
-            sys.exit(f"❌ forge's record {records[0]} names transaction {number} with no hash")
-        sent.append(transaction["hash"])
-    return sent
+    return records[0], json.loads(records[0].read_text())
 
 
 def _cast(arguments: list[str], failure: str) -> str:
@@ -377,13 +374,31 @@ def main() -> None:
     if settled:
         print(f"  State:      {settled}", file=sys.stderr)
 
+    # forge's record of a broadcast: the transactions it sent, and the libraries it linked
+    found = None
+    if invocation.broadcast:
+        folder = Path(forge_config(Path.cwd())["broadcast"]) / invocation.script_path.name / chain_id
+        found = this_runs_record(folder, since_ms)
+    # In the state file this run kept, at the time the deploy saved it. A run that kept none recorded no contract that
+    # links them.
+    if found is not None and settled is not None:
+        try:
+            for library in record_libraries(final, found[1]["libraries"]):
+                print(f"  State:      recorded the library {library}", file=sys.stderr)
+        except StateFileRefused as refused:
+            sys.exit(f"❌ {refused}")
+
     elapsed = int(time.monotonic() - started)
     _banner(["  COMPLETE", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
 
     # The transactions this run sent, for a person to look at (`cast receipt`).
     if invocation.broadcast:
-        folder = Path(forge_config(Path.cwd())["broadcast"]) / invocation.script_path.name / chain_id
-        sent = deploy_transactions(folder, since_ms)
+        sent = []
+        if found is not None:
+            for number, transaction in enumerate(found[1]["transactions"], start=1):
+                if transaction.get("hash") is None:
+                    sys.exit(f"❌ forge's record {found[0]} names transaction {number} with no hash")
+                sent.append(transaction["hash"])
         if sent:
             print(f"\n  Deploy transactions: {','.join(sent)}", file=sys.stderr)
         else:

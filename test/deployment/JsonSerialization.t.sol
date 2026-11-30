@@ -4,6 +4,7 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Test} from "forge-std/Test.sol";
 import {JsonSerializer} from "@bao-script/deployment/JsonSerializer.sol";
 import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
+import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 
 /// @dev Wrapper to test library reverts (vm.expectRevert requires external call)
@@ -345,6 +346,156 @@ contract JsonSerializerTest is Test {
         DeploymentTypes.State memory state = JsonParser.parseStateJson(json);
 
         assertEq(state.proxies.length, 0, "no proxies when key missing");
+    }
+
+    // ========== Libraries ==========
+
+    /// @dev The `libraries` section of `_fourLibraries` as it renders: sorted, keyed by the checksummed address.
+    string private constant FOUR_LIBRARIES =
+        '"libraries":{"0xC09238CcE03e5B90ed08360BCbbeC023b456bfDB":{"contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2023-06-01T00:00:00Z"},"0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9":{"contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2024-01-01T00:00:00Z"},"0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F":{"contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2024-01-01T00:00:00Z"},"0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc":{"contractSource":"src/minter/library/MinterAdjustments_v1.sol","contractType":"MinterAdjustments_v1","deploymentTime":"2023-01-01T00:00:00Z"}}';
+
+    /// @dev Four of harbor's libraries, out of order, at times chosen so each sort key decides one pair: the type
+    ///      (MinterAdjustments_v1 after every Config_v1, though it is the earliest and its address the lowest), then the
+    ///      time (0xC092… before the two of 2024, though its address is the highest), then the address (0x8298… before
+    ///      0x8c4C…, the same type and time).
+    function _fourLibraries() private pure returns (DeploymentTypes.LibraryRecord[] memory libraries) {
+        libraries = new DeploymentTypes.LibraryRecord[](4);
+        libraries[0] = _library(
+            "MinterAdjustments_v1",
+            0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc,
+            1672531200 // 2023-01-01T00:00:00Z
+        );
+        libraries[1] = _library(
+            "Config_v1",
+            0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F,
+            1704067200 // 2024-01-01T00:00:00Z
+        );
+        libraries[2] = _library(
+            "Config_v1",
+            0xC09238CcE03e5B90ed08360BCbbeC023b456bfDB,
+            1685577600 // 2023-06-01T00:00:00Z
+        );
+        libraries[3] = _library(
+            "Config_v1",
+            0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9,
+            1704067200 // 2024-01-01T00:00:00Z
+        );
+    }
+
+    /// @dev A library of harbor's `src/minter/library/`, in the file named after it.
+    function _library(
+        string memory name,
+        address at,
+        uint64 time
+    ) private pure returns (DeploymentTypes.LibraryRecord memory) {
+        return
+            DeploymentTypes.LibraryRecord({
+                contractSource: string.concat("src/minter/library/", name, ".sol"),
+                contractType: name,
+                libraryAddress: at,
+                deploymentTime: time
+            });
+    }
+
+    function _stateWith(
+        DeploymentTypes.LibraryRecord[] memory libraries
+    ) private pure returns (DeploymentTypes.State memory state) {
+        state.network = "mainnet";
+        state.saltPrefix = "libraries_v1";
+        state.baoFactory = address(0xD696E56b3A054734d4C6DCBD32E11a278b0EC458);
+        state.libraries = libraries;
+    }
+
+    /// @dev The section sits between the implementations and the proxies, its entries sorted by type, then time, then
+    ///      address, whatever order the state holds them in.
+    function test_renderState_libraries_sortedByTypeThenTimeThenAddress() public view {
+        string memory json = JsonSerializer.renderState(_stateWith(_fourLibraries()));
+
+        assertContains(json, string.concat(',"implementations":{},', FOUR_LIBRARIES, ',"proxies":{}}'));
+    }
+
+    /// @dev A state with no libraries renders the section empty, as it renders no implementations.
+    function test_renderState_noLibraries_rendersAnEmptySection() public view {
+        string memory json = JsonSerializer.renderState(_stateWith(new DeploymentTypes.LibraryRecord[](0)));
+
+        assertContains(json, ',"implementations":{},"libraries":{},"proxies":{}}');
+    }
+
+    /// @dev One library sorts to itself.
+    function test_sortedLibraries_oneLibrary() public pure {
+        DeploymentTypes.LibraryRecord[] memory one = new DeploymentTypes.LibraryRecord[](1);
+        one[0] = _fourLibraries()[0];
+
+        DeploymentTypes.LibraryRecord[] memory sorted = JsonSerializer.sortedLibraries(one);
+
+        assertEq(sorted.length, 1, "one library");
+        assertEq(sorted[0].libraryAddress, one[0].libraryAddress, "the library itself");
+    }
+
+    /// @dev Every field of every library parses back as it rendered, in the rendered order.
+    function test_parseStateJson_libraries_roundTrip() public view {
+        DeploymentTypes.State memory parsed = JsonParser.parseStateJson(
+            JsonSerializer.renderState(_stateWith(_fourLibraries()))
+        );
+
+        DeploymentTypes.LibraryRecord[] memory four = _fourLibraries();
+        uint256[4] memory rendered = [uint256(2), 3, 1, 0];
+        assertEq(parsed.libraries.length, 4, "four libraries");
+        for (uint256 i = 0; i < 4; ++i) {
+            DeploymentTypes.LibraryRecord memory expected = four[rendered[i]];
+            assertEq(parsed.libraries[i].libraryAddress, expected.libraryAddress, "address");
+            assertEq(parsed.libraries[i].contractSource, expected.contractSource, "source");
+            assertEq(parsed.libraries[i].contractType, expected.contractType, "type");
+            assertEq(parsed.libraries[i].deploymentTime, expected.deploymentTime, "time");
+        }
+    }
+
+    /// @dev A file written before the section existed loads with no libraries.
+    function test_parseStateJson_noLibrariesKey() public view {
+        string
+            memory json = '{"schemaVersion":1,"saltPrefix":"test_v1","network":"mainnet","baoFactory":"0xD696E56b3A054734d4C6DCBD32E11a278b0EC458","implementations":{},"proxies":{}}';
+
+        DeploymentTypes.State memory state = JsonParser.parseStateJson(json);
+
+        assertEq(state.libraries.length, 0, "no libraries when key missing");
+    }
+
+    /// @dev The four libraries saved, beside an implementation and a proxy: the file run-script's Python writer of the
+    ///      section is tested against (`tests/bin/test_deployment_state.py`), so the two write the section alike. A
+    ///      regression file, kept: time and chain are pinned. Its tracked copy is always there, so the test writes a
+    ///      marker at the path first, and only a replaced marker shows that this save wrote the file.
+    function test_save_libraries_theFileThePythonWriterIsTestedAgainst() public {
+        string memory path = string.concat(
+            vm.projectRoot(),
+            "/results/deployments/JsonSerializerTest::save_libraries.state.json"
+        );
+        string memory marker = "the test wrote this before the save; the save did not replace it";
+        vm.writeFile(path, marker);
+        DeploymentTypes.State memory state = _stateWith(_fourLibraries());
+        state.implementations = new DeploymentTypes.ImplementationRecord[](1);
+        state.implementations[0] = DeploymentTypes.ImplementationRecord({
+            proxy: "ETH::minter",
+            contractSource: "@project/Minter.sol",
+            contractType: "Minter_v1",
+            implementation: address(0x1000000000000000000000000000000000000001),
+            deploymentTime: uint64(1704067200)
+        });
+        state.proxies = new DeploymentTypes.ProxyRecord[](1);
+        state.proxies[0] = DeploymentTypes.ProxyRecord({
+            id: "ETH::minter",
+            proxy: address(0x2000000000000000000000000000000000000002),
+            implementation: address(0x1000000000000000000000000000000000000001),
+            salt: "libraries_v1",
+            deploymentTime: uint64(1704067200)
+        });
+        vm.warp(1);
+        vm.chainId(31337);
+
+        DeploymentState.save(state, path);
+
+        string memory written = vm.readFile(path);
+        assertNotEq(written, marker, "this run saved the file");
+        assertEq(JsonParser.parseStateJson(written).libraries.length, 4, "the file holds the four libraries");
     }
 
     // ========== Helper Functions ==========

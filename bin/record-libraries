@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""`record-libraries <state-file> [--at <time>] <path>:<Name>:<address>...`: external libraries recorded in a deployment
+state file, as run-script records the libraries a broadcast linked. The command is deployment_state's, which says what it
+does."""
+
+import sys
+
+from deployment_state import main
+
+sys.exit(main(sys.argv[1:]))

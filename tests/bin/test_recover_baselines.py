@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 from codetiming import Timer
+from Crypto.Hash import keccak
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
 sys.path.insert(0, str(BIN))
@@ -1140,6 +1141,251 @@ def test_the_factory_address_is_the_one_bao_factory_declares(bao_base_dependenci
     assert declared, "BaoFactoryBytecode.sol declares PREDICTED_PROXY"
 
     assert recover.BAO_FACTORY == declared.group(1)
+
+
+# ── a library forge's CREATE2 deployer created ───────────────────────────────────────────────────────
+#
+# forge deploys each external library a script links through the deterministic CREATE2 deployer, with salt 0: a call
+# whose input is the salt and then the library's creation code, and whose receipt names no contract. A library's code
+# begins by pushing the address it is at, which its build holds as 20 zero bytes and its creation writes: a
+# construction run elsewhere, as `eth_call` runs one, writes the address it runs at instead.
+
+CREATE2_DEPLOYER = "0x4e59b44847b379578588920ca78fbf26c0b4956c"
+# Where `eth_call` places the code it creates, as the fakes below place it: not the library's address.
+CALLED_AT = "0x" + "c0" * 20
+
+LIBRARY_L1 = (
+    "pragma solidity 0.8.30;\n"
+    "library L1 {\n"
+    "    function f(uint256 x) external pure returns (uint256) {\n"
+    "        return x + 1;\n"
+    "    }\n"
+    "}\n"
+)
+# L2 calls L1's external function, so its code links L1, as harbor's MinterDryRuns_v1 links MinterAdjustments_v1.
+LIBRARY_L2 = (
+    "pragma solidity 0.8.30;\n"
+    'import {L1} from "./L1.sol";\n'
+    "library L2 {\n"
+    "    function g(uint256 x) external pure returns (uint256) {\n"
+    "        return L1.f(x) * 2;\n"
+    "    }\n"
+    "}\n"
+)
+
+
+def create2_address(salt: bytes, creation: bytes) -> str:
+    """The address the CREATE2 deployer creates `creation` at with `salt`, in lower case as a node writes it."""
+    hashed = keccak.new(digest_bits=256, data=creation).digest()
+    return (
+        "0x"
+        + keccak.new(digest_bits=256, data=b"\xff" + bytes.fromhex(CREATE2_DEPLOYER[2:]) + salt + hashed).hexdigest()[
+            -40:
+        ]
+    )
+
+
+def with_links(section: dict, addresses: dict[str, str]) -> bytes:
+    """A build's code with each library it links at the address given, `<file>:<Library>` to address."""
+    body = list(section["object"][2:])
+    for file, libraries in section["linkReferences"].items():
+        for library, regions in libraries.items():
+            for region in regions:
+                body[region["start"] * 2 : (region["start"] + 20) * 2] = addresses[f"{file}:{library}"][2:]
+    return bytes.fromhex("".join(body))
+
+
+def at_address(code: bytes, address: str) -> bytes:
+    """A library's code holding `address` where it pushes its own."""
+    return code[:1] + bytes.fromhex(address[2:]) + code[21:]
+
+
+class LibraryChain:
+    """Recovery's reads of a chain on which the CREATE2 deployer created libraries, each at one block.
+
+    A construction runs the creation code given, as `eth_call` does: it returns the code of the library whose code the
+    creation carries, holding `CALLED_AT` where the code pushes its own address."""
+
+    def __init__(self, deployed: dict[str, bytes]):
+        self.deployed = {address.lower(): code for address, code in deployed.items()}
+
+    def code(self, address: str, chain: str) -> tuple[bytes | None, str]:
+        return self.deployed.get(address.lower()), ""
+
+    def deployment(self, address: str, chain: str, claimed: str) -> tuple[tuple[int, str], str]:
+        return (BLOCK, DEPLOYED), ""
+
+    def construct(self, creation: str, chain: str, block: int) -> tuple[bytes | None, str]:
+        for code in self.deployed.values():
+            if at_address(strip_metadata(code), "0x" + "00" * 20).hex() in creation.lower():
+                return at_address(code, CALLED_AT), ""
+        return None, "the constructor returned no code"
+
+
+def repository_with_libraries(tmp_path, libraries: dict[str, str]) -> tuple[Path, dict[str, dict]]:
+    """A repository holding `libraries`, name to source, each in `src/<name>.sol`, committed, and the artefact of each
+    as the tree builds it. Its manifest is written by the test, once the libraries' addresses are known."""
+    repo, scratch = repository_deploying(tmp_path, {})
+    for name, source in libraries.items():
+        (repo / "src" / f"{name}.sol").write_text(source)
+    commit(repo, "2026-01-01T00:00:00+00:00", "the libraries")
+    return repo, {name: artefact_of(repo, f"src/{name}.sol", name, scratch) for name in libraries}
+
+
+def record_libraries_in(repo: Path, libraries: dict[str, str]) -> None:
+    """The repository's manifest recording `libraries`, address to name, in its `libraries` section, as a deploy
+    records the libraries forge linked."""
+    manifest = repo / "deployments" / "mainnet" / "state.json"
+    document = json.loads(manifest.read_text())
+    document["libraries"] = {
+        address: {"contractSource": f"src/{name}.sol", "contractType": name, "deploymentTime": DEPLOYED}
+        for address, name in libraries.items()
+    }
+    manifest.write_text(json.dumps(document, indent=2) + "\n")
+
+
+def test_a_library_created_by_the_create2_deployer_takes_its_payload_from_that_call(monkeypatch):
+    # The payload is the creation code of the call whose salt and code give this address, among the block's other
+    # transactions and another library's creation, and whatever case the manifest spells the address in.
+    recover = load_recover_baselines()
+    other = with_trailer(bytes.fromhex("73" + "00" * 20 + "3014" + "22" * 40))
+    wanted = with_trailer(bytes.fromhex("73" + "00" * 20 + "3014" + "11" * 40))
+    salt = bytes(32)
+    node = Node(
+        [
+            transaction(0, to=UNRELATED, sent=bytes.fromhex("a9059cbb" + "00" * 64)),
+            transaction(1, to=CREATE2_DEPLOYER, sent=salt + other),
+            transaction(2, to=CREATE2_DEPLOYER, sent=salt + wanted),
+        ]
+    )
+    monkeypatch.setattr(recover, "_cast", node.cast)
+
+    assert recover._creation_payload(create2_address(salt, wanted).upper().replace("0X", "0x"), "mainnet", BLOCK) == (
+        wanted,
+        "",
+    )
+
+
+def test_a_create2_deployer_call_for_another_address_is_not_the_creation(monkeypatch):
+    # The deployer created something in the block, at another address: nothing there says how this one was created.
+    recover = load_recover_baselines()
+    other = with_trailer(bytes.fromhex("73" + "00" * 20 + "3014" + "22" * 40))
+    node = Node([transaction(0, to=CREATE2_DEPLOYER, sent=bytes(32) + other)])
+    monkeypatch.setattr(recover, "_cast", node.cast)
+
+    assert recover._creation_payload(ADDRESS_A, "mainnet", BLOCK) == (
+        None,
+        f"no transaction in block {BLOCK} created it, no call there to the CREATE2 deployer gives its address, and no"
+        " BaoFactory `Deployed` event there names it",
+    )
+
+
+def test_the_create2_deployer_is_the_one_forge_std_declares(bao_base_dependencies):
+    # The tool holds a copy of the deployer's address, because Python cannot import the Solidity constant that declares
+    # it. The copy must be that constant, or no library's creation would be found.
+    recover = load_recover_baselines()
+    declaration = (bao_base_dependencies / "forge-std" / "src" / "Base.sol").read_text()
+    declared = re.search(r"address internal constant CREATE2_FACTORY = (0x[0-9a-fA-F]{40});", declaration)
+    assert declared, "forge-std's Base.sol declares CREATE2_FACTORY"
+
+    assert recover.CREATE2_DEPLOYER == declared.group(1)
+
+
+def test_a_library_is_recovered_with_its_own_address_explained(tmp_path, monkeypatch):
+    # A library recorded in the manifest's libraries section, created by the CREATE2 deployer. Its code holds its own
+    # address where the build holds zeros, and the construction holds the address the call ran at: that difference is
+    # the library's own address, and nothing else differs. Its baseline links nothing and was given no arguments.
+    repo, artefacts = repository_with_libraries(tmp_path, {"L1": LIBRARY_L1})
+    creation = bytes.fromhex(artefacts["L1"]["bytecode"]["object"][2:])
+    address = create2_address(bytes(32), creation)
+    record_libraries_in(repo, {address: "L1"})
+
+    recover = load_recover_baselines()
+    node = Node([transaction(0, to=CREATE2_DEPLOYER, sent=bytes(32) + creation)])
+    chain = LibraryChain(
+        {address: at_address(bytes.fromhex(artefacts["L1"]["deployedBytecode"]["object"][2:]), address)}
+    )
+    monkeypatch.setattr(recover, "_deployed_code", chain.code)
+    monkeypatch.setattr(recover, "_deployment", chain.deployment)
+    monkeypatch.setattr(recover, "_construct", chain.construct)
+    monkeypatch.setattr(recover, "_cast", node.cast)
+    monkeypatch.chdir(repo)
+
+    recover.run(repo, say=recover.Printer(0), write=True)
+
+    record = read_baselines(repo)
+    assert key(1, address) in record, "the library is recovered"
+    baseline = record[key(1, address)]
+    assert (baseline.contractType, baseline.source) == ("L1", "src/L1.sol")
+    assert (baseline.libraries, baseline.constructorArguments) == ({}, "")
+    assert baseline.stateFiles == ["deployments/mainnet/state.json"]
+
+
+def test_a_library_holding_another_address_at_its_start_is_not_proved(tmp_path, monkeypatch, capsys):
+    # Where its code pushes its own address, the code at this address holds another: not a library's code at the
+    # address it is at, so the source is not proved to be what is deployed there. The screen leaves that address out,
+    # as the source does not decide it; the proof compares it with the address, and names both values.
+    repo, artefacts = repository_with_libraries(tmp_path, {"L1": LIBRARY_L1})
+    creation = bytes.fromhex(artefacts["L1"]["bytecode"]["object"][2:])
+    address = create2_address(bytes(32), creation)
+    record_libraries_in(repo, {address: "L1"})
+
+    recover = load_recover_baselines()
+    node = Node([transaction(0, to=CREATE2_DEPLOYER, sent=bytes(32) + creation)])
+    elsewhere = "0x" + "ee" * 20
+    chain = LibraryChain(
+        {address: at_address(bytes.fromhex(artefacts["L1"]["deployedBytecode"]["object"][2:]), elsewhere)}
+    )
+    monkeypatch.setattr(recover, "_deployed_code", chain.code)
+    monkeypatch.setattr(recover, "_deployment", chain.deployment)
+    monkeypatch.setattr(recover, "_construct", chain.construct)
+    monkeypatch.setattr(recover, "_cast", node.cast)
+    monkeypatch.chdir(repo)
+
+    recover.run(repo, say=recover.Printer(0), write=True)
+
+    assert key(1, address) not in read_baselines(repo)
+    printed = capsys.readouterr().out
+    assert f"library address at 1: deployed {'ee' * 20}, produced {'c0' * 20}" in printed, printed
+    row = next(line for line in printed[printed.rindex("not recorded") :].splitlines() if address[2:12] in line.lower())
+    assert "the constructor ran but did not reproduce what is deployed" in row, row
+
+
+def test_a_library_linking_a_library_is_recovered_with_it_recorded(tmp_path, monkeypatch):
+    # L2 links L1: L2's creation code carries L1's address, so L2's address depends on it, and L2's baseline records it.
+    # Both are created by the deployer, in one block, as forge creates a run's libraries.
+    repo, artefacts = repository_with_libraries(tmp_path, {"L1": LIBRARY_L1, "L2": LIBRARY_L2})
+    creation_l1 = bytes.fromhex(artefacts["L1"]["bytecode"]["object"][2:])
+    l1 = create2_address(bytes(32), creation_l1)
+    creation_l2 = with_links(artefacts["L2"]["bytecode"], {"src/L1.sol:L1": l1})
+    l2 = create2_address(bytes(32), creation_l2)
+    record_libraries_in(repo, {l1: "L1", l2: "L2"})
+
+    recover = load_recover_baselines()
+    node = Node(
+        [
+            transaction(0, to=CREATE2_DEPLOYER, sent=bytes(32) + creation_l1),
+            transaction(1, to=CREATE2_DEPLOYER, sent=bytes(32) + creation_l2),
+        ]
+    )
+    chain = LibraryChain(
+        {
+            l1: at_address(bytes.fromhex(artefacts["L1"]["deployedBytecode"]["object"][2:]), l1),
+            l2: at_address(with_links(artefacts["L2"]["deployedBytecode"], {"src/L1.sol:L1": l1}), l2),
+        }
+    )
+    monkeypatch.setattr(recover, "_deployed_code", chain.code)
+    monkeypatch.setattr(recover, "_deployment", chain.deployment)
+    monkeypatch.setattr(recover, "_construct", chain.construct)
+    monkeypatch.setattr(recover, "_cast", node.cast)
+    monkeypatch.chdir(repo)
+
+    recover.run(repo, say=recover.Printer(0), write=True)
+
+    record = read_baselines(repo)
+    assert key(1, l1) in record and key(1, l2) in record, "both libraries are recovered"
+    assert record[key(1, l2)].libraries == {"src/L1.sol:L1": l1}
+    assert record[key(1, l1)].libraries == {}
 
 
 def test_one_contract_type_is_located_once_however_many_are_deployed(tmp_path, monkeypatch):

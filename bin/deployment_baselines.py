@@ -1214,6 +1214,10 @@ class Review:
     label_errors: list[tuple[str, str]]
     # The deployment tags held here that the record no longer derives - see `stale_tags`.
     stale_tags: list[str]
+    # (baseline, state file, `<file>:<Library>`, address) for each library a recorded contract links that a state
+    # file recording the contract does not record. A deploy records the libraries it linked in the state file it
+    # writes, where the check reads every deployed contract: one left out is one nothing proves.
+    unrecorded_libraries: list[tuple[Baseline, str, str, str]]
 
 
 def drop(pending: dict[str, object], account: list[Problem], entry_key: str, entry: Entry, reason: str) -> None:
@@ -1302,7 +1306,8 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     UNRECOVERED is a backlog, not a fault. Every repository starts with all of them, so failing on it
     would make the check red on the day it lands and red for as long as the backlog takes - which is
     how a check stops being read. It is reported and counted instead."""
-    entries, unreadable = normalise(read_records(repo_root), repo_root)
+    said = read_records(repo_root)
+    entries, unreadable = normalise(said, repo_root)
     # A deployed contract IS a chain and an address, so an entry missing either cannot be keyed - and
     # an entry that cannot be keyed would silently vanish from every count, which is the failure this
     # whole model exists to remove. Both gaps are real in one file: `megaeth/v4-oracles.json` records
@@ -1408,7 +1413,21 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
         if tag in held and tag not in in_error:
             if faults := _faults(repo_root, held[tag], built, str(labels[tag])):
                 wrong.append((tag, ", ".join(faults)))
+    # Each state file's libraries, as (state file, address), as the files say them: whether a file records an address
+    # does not depend on whether its path can be normalised. A recorded contract's links are checked against the state
+    # files that record the contract.
+    libraries_held = {
+        (entry.manifest, entry.address.lower()) for entry in said if entry.section == "libraries" and entry.address
+    }
     return Review(
+        unrecorded_libraries=[
+            (baselines[k], state_file, library, address)
+            for k in sorted(baselines)
+            if k in claimed
+            for state_file in baselines[k].stateFiles
+            for library, address in sorted(baselines[k].libraries.items())
+            if (state_file, address.lower()) not in libraries_held
+        ],
         wrong_tags=wrong,
         label_errors=errors,
         stale_tags=stale_tags(repo_root, record),

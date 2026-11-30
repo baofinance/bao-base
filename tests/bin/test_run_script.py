@@ -325,8 +325,9 @@ class _Forge:
     optionally writes the `.pending` file, as the real one does through the Solidity script, so a test can drive
     promote-and-discard through `main` rather than around it, and saves a batch file for each of `batches`, in that
     order, as the script's flushes would. `forge config --json` answers the broadcast folder `broadcast_folder`. With
-    `recorded`, the script's run writes forge's record of the transactions it sent, as forge does: `run-latest.json`
-    and a copy named for the run's time, under `dry-run/` for a run that does not broadcast."""
+    `recorded`, the script's run writes forge's record of the transactions it sent and of the libraries it linked,
+    `linked`, as forge does: `run-latest.json` and a copy named for the run's time, under `dry-run/` for a run that
+    does not broadcast."""
 
     def __init__(self):
         self.calls = []
@@ -341,6 +342,7 @@ class _Forge:
         self.batches = ()
         self.broadcast_folder = "broadcast"
         self.recorded = None
+        self.linked = ()
 
     def run(self, command, **kwargs):
         self.calls.append(command)
@@ -369,7 +371,13 @@ class _Forge:
             folder = folder if "--broadcast" in command else folder / "dry-run"
             folder.mkdir(parents=True, exist_ok=True)
             written = int(time.time() * 1000)
-            record = json.dumps({"transactions": [{"hash": sent} for sent in self.recorded], "timestamp": written})
+            record = json.dumps(
+                {
+                    "transactions": [{"hash": sent} for sent in self.recorded],
+                    "libraries": list(self.linked),
+                    "timestamp": written,
+                }
+            )
             (folder / "run-latest.json").write_text(record)
             (folder / f"run-{written}.json").write_text(record)
         return _Completed(returncode=self.returncode)
@@ -814,3 +822,107 @@ def test_a_recorded_transaction_with_no_hash_stops_the_run(project, monkeypatch)
     assert str(stopped.value) == (
         "❌ forge's record broadcast/Deploy_Thing_mainnet.s.sol/1/run-latest.json names transaction 2 with no hash"
     )
+
+
+# ── main: the libraries a broadcast linked, recorded in its state file ────────────────────────────
+
+_LINKED = (
+    "src/minter/library/Config_v3.sol:Config_v3:0xdDC68a5387e9607A31CA5c46142f7376AAf040ea",
+    "src/minter/library/MinterAdjustments_v1.sol:MinterAdjustments_v1:0x2D28b73c93908FAf84c39E0e56559C983BfA2449",
+)
+
+# A state file as the deploy saves one, with no libraries: the Solidity writes the section, empty.
+_SAVED = json.dumps(
+    {
+        "schemaVersion": 1,
+        "saltPrefix": "harbor_v1",
+        "network": "mainnet",
+        "lastUpdated": "2026-11-29T09:00:00Z",
+        "implementations": {},
+        "libraries": {},
+        "proxies": {},
+    },
+    indent=2,
+)
+
+
+def _state_lines(printed):
+    return [line for line in printed.splitlines() if line.startswith("  State:")]
+
+
+@pytest.mark.parametrize("arguments", [["--local"], ["--account", "deployer"]])
+def test_a_broadcast_records_the_libraries_forge_linked(project, tmp_path, monkeypatch, capsys, arguments):
+    # forge's record of the run lists each library it linked. Once the state file of the broadcast is kept, each is in
+    # its libraries section, at the time the deploy saved the file. On a local node and on a network.
+    project.pending_written = _SAVED
+    project.recorded = _DEPLOYED
+    project.linked = _LINKED
+    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", *arguments)
+
+    folder = tmp_path / "deployments" / ("local/mainnet" if arguments == ["--local"] else "mainnet")
+    libraries = json.loads((folder / "harbor_v1.state.json").read_text())["libraries"]
+    assert libraries == {
+        "0xdDC68a5387e9607A31CA5c46142f7376AAf040ea": {
+            "contractSource": "src/minter/library/Config_v3.sol",
+            "contractType": "Config_v3",
+            "deploymentTime": "2026-11-29T09:00:00Z",
+        },
+        "0x2D28b73c93908FAf84c39E0e56559C983BfA2449": {
+            "contractSource": "src/minter/library/MinterAdjustments_v1.sol",
+            "contractType": "MinterAdjustments_v1",
+            "deploymentTime": "2026-11-29T09:00:00Z",
+        },
+    }
+    assert [line for line in _state_lines(capsys.readouterr().err) if "librar" in line] == [
+        f"  State:      recorded the library {library}" for library in _LINKED
+    ]
+
+
+def test_a_dry_run_records_no_library_in_the_kept_state_file(project, tmp_path, monkeypatch):
+    # forge records a dry run's linking too, under dry-run/: nothing was deployed, and the file an earlier broadcast
+    # kept is left as it was.
+    _, final = _state_files(tmp_path)
+    final.parent.mkdir(parents=True)
+    final.write_text(_SAVED + "\n")
+    project.pending_written = _SAVED
+    project.recorded = _DEPLOYED
+    project.linked = _LINKED
+    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet")
+
+    assert final.read_text() == _SAVED + "\n"
+
+
+def test_a_broadcast_that_saved_no_state_records_no_library(project, tmp_path, monkeypatch):
+    # The deploy wrote no state, so this run kept none: the file an earlier run kept is left as it was.
+    _, final = _state_files(tmp_path)
+    final.parent.mkdir(parents=True)
+    final.write_text(_SAVED + "\n")
+    project.recorded = _DEPLOYED
+    project.linked = _LINKED
+    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    assert final.read_text() == _SAVED + "\n"
+
+
+def test_a_library_the_state_file_records_otherwise_stops_the_run_with_the_facts(project, tmp_path, monkeypatch):
+    # The state file is kept, as the broadcast happened, and the run fails naming the address and both libraries.
+    saved = json.loads(_SAVED)
+    saved["libraries"] = {
+        "0xdDC68a5387e9607A31CA5c46142f7376AAf040ea": {
+            "contractSource": "src/minter/library/Config_v2.sol",
+            "contractType": "Config_v2",
+            "deploymentTime": "2026-01-01T00:00:00Z",
+        }
+    }
+    project.pending_written = json.dumps(saved, indent=2)
+    project.recorded = _DEPLOYED
+    project.linked = _LINKED
+    with pytest.raises(SystemExit) as stopped:
+        _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    _, final = _state_files(tmp_path)
+    assert str(stopped.value) == (
+        f"❌ {final} records 0xdDC68a5387e9607A31CA5c46142f7376AAf040ea as src/minter/library/Config_v2.sol:Config_v2,"
+        " not as src/minter/library/Config_v3.sol:Config_v3"
+    )
+    assert json.loads(final.read_text()) == saved

@@ -198,6 +198,43 @@ def test_a_file_that_describes_no_deployed_contract_yields_nothing(repo):
     assert read_records(repo) == []
 
 
+def test_a_libraries_section_is_read_as_entries_keyed_by_address(repo):
+    # The external libraries a deploy linked, keyed by address as the implementations are, with the source file and name
+    # forge's record gave them. Each is a deployed contract, built from this repository's source like any other.
+    write(
+        repo,
+        "mainnet/harbor_v1.state.json",
+        {
+            "network": "mainnet",
+            "chainId": 1,
+            "implementations": {
+                "0x00E03920CaCde8333B58410822a7d3bb9ADAD7e9": {
+                    "contractSource": "@harbor/minter/Minter_v2.sol",
+                    "contractType": "Minter_v2",
+                    "deploymentTime": "2026-03-24T16:46:35Z",
+                }
+            },
+            "libraries": {
+                "0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9": {
+                    "contractSource": "src/minter/library/Config_v1.sol",
+                    "contractType": "Config_v1",
+                    "deploymentTime": "2026-03-24T15:48:47Z",
+                }
+            },
+            "proxies": {},
+        },
+    )
+
+    found = by_name(read_records(repo))
+
+    assert sorted(found) == ["Config_v1", "Minter_v2"]
+    library = found["Config_v1"]
+    assert library.address == "0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9"
+    assert library.recorded_path == "src/minter/library/Config_v1.sol"
+    assert library.deployed_at == "2026-03-24T15:48:47Z"
+    assert (library.section, library.chain_id) == ("libraries", 1)
+
+
 def test_proxy_entries_are_not_mistaken_for_deployed_source(repo):
     # `proxies` sits beside `implementations` and keys by name, but an ERC1967 proxy's bytecode is not
     # built from this repository's source, so it has no baseline and must not claim one.

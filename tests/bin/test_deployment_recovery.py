@@ -1073,6 +1073,28 @@ def test_two_files_declaring_one_contract_is_refused_not_guessed(repo):
     assert located(repo, "HEAD", "Aggregator") is None
 
 
+def test_a_library_declaration_is_located(repo):
+    # An external library is deployed and recorded like a contract, and declared with `library`: harbor's
+    # `src/minter/library/Config_v1.sol` declares `library Config_v1`.
+    (repo / "src" / "library").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "library" / "Config_v1.sol").write_text("library Config_v1 {\n}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "a library")
+
+    assert located(repo, "HEAD", "Config_v1") == ("src/library/Config_v1.sol", "Config_v1")
+
+
+def test_declared_in_names_the_library_a_file_declares(repo):
+    # What a library's baseline is checked against: the name its source declares at the baseline's commit.
+    from deployment_recovery import declared_in
+
+    (repo / "src" / "Config_v1.sol").write_text("pragma solidity 0.8.30;\n\nlibrary Config_v1 {\n}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "a library")
+
+    assert declared_in(repo, "HEAD", "src/Config_v1.sol", {}) == "Config_v1"
+
+
 def test_the_declaration_decides_not_the_filename(repo):
     # A `Foo.sol` holding `contract Bar` must not answer for `Foo`, and the file that does declare it
     # must be found however it is named.

@@ -361,8 +361,14 @@ def commit_timestamp(repo_root: Path, commit: str) -> str:
     return datetime.fromtimestamp(int(seconds), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# A line declaring a contract or an external library, the name it declares captured: both are deployed and
+# recorded. As Python reads it; `declaration_of` spells the same for `git grep`.
+_DECLARED = r"^[ \t]*(?:(?:abstract[ \t]+)?contract|library)[ \t]+(\w+)"
+
+
 def declared_in(repo_root: Path, commit: str, path: str, placed: dict[str, tuple[str, Path | None]]) -> str | None:
-    """The single contract that `path` declares at `commit`, or None if it declares none or several.
+    """The single contract or library that `path` declares at `commit`, or None if it declares none or
+    several.
 
     Several is not resolved by picking: a file declaring two contracts gives no reason to prefer
     either, and preferring wrongly means comparing a deployed contract against a different one's
@@ -370,9 +376,7 @@ def declared_in(repo_root: Path, commit: str, path: str, placed: dict[str, tuple
 
     A file that cannot be read raises, as `source_text` says: it declares nothing that can be known, and
     None would report a question never asked as the answer "declares no single contract"."""
-    declared = re.findall(
-        r"^[ \t]*(?:abstract[ \t]+)?contract[ \t]+(\w+)", source_text(repo_root, commit, path, placed), re.MULTILINE
-    )
+    declared = re.findall(_DECLARED, source_text(repo_root, commit, path, placed), re.MULTILINE)
     return declared[0] if len(declared) == 1 else None
 
 
@@ -406,7 +410,8 @@ def _path_at(repo_root: Path, commit: str, recorded_path: str) -> str | None:
 
 
 def declaration_of(*contract_types: str) -> str:
-    """The line where any of `contract_types` is declared, as a POSIX extended regular expression.
+    """The line where any of `contract_types` is declared, as a contract or an external library, as a
+    POSIX extended regular expression.
 
     The names are one alternation group, so one search asks for all of them; which name a matching line
     declares is read back from the line itself.
@@ -425,7 +430,7 @@ def declaration_of(*contract_types: str) -> str:
     identifier character, or the line ends there - which a declaration whose brace is on the next line
     does."""
     names = "|".join(re.escape(contract_type) for contract_type in contract_types)
-    return rf"^[[:space:]]*(abstract[[:space:]]+)?contract[[:space:]]+({names})([^[:alnum:]_]|$)"
+    return rf"^[[:space:]]*((abstract[[:space:]]+)?contract|library)[[:space:]]+({names})([^[:alnum:]_]|$)"
 
 
 def sources_at(
@@ -502,7 +507,7 @@ def sources_at(
             for line in found.split("\n"):
                 located, separator, text = line.partition("\0")
                 # The same declaration the search matched, read back to say which name this line declares.
-                declared = re.match(r"\s*(?:abstract\s+)?contract\s+(\w+)", text)
+                declared = re.match(_DECLARED, text)
                 if not separator or declared is None or declared.group(1) not in declaring:
                     continue
                 path = prefix + located.split(":", 1)[1]
@@ -964,6 +969,26 @@ def own_address_immutable(references: dict, address: str) -> Explanation:
     )
 
 
+def is_library_code(section: dict) -> bool:
+    """Whether `section`'s code is an external library's: it begins by pushing the address it is at, `PUSH20` (0x73)
+    and 20 bytes, which the build holds as zeros and the library's creation writes. Solidity's call protection for
+    libraries: a call that changes state reverts unless it is a delegate call, and the code tells the two apart by
+    comparing the address it runs at with the address it pushes. A contract's code begins otherwise."""
+    return section["object"][2:44].lower() == "73" + "00" * 20
+
+
+def library_own_address(section: dict, address: str) -> Explanation:
+    """Where a library's code holds the address it is at, which a construction run for comparison writes as the address
+    it runs at, somewhere else. Recognised by its VALUE, as `own_address_immutable` recognises its immutable: the
+    deployed code holds the deployed address there. Code that is not a library's has no such region."""
+    wanted = address.lower().removeprefix("0x")
+    return Explanation(
+        what="library address",
+        regions=((1, 20),) if is_library_code(section) else (),
+        accounts_for=lambda deployed, produced: "the library's own address" if deployed.hex() == wanted else None,
+    )
+
+
 def embedded_metadata(artefact: dict) -> tuple[Explanation | None, str]:
     """The metadata trailer of the runtime code a CREATION code carries, as a region of that creation
     code - and why it cannot be placed, if it cannot.
@@ -1113,6 +1138,8 @@ def matches(onchain: bytes, artefact: dict) -> tuple[bool, list[str]]:
         for regions in references.values()
         for region in regions[:1]
     ]
+    # A library's own address is decided by where it was created, and the proof reads its value.
+    own = {"library address": [{"start": 1, "length": 20}]} if is_library_code(artefact["deployedBytecode"]) else {}
     # Everything the source does not decide, excluded from the comparison in one place.
-    excluded = {**references, **links}
+    excluded = {**references, **links, **own}
     return mask_regions(stripped, excluded) == mask_regions(built, excluded), values

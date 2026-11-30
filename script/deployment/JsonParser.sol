@@ -42,6 +42,7 @@ library JsonParser {
             revert MissingRequiredField("saltPrefix");
         }
         state.implementations = parseImplementations(json);
+        state.libraries = parseLibraries(json);
         state.proxies = parseProxies(json);
         state.baoFactory = vm.parseAddress(json.readString(".baoFactory"));
         return state;
@@ -62,6 +63,27 @@ library JsonParser {
             DeploymentTypes.ImplementationRecord memory rec;
             rec.implementation = vm.parseAddress(key);
             rec.proxy = json.readString(string.concat(path, ".proxy"));
+            rec.contractSource = json.readString(string.concat(path, ".contractSource"));
+            rec.contractType = json.readString(string.concat(path, ".contractType"));
+            rec.deploymentTime = _parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
+            records[i] = rec;
+        }
+        return records;
+    }
+
+    /// @notice The `libraries` section, keyed by address. A file written before the section existed has none.
+    function parseLibraries(string memory json) internal view returns (DeploymentTypes.LibraryRecord[] memory) {
+        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+        if (!json.keyExists(".libraries")) {
+            return new DeploymentTypes.LibraryRecord[](0);
+        }
+        string[] memory keys = vm.parseJsonKeys(json, ".libraries");
+        DeploymentTypes.LibraryRecord[] memory records = new DeploymentTypes.LibraryRecord[](keys.length);
+        for (uint256 i = 0; i < keys.length; ++i) {
+            string memory key = keys[i];
+            string memory path = string.concat(".libraries['", key, "']");
+            DeploymentTypes.LibraryRecord memory rec;
+            rec.libraryAddress = vm.parseAddress(key);
             rec.contractSource = json.readString(string.concat(path, ".contractSource"));
             rec.contractType = json.readString(string.concat(path, ".contractType"));
             rec.deploymentTime = _parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
