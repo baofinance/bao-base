@@ -1556,6 +1556,26 @@ def _recorded(fix, contract="Foo", addresses=(ADDRESS_AA,)):
     return head
 
 
+def test_the_check_names_the_entries_of_a_retired_state_file_and_the_repair(fix):
+    # A test deploy's state file moved under deprecated/ at its full path: until --write takes it off the record, the
+    # check names the contract it alone names, with the repair. It is not reported as named by no manifest.
+    import json
+
+    head = _recorded(fix)
+    record = json.loads(_record_of(head, (ADDRESS_AA, ADDRESS_BB)))
+    record["baselines"][f"1/{ADDRESS_BB}"]["stateFiles"] = ["deployments/mainnet/test.json"]
+    fix.write("deployed.json", json.dumps(record))
+    fix.write("deprecated/deployments/mainnet/test.json", "{}\n")
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert "1 recorded contract(s) name a retired state file" in output, output
+    assert any(ADDRESS_BB in line and "deployments/mainnet/test.json" in line for line in output.splitlines()), output
+    assert "run `yarn verify-audit --write`, which takes them off the record" in output, output
+    assert "named by no manifest" not in output, output
+
+
 def test_a_library_whose_commit_no_tag_holds_fails_naming_it(fix):
     # A library makes no tag of its own. Recorded at a commit after the one the contract linking it is recorded at,
     # no tag the record derives holds its commit, so nothing keeps it: the check fails, naming the library.

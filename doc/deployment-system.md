@@ -74,7 +74,11 @@ them — even while still codeless — exactly as it references its own not-yet-
   through `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change. A contract a
   dependency deployed, such as bao-base's pauser, is proved by the dependency's own record (`deployed.json` in its
   checkout): its entry takes the facts from there, in this repository's paths, and the recovery does not look for
-  it. An implementation no record proves takes its source from Etherscan's verified source.
+  it. An implementation no record proves takes its source from Etherscan's verified source. A deployment is
+  retired by moving its state file, at its full path, under `deprecated/` (`deprecated/deployments/mainnet/
+  testEUR.state.json`): `verify-audit --write` then takes it off the record, dropping each contract only retired
+  files name, and lists its tags, no longer derived, with the commands that delete them here and on origin. A
+  deleted state file is not retired: its contracts stay on the record, reported as named by no manifest.
 
 ## Deploy-Run Lifecycle
 

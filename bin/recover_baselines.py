@@ -57,8 +57,10 @@ from deployment_baselines import (
     remove_labels,
     replaced_labels,
     replaced_tags,
+    retired_state_files,
     review,
     stale_tags,
+    without_retired,
     write_baselines,
 )
 from deployment_records import Entry, Problem
@@ -1537,6 +1539,19 @@ def run(
     # The failing endings' closing line, said after the timings.
     verdict = ""
     try:
+        # A state file moved under deprecated/ at its full path retires its deployment: the record keeps only what
+        # live state files name, so the retired file's tags are derived no more. First, so nothing after reads it.
+        if write and not regenerate:
+            recorded_now = read_baselines(root)
+            retired = retired_state_files(root, recorded_now.values())
+            if retired:
+                kept = without_retired(recorded_now, retired)
+                write_baselines(root, kept)
+                say(
+                    0,
+                    f"retired {len(retired)} state file(s), {', '.join(sorted(retired))}: dropped"
+                    f" {len(recorded_now) - len(kept)} recorded contract(s) only they named",
+                )
         # Before the review, so a library a state file now records is one the recovery proves; and again after it,
         # for the links of each library it proved. Not before a regeneration, which never reads the existing record.
         state_problems = _complete_state_files(root, say) if write and not regenerate else []

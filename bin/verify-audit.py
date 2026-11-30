@@ -12,7 +12,9 @@ and none is left unchecked in between.
 baseline for every deployed contract that has none, proving each against the chain. That is minutes and
 needs an RPC, which is why it is a switch and not part of every run. It is ADDITIVE and never replaces
 an entry: delete `deployed.json` to rebuild the record from nothing, or delete one entry to correct it.
-Then it makes, and corrects where they differ from what the record derives, the tag each recorded commit
+The one thing it takes off the record is a retired state file: one moved, at its full path, under
+`deprecated/`, which retires its deployment. Each entry only retired files name is dropped, and the tags of
+that deployment are then derived no more. Then it makes, and corrects where they differ from what the record derives, the tag each recorded commit
 derives - on this computer only, where they and the record can be checked before anything is published.
 
 `--push` publishes the current branch and those tags: only from a clean checkout (`git status` lists
@@ -817,6 +819,19 @@ def _check_baselines(found: Review) -> int:
         for baseline in found.orphaned:
             _err(f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}\033[0m\n")
 
+    if found.retiring:
+        failures = 1
+        # A state file moved under deprecated/ retires its deployment; `--write` takes it off the record.
+        _err(
+            f"\033[31mERROR: {len(found.retiring)} recorded contract(s) name a retired state file, which the record"
+            " still lists:\033[0m\n"
+        )
+        for baseline, retired in found.retiring:
+            _err(
+                f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}: {', '.join(retired)}\033[0m\n"
+            )
+        _err("       run `yarn verify-audit --write`, which takes them off the record\n")
+
     if found.unreachable:
         failures = 1
         _err(
@@ -1011,6 +1026,8 @@ def _run(args: list[str]) -> int:
         # deployed.json and run this: every contract is then missing, so every one is derived again.
         # A single WRONG entry is corrected the same way, by deleting that entry first, because an
         # overwrite is the one edit a record of what is already deployed should never make silently.
+        # The one removal it makes is of a retired state file: moved under deprecated/ at its full path,
+        # a deliberate act, where a deleted state file stays an orphan the check reports.
         #
         # Then the TAGS, over the whole record: each one the record derives is made, or corrected when it
         # is not what the record derives - on this computer only, where they can be checked.

@@ -4274,6 +4274,49 @@ def test_push_reports_a_missing_label_and_appends_nothing(tmp_path, monkeypatch)
 # when its words are the new one's.
 
 
+def a_test_deploy_recorded(repo: Path) -> None:
+    """The record gains contract B, named only by a test deploy's state file, `deployments/mainnet/test.json`."""
+    from dataclasses import replace
+
+    from deployment_baselines import add, read_baselines, write_baselines
+
+    test_deploy = replace(orphan_baseline(ADDRESS_B, "B"), stateFiles=["deployments/mainnet/test.json"])
+    write_baselines(repo, add(read_baselines(repo), test_deploy))
+
+
+def test_write_drops_the_entries_only_a_retired_state_file_names(tmp_path, monkeypatch):
+    # The test deploy's state file moved under deprecated/ at its full path retires it: --write takes it off the
+    # record, and says so. The live state file's contract stays.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    recover = load_recover_baselines()
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    a_test_deploy_recorded(repo)
+    parked = repo / "deprecated" / "deployments" / "mainnet" / "test.json"
+    parked.parent.mkdir(parents=True)
+    parked.write_text("{}\n")
+
+    printed: list[str] = []
+    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+
+    assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
+    assert any("retired" in line and "deployments/mainnet/test.json" in line for line in printed), printed
+
+
+def test_write_leaves_the_entries_of_a_deleted_state_file(tmp_path, monkeypatch):
+    # Deleted rather than retired, the state file's contract stays on the record: the check's orphan error is what
+    # catches a record removed by mistake.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    recover = load_recover_baselines()
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    a_test_deploy_recorded(repo)
+
+    recover.run(repo, say=recover.Printer(0), write=True)
+
+    assert set(read_baselines(repo)) == {key(1, ADDRESS_A), key(1, ADDRESS_B)}
+
+
 def an_earlier_contract_recorded(repo: Path, head: str) -> str:
     """The record gains another contract from A's commit and state file, deployed a day before A, so the
     tag's name moves to its time, which this returns. Its source is A's, which that commit holds."""

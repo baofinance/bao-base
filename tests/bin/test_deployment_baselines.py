@@ -469,6 +469,54 @@ def test_each_label_added_goes_before_the_first_entry_of_a_later_deploy(tmp_path
     )
 
 
+def test_a_state_file_moved_under_deprecated_is_retired(tmp_path):
+    # Retired: moved, at its full path, under deprecated/ at the root, as a parked file is. Not retired: one still at
+    # its path, though a copy is under deprecated/ too; one deleted; one under deprecated/ at another path.
+    from dataclasses import replace
+
+    from deployment_baselines import retired_state_files
+
+    for path in (
+        "deprecated/deployments/mainnet/moved.state.json",
+        "deployments/mainnet/live.state.json",
+        "deprecated/deployments/mainnet/live.state.json",
+        "deprecated/deployments/old/elsewhere.state.json",
+    ):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("{}\n")
+    named = replace(
+        PAUSER,
+        stateFiles=[
+            "deployments/mainnet/moved.state.json",
+            "deployments/mainnet/live.state.json",
+            "deployments/mainnet/deleted.state.json",
+            "deployments/mainnet/elsewhere.state.json",
+        ],
+    )
+
+    assert retired_state_files(tmp_path, [named]) == {"deployments/mainnet/moved.state.json"}
+
+
+def test_without_the_retired_files_an_entry_only_they_name_is_dropped_and_the_rest_kept():
+    # One entry named only by the retired file is dropped; one named by it and a live file keeps the live one; one
+    # named by a live file alone is as it was. The retired file's deploy then derives no tag.
+    from dataclasses import replace
+
+    from deployment_baselines import derived_tags, without_retired
+
+    retired, live = "deployments/mainnet/test.json", "deployments/mainnet/state.json"
+    only = replace(PAUSER, address="0x" + "11" * 20, stateFiles=[retired])
+    both = replace(PAUSER, address="0x" + "22" * 20, stateFiles=[live, retired])
+    alone = replace(PAUSER, address="0x" + "33" * 20, stateFiles=[live])
+    record = {key(1, baseline.address): baseline for baseline in (only, both, alone)}
+
+    kept = without_retired(record, {retired})
+
+    assert kept == {key(1, both.address): replace(both, stateFiles=[live]), key(1, alone.address): alone}
+    assert [tag for tag in derived_tags(record.values()) if tag.startswith("deploy/mainnet/test@")] != [], "before"
+    assert [tag for tag in derived_tags(kept.values()) if tag.startswith("deploy/mainnet/test@")] == [], "after"
+
+
 def test_a_baseline_two_state_files_claim_is_in_a_tag_for_each():
     # 44 of the aggregators' addresses are in two manifests, and one commit serves several files - so the
     # state file, not the commit alone, is what a tag is for.

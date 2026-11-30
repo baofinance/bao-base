@@ -1172,6 +1172,34 @@ def read_baselines(repo_root: Path) -> dict[str, Baseline]:
     }
 
 
+# Where a retired state file goes: under this folder at the repository's root, at its full path, as every parked file
+# does (`deprecated/deployments/mainnet/testEUR.state.json`).
+DEPRECATED = "deprecated"
+
+
+def retired_state_files(repo_root: Path, baselines: Iterable[Baseline]) -> set[str]:
+    """Each state file `baselines` name that is retired: no longer at its path, and at that path under `deprecated/`.
+    Retiring a state file retires its deployment; deleting one does not, so a record removed by mistake stays an
+    orphan the check reports."""
+    return {
+        state_file
+        for baseline in baselines
+        for state_file in baseline.stateFiles
+        if not (repo_root / state_file).exists() and (repo_root / DEPRECATED / state_file).is_file()
+    }
+
+
+def without_retired(baselines: dict[str, Baseline], retired: set[str]) -> dict[str, Baseline]:
+    """`baselines` with each of `retired` taken off every baseline's state files, and each baseline that names no
+    other dropped: the record lists only what live state files name."""
+    kept: dict[str, Baseline] = {}
+    for entry_key, baseline in baselines.items():
+        live = [state_file for state_file in baseline.stateFiles if state_file not in retired]
+        if live:
+            kept[entry_key] = replace(baseline, stateFiles=live)
+    return kept
+
+
 def dependency_baselines(repo_root: Path) -> dict[str, tuple[str, Baseline]]:
     """Every baseline the records of `repo_root`'s dependencies hold, keyed by `key`, each with the path of the
     dependency's checkout from `repo_root` and a closing `/`, which makes the baseline's paths `repo_root`'s. A contract
@@ -1237,7 +1265,9 @@ class Review:
     recorded: list[Baseline]  # a baseline whose contract a manifest still names
     unrecovered: list[Entry]  # deployed, with no baseline yet
     unreadable: list[Problem]  # a manifest path that cannot be normalised
-    orphaned: list[Baseline]  # a baseline for an address no manifest mentions any more
+    orphaned: list[Baseline]  # a baseline for an address no manifest mentions any more, nor a retired one
+    # (baseline, the retired state files it names): what `--write` takes off the record (`without_retired`).
+    retiring: list[tuple[Baseline, list[str]]]
     conflicts: list[Problem]  # two manifests describing one address differently, one row per address
     # (baseline, reach) for every recorded commit THIS checkout cannot resolve — see `commit_reach`.
     # The reach is carried rather than a boolean because the remedy differs: a commit on no ref has to
@@ -1389,6 +1419,7 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     # so the read does not happen at all, and every question below that asks about baselines answers
     # empty by itself.
     baselines = {} if ignoring_the_record else read_baselines(repo_root)
+    retired = retired_state_files(repo_root, baselines.values())
     claimed = {key(e.chain_id, e.address) for e in identified}
     # Over EVERY identified entry, not only the unrecorded ones. Merging just the ones without a baseline
     # meant a disagreement about a RECORDED address was never computed, so a complete record drove the
@@ -1517,7 +1548,16 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
         recorded=[baselines[k] for k in sorted(baselines) if k in claimed],
         unrecovered=unrecovered,
         unreadable=unreadable,
-        orphaned=[baselines[k] for k in sorted(baselines) if k not in claimed],
+        orphaned=[
+            baselines[k]
+            for k in sorted(baselines)
+            if k not in claimed and not set(baselines[k].stateFiles) <= retired
+        ],
+        retiring=[
+            (baselines[k], [state_file for state_file in baselines[k].stateFiles if state_file in retired])
+            for k in sorted(baselines)
+            if set(baselines[k].stateFiles) & retired
+        ],
         conflicts=conflicts,
         inputs_missing=inputs_missing,
         inputs_unchecked=inputs_unchecked,
