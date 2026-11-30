@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "version": "v1",
   "saltPrefix": "load_v1",
   "network": "test",
@@ -24,13 +24,23 @@
   "proxies": {
     "ETH::minter": {
       "address": "0x26292A39eAe9Bee9C7792176B40B3DB18602e389",
-      "implementation": "0xBc1Ff96db5a62121222DCBef8c5D31a512B5d050",
+      "implementations": [
+        {
+          "address": "0xBc1Ff96db5a62121222DCBef8c5D31a512B5d050",
+          "since": "1970-01-01T00:00:01Z"
+        }
+      ],
       "salt": "load_v1::ETH::minter",
       "deploymentTime": "1970-01-01T00:00:01Z"
     },
     "ETH::reservePool": {
       "address": "0xA11f62F3a72073fB58dFBc50A933B0472D2c8e23",
-      "implementation": "0x180Ceb86d77cdf66C8EE23f7A1019EEa2D173cFD",
+      "implementations": [
+        {
+          "address": "0x180Ceb86d77cdf66C8EE23f7A1019EEa2D173cFD",
+          "since": "1970-01-01T00:00:01Z"
+        }
+      ],
       "salt": "load_v1::ETH::reservePool",
       "deploymentTime": "1970-01-01T00:00:01Z"
     }

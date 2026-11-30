@@ -350,27 +350,29 @@ abstract contract FactoryDeployer is DeployReporting {
 
     // ── Shared recording ───────────────────────────────────────────
 
-    /// @notice Record an implementation in deployment state.
+    /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.
+    ///         Saving the state fills in its source, its contract and the libraries it links, from its code and the
+    ///         build (`DeploymentState.describe`).
     /// @dev Each implementation must be recorded exactly once. Callers typically expose this
     ///      from a virtual deploy*Implementation helper so tests can override the helper to
     ///      substitute a mock implementation address.
     function _recordImplementation(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
-        string memory contractSource,
-        string memory contractType,
         address implementation
     ) internal view {
-        DeploymentState.recordImplementation(
-            stateData,
-            DeploymentTypes.ImplementationRecord({
-                proxy: proxyId,
-                contractSource: contractSource,
-                contractType: contractType,
-                implementation: implementation,
-                deploymentTime: uint64(block.timestamp)
-            })
-        );
+        DeploymentTypes.ImplementationRecord memory rec;
+        rec.proxy = proxyId;
+        rec.implementation = implementation;
+        rec.commit = _sourceCommit();
+        rec.deploymentTime = uint64(block.timestamp);
+        DeploymentState.recordImplementation(stateData, rec);
+    }
+
+    /// @notice The commit this run deploys from, which run-script names in `DEPLOY_SOURCE_COMMIT`, or "" where the
+    ///         run names none. Override in tests rather than set the variable.
+    function _sourceCommit() internal view virtual returns (string memory) {
+        return vm.envOr("DEPLOY_SOURCE_COMMIT", string(""));
     }
 
     function _recordProxyAndRegister(
@@ -381,13 +383,16 @@ abstract contract FactoryDeployer is DeployReporting {
     ) private {
         _reportProxy(proxy);
         _registerForOwnershipTransfer(proxy, _saltString(proxyId));
+        DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](1);
+        installed[0] = DeploymentTypes.Installed({implementation: implementation, since: uint64(block.timestamp)});
         DeploymentState.recordProxy(
             stateData,
             DeploymentTypes.ProxyRecord({
                 id: proxyId,
                 proxy: proxy,
-                implementation: implementation,
+                implementations: installed,
                 salt: saltPrefix(),
+                commit: _sourceCommit(),
                 deploymentTime: uint64(block.timestamp)
             })
         );

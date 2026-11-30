@@ -2,10 +2,14 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Test} from "forge-std/Test.sol";
+import {ArtifactCodeLib} from "@bao-script/deployment/ArtifactCodeLib.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 import {LibString} from "@solady/utils/LibString.sol";
+import {DeployedCodeFixture} from "@bao-test/snap/fixtures/DeployedCodeFixture.sol";
+import {DeployedCodeLinkingFixture} from "@bao-test/snap/fixtures/DeployedCodeLinkingFixture.sol";
+import {DeployedCodeNestingFixture} from "@bao-test/snap/fixtures/DeployedCodeNestingFixture.sol";
 
 /// @notice Wrapper contract to make library calls external for expectRevert testing.
 contract DeploymentStateWrapper {
@@ -30,6 +34,11 @@ contract DeploymentStateWrapper {
         string memory network
     ) external view returns (DeploymentTypes.State memory) {
         return DeploymentState.load(path, saltPrefix, network);
+    }
+
+    function describe(DeploymentTypes.State memory state) external view returns (DeploymentTypes.State memory) {
+        DeploymentState.describe(state);
+        return state;
     }
 
     /// @notice Records first then attempts second - for duplicate testing. Returns modified state.
@@ -66,6 +75,48 @@ contract DeploymentStateTest is Test {
         state.baoFactory = address(0xD696E56b3A054734d4C6DCBD32E11a278b0EC458);
     }
 
+    /// @dev An implementation record as a schema-1 file holds one: a source and a type, no libraries recorded, no
+    ///      commit.
+    function _implementation(
+        string memory proxy,
+        string memory contractSource,
+        string memory contractType,
+        address implementation,
+        uint64 deploymentTime
+    ) internal pure returns (DeploymentTypes.ImplementationRecord memory rec) {
+        rec.proxy = proxy;
+        rec.contractSource = contractSource;
+        rec.contractType = contractType;
+        rec.implementation = implementation;
+        rec.deploymentTime = deploymentTime;
+    }
+
+    /// @dev An implementation record as a deploy makes one: no source yet, which the save fills in.
+    function _deployed(
+        string memory proxy,
+        address implementation
+    ) internal pure returns (DeploymentTypes.ImplementationRecord memory rec) {
+        rec.proxy = proxy;
+        rec.implementation = implementation;
+        rec.deploymentTime = 1;
+    }
+
+    /// @dev A proxy record whose deploy installed `implementation`.
+    function _proxy(
+        string memory id,
+        address proxy,
+        address implementation,
+        string memory salt,
+        uint64 deploymentTime
+    ) internal pure returns (DeploymentTypes.ProxyRecord memory rec) {
+        rec.id = id;
+        rec.proxy = proxy;
+        rec.implementations = new DeploymentTypes.Installed[](1);
+        rec.implementations[0] = DeploymentTypes.Installed(implementation, deploymentTime);
+        rec.salt = salt;
+        rec.deploymentTime = deploymentTime;
+    }
+
     // ========== FRESH STATE TESTS ==========
 
     /// @notice fresh() carries exactly the given identity and nothing else: no records, no directory
@@ -84,15 +135,10 @@ contract DeploymentStateTest is Test {
 
     function test_recordImplementation_addsNewRecord() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ImplementationRecord memory rec = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: makeAddr("impl1"),
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentState.recordImplementation(state, rec);
+        DeploymentState.recordImplementation(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1)
+        );
 
         assertEq(state.implementations.length, 1, "one implementation recorded");
         assertEq(state.implementations[0].proxy, "ETH::minter", "proxy key stored");
@@ -101,13 +147,13 @@ contract DeploymentStateTest is Test {
 
     function test_recordImplementation_revertsDuplicateAddress_evenIfIdentical() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ImplementationRecord memory rec = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: makeAddr("impl1"),
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ImplementationRecord memory rec = _implementation(
+            "ETH::minter",
+            "@project/Minter.sol",
+            "Minter_v1",
+            makeAddr("impl1"),
+            1
+        );
 
         DeploymentState.recordImplementation(state, rec);
         vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateImplementation.selector, makeAddr("impl1")));
@@ -117,25 +163,14 @@ contract DeploymentStateTest is Test {
     function test_recordImplementation_allowsMultipleImplsForSameProxy() public {
         // Upgrade history: same proxy, different implementations
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ImplementationRecord memory rec1 = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: makeAddr("impl1"),
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentTypes.ImplementationRecord memory rec2 = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v2",
-            implementation: makeAddr("impl2"),
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        // Both should be recorded (upgrade history)
-        DeploymentState.recordImplementation(state, rec1);
-        DeploymentState.recordImplementation(state, rec2);
+        DeploymentState.recordImplementation(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1)
+        );
+        DeploymentState.recordImplementation(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v2", makeAddr("impl2"), 1)
+        );
 
         assertEq(state.implementations.length, 2, "both implementations recorded");
         assertEq(state.implementations[0].contractType, "Minter_v1", "v1 first");
@@ -146,35 +181,23 @@ contract DeploymentStateTest is Test {
         DeploymentTypes.State memory state = _newState();
         address sharedImpl = makeAddr("sharedImpl");
 
-        DeploymentTypes.ImplementationRecord memory rec1 = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: sharedImpl,
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentTypes.ImplementationRecord memory rec2 = DeploymentTypes.ImplementationRecord({
-            proxy: "BTC::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: sharedImpl,
-            deploymentTime: uint64(block.timestamp)
-        });
-
         vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateImplementation.selector, sharedImpl));
-        wrapper.recordImplementationTwice(state, rec1, rec2);
+        wrapper.recordImplementationTwice(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v1", sharedImpl, 1),
+            _implementation("BTC::minter", "@project/Minter.sol", "Minter_v1", sharedImpl, 1)
+        );
     }
 
     function test_recordImplementation_revertsEmptyProxy() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ImplementationRecord memory rec = DeploymentTypes.ImplementationRecord({
-            proxy: "",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: makeAddr("impl1"),
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ImplementationRecord memory rec = _implementation(
+            "",
+            "@project/Minter.sol",
+            "Minter_v1",
+            makeAddr("impl1"),
+            1
+        );
 
         vm.expectRevert(DeploymentState.ProxyKeyRequiredForImplementation.selector);
         wrapper.recordImplementation(state, rec);
@@ -182,16 +205,116 @@ contract DeploymentStateTest is Test {
 
     function test_recordImplementation_revertsZeroAddress() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ImplementationRecord memory rec = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: address(0),
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ImplementationRecord memory rec = _implementation(
+            "ETH::minter",
+            "@project/Minter.sol",
+            "Minter_v1",
+            address(0),
+            1
+        );
 
         vm.expectRevert(DeploymentState.ImplementationAddressRequired.selector);
         wrapper.recordImplementation(state, rec);
+    }
+
+    // ========== DESCRIBE: WHAT THE BUILD SAYS OF A RECORDED IMPLEMENTATION ==========
+
+    /// @dev The save fills in each implementation this run recorded from its code and the build: the compiler's source
+    ///      path and contract name, and the libraries it links, each recorded once as a library entry, a library's own
+    ///      libraries included. Three implementations: one linking no library, one linking one, and one linking three:
+    ///      the second's library, another, and a library that links a fourth.
+    function test_describe_fillsTheSourceContractAndLibraries() public {
+        DeploymentTypes.State memory state = _newState();
+        address plain = address(new DeployedCodeFixture(7));
+        address linking = address(new DeployedCodeLinkingFixture());
+        address nesting = address(new DeployedCodeNestingFixture());
+        DeploymentState.recordImplementation(state, _deployed("A::plain", plain));
+        DeploymentState.recordImplementation(state, _deployed("A::linking", linking));
+        DeploymentState.recordImplementation(state, _deployed("A::nesting", nesting));
+
+        DeploymentState.describe(state);
+
+        DeploymentTypes.ImplementationRecord memory rec = state.implementations[0];
+        assertEq(rec.contractSource, "test/snap/fixtures/DeployedCodeFixture.sol", "plain: the compiler's path");
+        assertEq(rec.contractType, "DeployedCodeFixture", "plain: its contract");
+        assertTrue(rec.librariesRecorded, "plain: libraries recorded");
+        assertEq(rec.libraries.length, 0, "plain: links none");
+
+        rec = state.implementations[1];
+        assertEq(rec.contractSource, "test/snap/fixtures/DeployedCodeLinkingFixture.sol", "linking: the path");
+        assertEq(rec.contractType, "DeployedCodeLinkingFixture", "linking: its contract");
+        assertEq(rec.libraries.length, 1, "linking: links one");
+        DeploymentTypes.LibraryRecord memory library_ = _library(state, rec.libraries[0]);
+        assertEq(library_.contractType, "DeployedCodeFixtureLib", "linking: the library it links");
+        assertEq(library_.libraries.length, 0, "that library links none");
+
+        address shared = rec.libraries[0];
+        rec = state.implementations[2];
+        assertEq(rec.libraries.length, 3, "nesting: links three");
+        DeploymentTypes.LibraryRecord memory outer;
+        bool linksTheShared;
+        for (uint256 i = 0; i < 3; ++i) {
+            linksTheShared = linksTheShared || rec.libraries[i] == shared;
+            DeploymentTypes.LibraryRecord memory linked = _library(state, rec.libraries[i]);
+            if (LibString.eq(linked.contractType, "DeployedCodeFixtureOuterLib")) {
+                outer = linked;
+            }
+        }
+        assertTrue(linksTheShared, "nesting: links the linking fixture's library too");
+        assertEq(outer.libraries.length, 1, "the outer library links one");
+        assertEq(_library(state, outer.libraries[0]).contractType, "DeployedCodeFixtureInnerLib", "the inner one");
+
+        assertEq(state.libraries.length, 4, "each library recorded once");
+    }
+
+    /// @dev An entry with a source is not this run's, and is left as it is: here it is at an address with no code, which
+    ///      describing would refuse.
+    function test_describe_leavesAnEntryWithASource() public {
+        DeploymentTypes.State memory state = _newState();
+        DeploymentState.recordImplementation(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1)
+        );
+
+        DeploymentState.describe(state);
+
+        assertEq(state.implementations[0].contractSource, "@project/Minter.sol", "its source kept");
+        assertFalse(state.implementations[0].librariesRecorded, "its libraries still not recorded");
+        assertEq(state.libraries.length, 0, "no library recorded");
+    }
+
+    /// @dev A code that differs from the artifact forge's lookup names for it is refused, naming the account, the
+    ///      artifact and the byte that differs: the lookup names the nearest artifact, and is no identity check.
+    function test_describe_refusesACodeThatIsNotItsArtifacts() public {
+        bytes memory code = address(new DeployedCodeFixture(7)).code;
+        code[0] = code[0] == bytes1(0x60) ? bytes1(0x61) : bytes1(0x60);
+        address altered = makeAddr("altered");
+        vm.etch(altered, code);
+        string memory artifact = vm.getArtifactPathByDeployedCode(code);
+        DeploymentTypes.State memory state = _newState();
+        DeploymentState.recordImplementation(state, _deployed("A::altered", altered));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ArtifactCodeLib.CodeIsNotTheArtifacts.selector,
+                altered,
+                artifact,
+                string.concat("differs from ", artifact, "'s in the build in 1 byte, at 0")
+            )
+        );
+        wrapper.describe(state);
+    }
+
+    function _library(
+        DeploymentTypes.State memory state,
+        address account
+    ) private pure returns (DeploymentTypes.LibraryRecord memory) {
+        for (uint256 i = 0; i < state.libraries.length; ++i) {
+            if (state.libraries[i].libraryAddress == account) {
+                return state.libraries[i];
+            }
+        }
+        revert("no library entry at the address");
     }
 
     // ========== RECORD PROXY TESTS ==========
@@ -199,23 +322,8 @@ contract DeploymentStateTest is Test {
     function test_recordProxy_addsMultipleRecords() public {
         // Tests the for loop that copies existing proxies when adding a new one
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec1 = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
-        DeploymentTypes.ProxyRecord memory rec2 = DeploymentTypes.ProxyRecord({
-            id: "BTC::minter",
-            proxy: makeAddr("proxy2"),
-            implementation: makeAddr("impl2"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentState.recordProxy(state, rec1);
-        DeploymentState.recordProxy(state, rec2);
+        DeploymentState.recordProxy(state, _proxy("ETH::minter", makeAddr("proxy1"), makeAddr("impl1"), "test_v1", 1));
+        DeploymentState.recordProxy(state, _proxy("BTC::minter", makeAddr("proxy2"), makeAddr("impl2"), "test_v1", 1));
 
         assertEq(state.proxies.length, 2, "two proxies recorded");
         assertEq(state.proxies[0].id, "ETH::minter", "first proxy preserved");
@@ -224,15 +332,7 @@ contract DeploymentStateTest is Test {
 
     function test_recordProxy_addsNewRecord() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentState.recordProxy(state, rec);
+        DeploymentState.recordProxy(state, _proxy("ETH::minter", makeAddr("proxy1"), makeAddr("impl1"), "test_v1", 1));
 
         assertEq(state.proxies.length, 1, "one proxy recorded");
         assertEq(state.proxies[0].id, "ETH::minter", "id stored");
@@ -241,13 +341,13 @@ contract DeploymentStateTest is Test {
 
     function test_recordProxy_revertsDuplicateId_evenIfIdentical() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ProxyRecord memory rec = _proxy(
+            "ETH::minter",
+            makeAddr("proxy1"),
+            makeAddr("impl1"),
+            "test_v1",
+            1
+        );
 
         DeploymentState.recordProxy(state, rec);
         vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateProxy.selector, "ETH::minter"));
@@ -256,21 +356,20 @@ contract DeploymentStateTest is Test {
 
     function test_recordProxy_revertsDuplicateId() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec1 = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentTypes.ProxyRecord memory rec2 = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy2"),
-            implementation: makeAddr("impl2"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ProxyRecord memory rec1 = _proxy(
+            "ETH::minter",
+            makeAddr("proxy1"),
+            makeAddr("impl1"),
+            "test_v1",
+            1
+        );
+        DeploymentTypes.ProxyRecord memory rec2 = _proxy(
+            "ETH::minter",
+            makeAddr("proxy2"),
+            makeAddr("impl2"),
+            "test_v1",
+            1
+        );
 
         vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateProxy.selector, "ETH::minter"));
         wrapper.recordProxyTwice(state, rec1, rec2);
@@ -279,22 +378,8 @@ contract DeploymentStateTest is Test {
     function test_recordProxy_revertsDuplicateAddress() public {
         DeploymentTypes.State memory state = _newState();
         address sharedProxy = makeAddr("sharedProxy");
-
-        DeploymentTypes.ProxyRecord memory rec1 = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: sharedProxy,
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentTypes.ProxyRecord memory rec2 = DeploymentTypes.ProxyRecord({
-            id: "BTC::minter",
-            proxy: sharedProxy,
-            implementation: makeAddr("impl2"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ProxyRecord memory rec1 = _proxy("ETH::minter", sharedProxy, makeAddr("impl1"), "test_v1", 1);
+        DeploymentTypes.ProxyRecord memory rec2 = _proxy("BTC::minter", sharedProxy, makeAddr("impl2"), "test_v1", 1);
 
         vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateProxyAddress.selector, sharedProxy));
         wrapper.recordProxyTwice(state, rec1, rec2);
@@ -302,13 +387,7 @@ contract DeploymentStateTest is Test {
 
     function test_recordProxy_revertsEmptyId() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec = DeploymentTypes.ProxyRecord({
-            id: "",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ProxyRecord memory rec = _proxy("", makeAddr("proxy1"), makeAddr("impl1"), "test_v1", 1);
 
         vm.expectRevert(DeploymentState.ProxyKeyRequired.selector);
         wrapper.recordProxy(state, rec);
@@ -316,13 +395,7 @@ contract DeploymentStateTest is Test {
 
     function test_recordProxy_revertsZeroAddress() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: address(0),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
+        DeploymentTypes.ProxyRecord memory rec = _proxy("ETH::minter", address(0), makeAddr("impl1"), "test_v1", 1);
 
         vm.expectRevert(DeploymentState.ProxyAddressRequired.selector);
         wrapper.recordProxy(state, rec);
@@ -337,15 +410,7 @@ contract DeploymentStateTest is Test {
 
     function test_hasProxy_returnsTrueWhenPresent() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ProxyRecord memory rec = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "test_v1",
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentState.recordProxy(state, rec);
+        DeploymentState.recordProxy(state, _proxy("ETH::minter", makeAddr("proxy1"), makeAddr("impl1"), "test_v1", 1));
 
         assertTrue(DeploymentState.hasProxy(state, "ETH::minter"), "proxy exists");
         assertFalse(DeploymentState.hasProxy(state, "BTC::minter"), "other proxy doesn't exist");
@@ -358,15 +423,10 @@ contract DeploymentStateTest is Test {
 
     function test_hasImplementation_returnsTrueWhenPresent() public {
         DeploymentTypes.State memory state = _newState();
-        DeploymentTypes.ImplementationRecord memory rec = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: makeAddr("impl1"),
-            deploymentTime: uint64(block.timestamp)
-        });
-
-        DeploymentState.recordImplementation(state, rec);
+        DeploymentState.recordImplementation(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1)
+        );
 
         assertTrue(DeploymentState.hasImplementation(state, "ETH::minter"), "impl exists");
         assertFalse(DeploymentState.hasImplementation(state, "BTC::minter"), "other impl doesn't exist");
@@ -383,39 +443,51 @@ contract DeploymentStateTest is Test {
 
     // ========== LOAD / SAVE ROUND TRIP TESTS ==========
 
-    /// @dev A saved state loads back with every field it was saved with. The file is a regression file, kept: time and
-    ///      chain are pinned so it is stable.
+    /// @dev A saved state loads back with every field it was saved with: an implementation's libraries in ascending
+    ///      order, another's left unrecorded, the commits, and a proxy's two implementations in order. The file is a
+    ///      regression file, kept: time and chain are pinned so it is stable.
     function test_loadSave_roundTrip() public {
         string memory path = string.concat(
             vm.projectRoot(),
             "/results/deployments/DeploymentStateTest::loadSave_roundTrip.state.json"
         );
 
-        // Set up test state
         DeploymentTypes.State memory state;
         state.network = "test";
         state.saltPrefix = "roundtrip_test";
         state.baoFactory = address(0xD696E56b3A054734d4C6DCBD32E11a278b0EC458);
 
-        DeploymentTypes.ImplementationRecord memory implRec = DeploymentTypes.ImplementationRecord({
-            proxy: "ETH::minter",
-            contractSource: "@project/Minter.sol",
-            contractType: "Minter_v1",
-            implementation: makeAddr("impl1"),
-            deploymentTime: uint64(1704067200)
-        });
-        DeploymentState.recordImplementation(state, implRec);
+        DeploymentTypes.ImplementationRecord memory linking = _implementation(
+            "ETH::minter",
+            "src/Minter.sol",
+            "Minter_v1",
+            makeAddr("impl1"),
+            1704067200
+        );
+        linking.libraries = new address[](2);
+        (linking.libraries[0], linking.libraries[1]) = (address(0xB0), address(0xA0));
+        linking.librariesRecorded = true;
+        linking.commit = "0123456789abcdef0123456789abcdef01234567";
+        DeploymentState.recordImplementation(state, linking);
+        DeploymentState.recordImplementation(
+            state,
+            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v0", makeAddr("impl0"), 1704000000)
+        );
 
-        DeploymentTypes.ProxyRecord memory proxyRec = DeploymentTypes.ProxyRecord({
-            id: "ETH::minter",
-            proxy: makeAddr("proxy1"),
-            implementation: makeAddr("impl1"),
-            salt: "roundtrip_test",
-            deploymentTime: uint64(1704067200)
-        });
+        DeploymentTypes.ProxyRecord memory proxyRec = _proxy(
+            "ETH::minter",
+            makeAddr("proxy1"),
+            makeAddr("impl0"),
+            "roundtrip_test",
+            1704000000
+        );
+        DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](2);
+        installed[0] = proxyRec.implementations[0];
+        installed[1] = DeploymentTypes.Installed(makeAddr("impl1"), 1704067300);
+        proxyRec.implementations = installed;
+        proxyRec.commit = "fedcba9876543210fedcba9876543210fedcba98";
         DeploymentState.recordProxy(state, proxyRec);
 
-        // Save
         vm.warp(1);
         vm.chainId(31337);
         DeploymentState.save(state, path);
@@ -424,17 +496,41 @@ contract DeploymentStateTest is Test {
         vm.etch(proxyRec.proxy, hex"00");
         DeploymentTypes.State memory loaded = DeploymentState.load(path, "roundtrip_test", "test");
 
-        // Verify all fields preserved
         assertEq(loaded.network, "test", "network preserved");
         assertEq(loaded.saltPrefix, "roundtrip_test", "saltPrefix preserved");
         assertEq(loaded.baoFactory, state.baoFactory, "baoFactory preserved");
-        assertEq(loaded.implementations.length, 1, "one implementation");
-        assertEq(loaded.implementations[0].proxy, "ETH::minter", "impl proxy key preserved");
-        assertEq(loaded.implementations[0].implementation, implRec.implementation, "impl address preserved");
+        assertEq(loaded.implementations.length, 2, "two implementations");
+        DeploymentTypes.ImplementationRecord memory back = _implementationAt(loaded, makeAddr("impl1"));
+        assertEq(back.proxy, "ETH::minter", "impl proxy key preserved");
+        assertTrue(back.librariesRecorded, "its libraries recorded");
+        assertEq(back.libraries.length, 2, "both libraries");
+        assertEq(back.libraries[0], address(0xA0), "in ascending order");
+        assertEq(back.libraries[1], address(0xB0), "the second");
+        assertEq(back.commit, linking.commit, "its commit");
+        back = _implementationAt(loaded, makeAddr("impl0"));
+        assertFalse(back.librariesRecorded, "the other's libraries still not recorded");
+        assertEq(back.commit, "", "and no commit");
         assertEq(loaded.proxies.length, 1, "one proxy");
         assertEq(loaded.proxies[0].id, "ETH::minter", "proxy id preserved");
         assertEq(loaded.proxies[0].proxy, proxyRec.proxy, "proxy address preserved");
-        assertEq(loaded.proxies[0].implementation, proxyRec.implementation, "proxy impl preserved");
+        assertEq(loaded.proxies[0].commit, proxyRec.commit, "proxy commit preserved");
+        assertEq(loaded.proxies[0].implementations.length, 2, "both implementations it ran");
+        assertEq(loaded.proxies[0].implementations[0].implementation, makeAddr("impl0"), "the deploy's first");
+        assertEq(loaded.proxies[0].implementations[0].since, 1704000000, "from the deploy");
+        assertEq(loaded.proxies[0].implementations[1].implementation, makeAddr("impl1"), "then the upgrade's");
+        assertEq(loaded.proxies[0].implementations[1].since, 1704067300, "from the upgrade");
+    }
+
+    function _implementationAt(
+        DeploymentTypes.State memory state,
+        address implementation
+    ) private pure returns (DeploymentTypes.ImplementationRecord memory) {
+        for (uint256 i = 0; i < state.implementations.length; ++i) {
+            if (state.implementations[i].implementation == implementation) {
+                return state.implementations[i];
+            }
+        }
+        revert("no implementation entry at the address");
     }
 
     /// @dev A saved state file ends with one newline, as a text file does, after the closing brace that forge's JSON
@@ -575,23 +671,11 @@ contract DeploymentStateTest is Test {
             address implementation = makeAddr(string.concat("impl", vm.toString(i + 1)));
             DeploymentState.recordImplementation(
                 state,
-                DeploymentTypes.ImplementationRecord({
-                    proxy: ids[i],
-                    contractSource: contractSources[i],
-                    contractType: contractTypes[i],
-                    implementation: implementation,
-                    deploymentTime: uint64(1)
-                })
+                _implementation(ids[i], contractSources[i], contractTypes[i], implementation, 1)
             );
             DeploymentState.recordProxy(
                 state,
-                DeploymentTypes.ProxyRecord({
-                    id: ids[i],
-                    proxy: makeAddr(string.concat("proxy", vm.toString(i + 1))),
-                    implementation: implementation,
-                    salt: "load_v1",
-                    deploymentTime: uint64(1)
-                })
+                _proxy(ids[i], makeAddr(string.concat("proxy", vm.toString(i + 1))), implementation, "load_v1", 1)
             );
         }
         vm.warp(1);
@@ -611,11 +695,11 @@ contract DeploymentStateTest is Test {
         string memory salt = "test_parseStateJson";
         string memory json = string(
             abi.encodePacked(
-                '{"schemaVersion":1,"version":"v1","saltPrefix":"',
+                '{"schemaVersion":2,"version":"v1","saltPrefix":"',
                 salt,
                 '","network":"mainnet","chainId":31337,"baoFactory":"0x0000000000000000000000000000000000009999","lastUpdated":"1970-01-01T00:00:01Z",',
-                '"implementations":{"0x0000000000000000000000000000000000005678":{"proxy":"ETH::minter","contractSource":"src/Minter.sol","contractType":"Minter","deploymentTime":"1970-01-01T00:00:01Z"}},',
-                '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementation":"0x0000000000000000000000000000000000005678","salt":"',
+                '"implementations":{"0x0000000000000000000000000000000000005678":{"proxy":"ETH::minter","contractSource":"src/Minter.sol","contractType":"Minter","libraries":[],"deploymentTime":"1970-01-01T00:00:01Z"}},',
+                '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementations":[{"address":"0x0000000000000000000000000000000000005678","since":"1970-01-01T00:00:01Z"}],"salt":"',
                 salt,
                 '::ETH::minter","deploymentTime":"1970-01-01T00:00:01Z"}}}'
             )
@@ -625,8 +709,58 @@ contract DeploymentStateTest is Test {
         assertEq(parsed.network, "mainnet", "network");
         assertEq(parsed.saltPrefix, salt, "saltPrefix");
         assertEq(parsed.implementations.length, 1, "implementations length");
+        assertTrue(parsed.implementations[0].librariesRecorded, "an empty list is recorded: it links none");
         assertEq(parsed.proxies.length, 1, "proxies length");
         assertEq(parsed.proxies[0].salt, string.concat(salt, "::ETH::minter"), "proxy salt");
+        assertEq(parsed.proxies[0].implementations[0].implementation, address(0x5678), "proxy implementation");
         assertEq(parsed.baoFactory, address(0x9999), "baoFactory");
+    }
+
+    /// @dev Schema 1 held one `implementation` per proxy, which hand edits set to a later implementation. Read, a
+    ///      proxy's first implementation is the one recorded for it at its own deployment time, since that time; and
+    ///      no entry records libraries.
+    function test_parseStateJson_schema1_theProxysFirstIsTheOneRecordedAtItsDeploy() public view {
+        DeploymentTypes.State memory parsed = JsonParser.parseStateJson(
+            _schema1(
+                '"0x0000000000000000000000000000000000005678":{"proxy":"ETH::minter","contractSource":"@p/Minter_v1.sol","contractType":"Minter_v1","deploymentTime":"2025-12-19T21:38:23Z"},'
+                '"0x0000000000000000000000000000000000006789":{"proxy":"ETH::minter","contractSource":"@p/Minter_v2.sol","contractType":"Minter_v2","deploymentTime":"2026-03-24T16:44:59Z"}',
+                "0x0000000000000000000000000000000000006789"
+            )
+        );
+
+        assertEq(parsed.proxies[0].implementations.length, 1, "one implementation from the deploy");
+        assertEq(parsed.proxies[0].implementations[0].implementation, address(0x5678), "the one recorded then");
+        assertEq(parsed.proxies[0].implementations[0].since, 1766180303, "from the proxy's deployment time");
+        assertFalse(parsed.implementations[0].librariesRecorded, "libraries not recorded");
+        assertFalse(parsed.implementations[1].librariesRecorded, "on either entry");
+    }
+
+    /// @dev A schema-1 proxy with no implementation recorded at its deployment time keeps its one `implementation`.
+    function test_parseStateJson_schema1_aProxyWithNoEntryKeepsItsField() public view {
+        DeploymentTypes.State memory parsed = JsonParser.parseStateJson(
+            _schema1(
+                '"0x0000000000000000000000000000000000006789":{"proxy":"ETH::minter","contractSource":"@p/Minter_v2.sol","contractType":"Minter_v2","deploymentTime":"2026-03-24T16:44:59Z"}',
+                "0x0000000000000000000000000000000000004321"
+            )
+        );
+
+        assertEq(parsed.proxies[0].implementations.length, 1, "one implementation");
+        assertEq(parsed.proxies[0].implementations[0].implementation, address(0x4321), "the field's");
+        assertEq(parsed.proxies[0].implementations[0].since, 1766180303, "from the proxy's deployment time");
+    }
+
+    /// @dev A schema-1 file with the given implementation entries and one proxy, `ETH::minter`, deployed at
+    ///      2025-12-19T21:38:23Z, whose one `implementation` is `field`.
+    function _schema1(string memory implementations, string memory field) private pure returns (string memory) {
+        return
+            string.concat(
+                '{"schemaVersion":1,"version":"v1","saltPrefix":"s_v1","network":"mainnet","chainId":1,',
+                '"baoFactory":"0x0000000000000000000000000000000000009999","lastUpdated":"2026-01-01T00:00:00Z",',
+                '"implementations":{',
+                implementations,
+                '},"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementation":"',
+                field,
+                '","salt":"s_v1::ETH::minter","deploymentTime":"2025-12-19T21:38:23Z"}}}'
+            );
     }
 }

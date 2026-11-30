@@ -32,6 +32,9 @@ _spec.loader.exec_module(run_script)
 
 NOW = datetime(2026, 8, 25, 12, 30, 45, tzinfo=timezone.utc)
 
+# The commit `git rev-parse HEAD` answers in the stubbed project.
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+
 
 def _invocation(**overrides):
     """A minimal valid invocation, with the field under test overridden."""
@@ -183,21 +186,61 @@ def test_timestamping_separates_successive_local_runs():
 def test_the_script_reads_one_state_file_and_writes_its_pending_sibling():
     # The separation is what stops forge's simulation pass polluting the file the broadcast pass
     # reads — the two passes run the same Solidity against the same paths.
-    environment = run_script.solidity_environment(_invocation(), pathlib.Path("/repo/deployments/mainnet"), NOW)
+    environment = run_script.solidity_environment(
+        _invocation(), pathlib.Path("/repo/deployments/mainnet"), NOW, HEAD
+    )
     assert environment["DEPLOY_STATE_FILE_READ"] == "/repo/deployments/mainnet/harbor_v1.state.json"
     assert environment["DEPLOY_STATE_FILE_WRITE"] == "/repo/deployments/mainnet/harbor_v1.state.json.pending"
 
 
 def test_the_network_reaches_the_script_in_its_environment():
     # The default entry point takes the salt alone: the deploy machinery reads the network from the environment.
-    environment = run_script.solidity_environment(_invocation(), pathlib.Path("/repo"), NOW)
+    environment = run_script.solidity_environment(_invocation(), pathlib.Path("/repo"), NOW, HEAD)
     assert environment["NETWORK"] == "mainnet"
+
+
+def test_the_commit_reaches_the_script_in_its_environment():
+    # The deploy records it on each entry it writes; "" names none.
+    assert run_script.solidity_environment(_invocation(), pathlib.Path("/r"), NOW, HEAD)["DEPLOY_SOURCE_COMMIT"] == HEAD
+    assert run_script.solidity_environment(_invocation(), pathlib.Path("/r"), NOW, "")["DEPLOY_SOURCE_COMMIT"] == ""
 
 
 def test_no_run_asks_the_script_to_execute_its_batches():
     # A local run saves its batches as a mainnet run does: each is left for its signer, on the node as on mainnet.
-    assert "EXECUTE_LOCAL" not in run_script.solidity_environment(_invocation(), pathlib.Path("/r"), NOW)
-    assert "EXECUTE_LOCAL" not in run_script.solidity_environment(_invocation(local=True), pathlib.Path("/r"), NOW)
+    assert "EXECUTE_LOCAL" not in run_script.solidity_environment(_invocation(), pathlib.Path("/r"), NOW, HEAD)
+    assert "EXECUTE_LOCAL" not in run_script.solidity_environment(
+        _invocation(local=True), pathlib.Path("/r"), NOW, HEAD
+    )
+
+
+_CHANGED = " M src/minter/Minter_v4.sol\n M lib/bao-base\n"
+
+
+def test_a_live_broadcast_from_a_changed_tree_is_refused_naming_each_change():
+    # No commit holds the code it would deploy: a submodule moved or edited counts as a change.
+    refusal = run_script.tree_refusal(_invocation(broadcast=True, account="deployer"), _CHANGED)
+    assert refusal == (
+        "❌ a broadcast to mainnet is refused: the tree has uncommitted changes, so no commit holds the code it would"
+        " deploy:\n M src/minter/Minter_v4.sol\n M lib/bao-base"
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "status"),
+    [
+        ({"broadcast": True, "account": "deployer"}, ""),
+        ({"broadcast": True, "local": True}, _CHANGED),
+        ({}, _CHANGED),
+    ],
+    ids=["a clean tree", "a local node", "a dry run"],
+)
+def test_a_run_that_deploys_nothing_live_or_from_a_clean_tree_is_not_refused(overrides, status):
+    assert run_script.tree_refusal(_invocation(**overrides), status) is None
+
+
+def test_the_commit_is_heads_for_a_clean_tree_and_none_for_a_changed_one():
+    assert run_script.source_commit("", HEAD) == HEAD
+    assert run_script.source_commit(_CHANGED, HEAD) == ""
 
 
 def test_a_batch_is_described_by_its_script_and_salt_when_no_message_is_given():
@@ -343,9 +386,14 @@ class _Forge:
         self.broadcast_folder = "broadcast"
         self.recorded = None
         self.linked = ()
+        self.git_status = ""
 
     def run(self, command, **kwargs):
         self.calls.append(command)
+        if command[:2] == ["git", "status"]:
+            return _Completed(self.git_status)
+        if command[:2] == ["git", "rev-parse"]:
+            return _Completed(HEAD + "\n")
         if command[0] == "cast":
             return self._cast(command)
         if command[:2] == ["forge", "config"]:
@@ -824,105 +872,28 @@ def test_a_recorded_transaction_with_no_hash_stops_the_run(project, monkeypatch)
     )
 
 
-# ── main: the libraries a broadcast linked, recorded in its state file ────────────────────────────
-
-_LINKED = (
-    "src/minter/library/Config_v3.sol:Config_v3:0xdDC68a5387e9607A31CA5c46142f7376AAf040ea",
-    "src/minter/library/MinterAdjustments_v1.sol:MinterAdjustments_v1:0x2D28b73c93908FAf84c39E0e56559C983BfA2449",
-)
-
-# A state file as the deploy saves one, with no libraries: the Solidity writes the section, empty.
-_SAVED = json.dumps(
-    {
-        "schemaVersion": 1,
-        "saltPrefix": "harbor_v1",
-        "network": "mainnet",
-        "lastUpdated": "2026-11-29T09:00:00Z",
-        "implementations": {},
-        "libraries": {},
-        "proxies": {},
-    },
-    indent=2,
-)
+# ── main: the tree a run deploys from ─────────────────────────────────────────────────────────────
 
 
-def _state_lines(printed):
-    return [line for line in printed.splitlines() if line.startswith("  State:")]
-
-
-@pytest.mark.parametrize("arguments", [["--local"], ["--account", "deployer"]])
-def test_a_broadcast_records_the_libraries_forge_linked(project, tmp_path, monkeypatch, capsys, arguments):
-    # forge's record of the run lists each library it linked. Once the state file of the broadcast is kept, each is in
-    # its libraries section, at the time the deploy saved the file. On a local node and on a network.
-    project.pending_written = _SAVED
-    project.recorded = _DEPLOYED
-    project.linked = _LINKED
-    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", *arguments)
-
-    folder = tmp_path / "deployments" / ("local/mainnet" if arguments == ["--local"] else "mainnet")
-    libraries = json.loads((folder / "harbor_v1.state.json").read_text())["libraries"]
-    assert libraries == {
-        "0xdDC68a5387e9607A31CA5c46142f7376AAf040ea": {
-            "contractSource": "src/minter/library/Config_v3.sol",
-            "contractType": "Config_v3",
-            "deploymentTime": "2026-11-29T09:00:00Z",
-        },
-        "0x2D28b73c93908FAf84c39E0e56559C983BfA2449": {
-            "contractSource": "src/minter/library/MinterAdjustments_v1.sol",
-            "contractType": "MinterAdjustments_v1",
-            "deploymentTime": "2026-11-29T09:00:00Z",
-        },
-    }
-    assert [line for line in _state_lines(capsys.readouterr().err) if "librar" in line] == [
-        f"  State:      recorded the library {library}" for library in _LINKED
-    ]
-
-
-def test_a_dry_run_records_no_library_in_the_kept_state_file(project, tmp_path, monkeypatch):
-    # forge records a dry run's linking too, under dry-run/: nothing was deployed, and the file an earlier broadcast
-    # kept is left as it was.
-    _, final = _state_files(tmp_path)
-    final.parent.mkdir(parents=True)
-    final.write_text(_SAVED + "\n")
-    project.pending_written = _SAVED
-    project.recorded = _DEPLOYED
-    project.linked = _LINKED
-    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet")
-
-    assert final.read_text() == _SAVED + "\n"
-
-
-def test_a_broadcast_that_saved_no_state_records_no_library(project, tmp_path, monkeypatch):
-    # The deploy wrote no state, so this run kept none: the file an earlier run kept is left as it was.
-    _, final = _state_files(tmp_path)
-    final.parent.mkdir(parents=True)
-    final.write_text(_SAVED + "\n")
-    project.recorded = _DEPLOYED
-    project.linked = _LINKED
-    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
-
-    assert final.read_text() == _SAVED + "\n"
-
-
-def test_a_library_the_state_file_records_otherwise_stops_the_run_with_the_facts(project, tmp_path, monkeypatch):
-    # The state file is kept, as the broadcast happened, and the run fails naming the address and both libraries.
-    saved = json.loads(_SAVED)
-    saved["libraries"] = {
-        "0xdDC68a5387e9607A31CA5c46142f7376AAf040ea": {
-            "contractSource": "src/minter/library/Config_v2.sol",
-            "contractType": "Config_v2",
-            "deploymentTime": "2026-01-01T00:00:00Z",
-        }
-    }
-    project.pending_written = json.dumps(saved, indent=2)
-    project.recorded = _DEPLOYED
-    project.linked = _LINKED
+def test_a_live_broadcast_from_a_changed_tree_stops_before_anything_runs(project, monkeypatch):
+    # Refused before the RPC is asked anything, and before forge runs.
+    project.git_status = _CHANGED
     with pytest.raises(SystemExit) as stopped:
         _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
-    _, final = _state_files(tmp_path)
-    assert str(stopped.value) == (
-        f"❌ {final} records 0xdDC68a5387e9607A31CA5c46142f7376AAf040ea as src/minter/library/Config_v2.sol:Config_v2,"
-        " not as src/minter/library/Config_v3.sol:Config_v3"
-    )
-    assert json.loads(final.read_text()) == saved
+    assert str(stopped.value).startswith("❌ a broadcast to mainnet is refused")
+    assert [call[0] for call in project.calls] == ["git"]
+
+
+def test_a_run_from_a_clean_tree_names_its_commit_to_the_script(project, monkeypatch):
+    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet")
+    assert project.forge_environment["DEPLOY_SOURCE_COMMIT"] == HEAD
+
+
+def test_a_local_run_from_a_changed_tree_names_no_commit(project, monkeypatch):
+    # A local node takes a trial from a changed tree; no commit holds its code, so none is named.
+    project.git_status = _CHANGED
+    _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
+    assert project.forge_environment["DEPLOY_SOURCE_COMMIT"] == ""
+
+

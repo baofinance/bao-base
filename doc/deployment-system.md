@@ -58,9 +58,12 @@ them — even while still codeless — exactly as it references its own not-yet-
   starting from nothing, `save` (atomic write, creating the file's folder). The state file paths come from
   `DEPLOY_STATE_FILE_READ` / `DEPLOY_STATE_FILE_WRITE`, and the batch folder from `DEPLOY_STATE_DIR`, each read
   through a `virtual` function that a test overrides instead of setting the variable. A state file records the
-  implementations, the external libraries they link, and the proxies. The libraries are named only in forge's
-  record of a run, so run-script records them after a broadcast (`bin/deployment_state.py`), and
-  `record-libraries` records one a deploy left out; every load and save carries them.
+  implementations, the external libraries they link, and the proxies, each with the commit the run deployed
+  from (`DEPLOY_SOURCE_COMMIT`, which run-script sets from a clean tree). A deploy records an implementation's
+  proxy key, address and time; `save` takes its source, its contract and the libraries it links from its code
+  and the build's artifact (`ArtifactCodeLib`), and records each library the same way. A proxy lists the
+  implementations it has run, the first its deploy's. The parser reads every schema the serializer has written;
+  the serializer writes only the newest (schema 2).
 
 ## Deploy-Run Lifecycle
 

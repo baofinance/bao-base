@@ -4,13 +4,17 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {DateTimeLib} from "@solady/utils/DateTimeLib.sol";
+import {LibString} from "@solady/utils/LibString.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 
-/// @notice JSON parsing for deployment state.
+/// @notice JSON parsing for deployment state: every schema the serializer has written, read into the newest form.
+/// @dev Schema 1 had no `libraries` on an entry, no `commit`, and one `implementation` per proxy, which hand edits set
+///      to a later implementation for some proxies. Read from schema 1, a proxy's first implementation is the one
+///      recorded for that proxy at the proxy's own deployment time, and the field's where none is.
 library JsonParser {
     using stdJson for string;
 
-    uint256 internal constant SCHEMA_VERSION = 1;
+    uint256 internal constant SCHEMA_VERSION = 2;
 
     error SchemaMismatch(uint256 expected, uint256 found);
     error InvalidTimestamp(string input);
@@ -24,13 +28,9 @@ library JsonParser {
             return state;
         }
 
-        if (json.keyExists(".schemaVersion")) {
-            uint256 schema = json.readUint(".schemaVersion");
-            if (schema != SCHEMA_VERSION) {
-                revert SchemaMismatch(SCHEMA_VERSION, schema);
-            }
-        } else {
-            revert SchemaMismatch(SCHEMA_VERSION, 0);
+        uint256 schema = json.keyExists(".schemaVersion") ? json.readUint(".schemaVersion") : 0;
+        if (schema != 1 && schema != SCHEMA_VERSION) {
+            revert SchemaMismatch(SCHEMA_VERSION, schema);
         }
 
         state.network = json.readString(".network");
@@ -43,7 +43,7 @@ library JsonParser {
         }
         state.implementations = parseImplementations(json);
         state.libraries = parseLibraries(json);
-        state.proxies = parseProxies(json);
+        state.proxies = parseProxies(json, state.implementations);
         state.baoFactory = vm.parseAddress(json.readString(".baoFactory"));
         return state;
     }
@@ -65,7 +65,9 @@ library JsonParser {
             rec.proxy = json.readString(string.concat(path, ".proxy"));
             rec.contractSource = json.readString(string.concat(path, ".contractSource"));
             rec.contractType = json.readString(string.concat(path, ".contractType"));
-            rec.deploymentTime = _parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
+            (rec.librariesRecorded, rec.libraries) = _libraries(json, path);
+            rec.commit = _commit(json, path);
+            rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
             records[i] = rec;
         }
         return records;
@@ -86,13 +88,20 @@ library JsonParser {
             rec.libraryAddress = vm.parseAddress(key);
             rec.contractSource = json.readString(string.concat(path, ".contractSource"));
             rec.contractType = json.readString(string.concat(path, ".contractType"));
-            rec.deploymentTime = _parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
+            (rec.librariesRecorded, rec.libraries) = _libraries(json, path);
+            rec.commit = _commit(json, path);
+            rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
             records[i] = rec;
         }
         return records;
     }
 
-    function parseProxies(string memory json) internal view returns (DeploymentTypes.ProxyRecord[] memory) {
+    /// @notice The `proxies` section, keyed by id. `implementations` are the file's implementation entries, which give
+    ///         a schema-1 proxy its first implementation.
+    function parseProxies(
+        string memory json,
+        DeploymentTypes.ImplementationRecord[] memory implementations
+    ) internal view returns (DeploymentTypes.ProxyRecord[] memory) {
         Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
         if (!json.keyExists(".proxies")) {
             return new DeploymentTypes.ProxyRecord[](0);
@@ -105,15 +114,76 @@ library JsonParser {
             DeploymentTypes.ProxyRecord memory rec;
             rec.id = key;
             rec.proxy = vm.parseAddress(json.readString(string.concat(path, ".address")));
-            rec.implementation = vm.parseAddress(json.readString(string.concat(path, ".implementation")));
             rec.salt = json.readString(string.concat(path, ".salt"));
-            rec.deploymentTime = _parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
+            rec.commit = _commit(json, path);
+            rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
+            rec.implementations = json.keyExists(string.concat(path, ".implementations"))
+                ? _installed(json, string.concat(path, ".implementations"))
+                : _firstOfSchema1(rec, vm.parseAddress(json.readString(string.concat(path, ".implementation"))), implementations);
             records[i] = rec;
         }
         return records;
     }
 
-    function _parseTimestamp(string memory value) private pure returns (uint64) {
+    /// @notice The list at `path`: `{"address":...,"since":...}` each, in its order.
+    function _installed(
+        string memory json,
+        string memory path
+    ) private view returns (DeploymentTypes.Installed[] memory installed) {
+        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+        uint256 count;
+        while (json.keyExists(string.concat(path, "[", vm.toString(count), "]"))) {
+            ++count;
+        }
+        installed = new DeploymentTypes.Installed[](count);
+        for (uint256 i = 0; i < count; ++i) {
+            string memory item = string.concat(path, "[", vm.toString(i), "]");
+            installed[i] = DeploymentTypes.Installed({
+                implementation: vm.parseAddress(json.readString(string.concat(item, ".address"))),
+                since: parseTimestamp(json.readString(string.concat(item, ".since")))
+            });
+        }
+    }
+
+    /// @notice A schema-1 proxy's first implementation, from the time of its deploy: the implementation entry recorded
+    ///         for the proxy at the proxy's own deployment time, or `field`, the proxy's one `implementation`, where no
+    ///         entry is.
+    function _firstOfSchema1(
+        DeploymentTypes.ProxyRecord memory proxy,
+        address field,
+        DeploymentTypes.ImplementationRecord[] memory implementations
+    ) private pure returns (DeploymentTypes.Installed[] memory first) {
+        first = new DeploymentTypes.Installed[](1);
+        first[0] = DeploymentTypes.Installed({implementation: field, since: proxy.deploymentTime});
+        for (uint256 i = 0; i < implementations.length; ++i) {
+            if (
+                implementations[i].deploymentTime == proxy.deploymentTime &&
+                LibString.eq(implementations[i].proxy, proxy.id)
+            ) {
+                first[0].implementation = implementations[i].implementation;
+            }
+        }
+    }
+
+    /// @notice The entry at `path`'s libraries, and whether it records them: an entry written before they were
+    ///         recorded has no `libraries`.
+    function _libraries(
+        string memory json,
+        string memory path
+    ) private view returns (bool recorded, address[] memory libraries) {
+        string memory key = string.concat(path, ".libraries");
+        recorded = json.keyExists(key);
+        libraries = recorded ? json.readAddressArray(key) : new address[](0);
+    }
+
+    /// @notice The entry at `path`'s commit, or "" where it names none.
+    function _commit(string memory json, string memory path) private view returns (string memory) {
+        string memory key = string.concat(path, ".commit");
+        return json.keyExists(key) ? json.readString(key) : "";
+    }
+
+    /// @notice A time of the form the state file writes, `YYYY-MM-DDTHH:MM:SSZ`, as a unix timestamp; "" is 0.
+    function parseTimestamp(string memory value) internal pure returns (uint64) {
         bytes memory data = bytes(value);
         if (data.length == 0) {
             return 0;

@@ -1621,9 +1621,7 @@ def test_a_contract_linking_a_library_its_state_file_does_not_record_fails_the_c
         in line
         for line in lines
     ), output
-    assert any(
-        "run-script records the libraries a broadcast linked; record-libraries records" in line for line in lines
-    ), output
+    assert any("run `yarn verify-audit --write`, which records each" in line for line in lines), output
 
 
 def test_the_missing_tag_error_lists_each_tag_with_the_contracts_it_covers(fix):

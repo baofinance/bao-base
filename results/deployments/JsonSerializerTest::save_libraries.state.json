@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "version": "v1",
   "saltPrefix": "libraries_v1",
   "network": "mainnet",
@@ -39,7 +39,12 @@
   "proxies": {
     "ETH::minter": {
       "address": "0x2000000000000000000000000000000000000002",
-      "implementation": "0x1000000000000000000000000000000000000001",
+      "implementations": [
+        {
+          "address": "0x1000000000000000000000000000000000000001",
+          "since": "2024-01-01T00:00:00Z"
+        }
+      ],
       "salt": "libraries_v1::ETH::minter",
       "deploymentTime": "2024-01-01T00:00:00Z"
     }

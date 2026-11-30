@@ -129,11 +129,14 @@ contract TestableFactoryDeployer is FactoryDeployer {
     function recordImplementation(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
-        string memory contractSource,
-        string memory contractType,
         address implementation
     ) external view {
-        _recordImplementation(stateData, proxyId, contractSource, contractType, implementation);
+        _recordImplementation(stateData, proxyId, implementation);
+    }
+
+    /// @dev The commit run-script would name, so the records show it.
+    function _sourceCommit() internal pure override returns (string memory) {
+        return "0123456789abcdef0123456789abcdef01234567";
     }
 
     function deployProxyViaStubAndRecord(
@@ -152,6 +155,19 @@ contract TestableFactoryDeployer is FactoryDeployer {
         bytes memory initData
     ) external returns (address proxy) {
         return _deployProxyAndRecord(stateData, proxyId, implementation, initData);
+    }
+
+    /// @dev Records the implementation and deploys its proxy, as a deploy does, and returns the state they were recorded
+    ///      in: an external call's caller holds a copy of the state it passed.
+    function recordAndDeployProxy(
+        DeploymentTypes.State memory stateData,
+        string memory proxyId,
+        address implementation,
+        bytes memory initData
+    ) external returns (DeploymentTypes.State memory) {
+        _recordImplementation(stateData, proxyId, implementation);
+        _deployProxyAndRecord(stateData, proxyId, implementation, initData);
+        return stateData;
     }
 
     function saveState(DeploymentTypes.State memory stateData) external {
@@ -314,7 +330,7 @@ contract FactoryDeployerTest is BaoTest {
         state.network = "test";
         state.saltPrefix = prefix;
         state.baoFactory = deployer.baoFactory();
-        deployer.recordImplementation(state, "minter", "@test/MockHarborOwnable.sol", "MockHarborOwnable", impl);
+        deployer.recordImplementation(state, "minter", impl);
         initData = abi.encodeCall(MockHarborOwnable.initialize, (firstOwner, testOwner, 123));
     }
 
@@ -440,7 +456,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "transfer_test";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "owned", "test.sol", "MockUpgradeableOwnable", address(impl));
+        deployer.recordImplementation(state, "owned", address(impl));
         address proxy = deployer.deployProxyViaStubAndRecord(
             state,
             "owned",
@@ -472,7 +488,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "already_owned";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "owned", "test.sol", "MockUpgradeableOwnable", address(impl));
+        deployer.recordImplementation(state, "owned", address(impl));
         address proxy = deployer.deployProxyViaStubAndRecord(
             state,
             "owned",
@@ -501,13 +517,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "deploy_test";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(
-            state,
-            "minter",
-            "@test/MockUpgradeableOwnable.sol",
-            "MockUpgradeableOwnable",
-            address(impl)
-        );
+        deployer.recordImplementation(state, "minter", address(impl));
         address proxy = deployer.deployProxyViaStubAndRecord(
             state,
             "minter",
@@ -540,7 +550,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "impl_test";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "check_impl", "test.sol", "MockUpgradeableOwnable", address(impl));
+        deployer.recordImplementation(state, "check_impl", address(impl));
         address proxy = deployer.deployProxyViaStubAndRecord(
             state,
             "check_impl",
@@ -567,7 +577,7 @@ contract FactoryDeployerTest is BaoTest {
         MockHarborOwnable impl = new MockHarborOwnable();
         DeploymentTypes.State memory state = _deployHarborOwnableState();
 
-        deployer.recordImplementation(state, "direct", "test.sol", "MockHarborOwnable", address(impl));
+        deployer.recordImplementation(state, "direct", address(impl));
         address proxy = deployer.deployProxyAndRecord(
             state,
             "direct",
@@ -584,6 +594,29 @@ contract FactoryDeployerTest is BaoTest {
         assertEq(IBaoOwnable(proxy).owner(), testOwner, "ownership transferred");
     }
 
+    /// @dev A run records the commit it deploys from on each implementation and proxy it records, and a proxy's
+    ///      first implementation is the one its deploy installed, from the deploy's time.
+    function test_record_carriesTheRunsCommitAndTheDeploysImplementation() public {
+        _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("commit_test");
+        address impl = address(new MockHarborOwnable());
+        DeploymentTypes.State memory state = _deployHarborOwnableState();
+
+        state = deployer.recordAndDeployProxy(
+            state,
+            "direct",
+            impl,
+            abi.encodeCall(MockHarborOwnable.initialize, (address(deployer), testOwner, 77))
+        );
+
+        string memory commit = "0123456789abcdef0123456789abcdef01234567";
+        assertEq(state.implementations[0].commit, commit, "the implementation's commit");
+        assertEq(state.proxies[0].commit, commit, "the proxy's commit");
+        assertEq(state.proxies[0].implementations.length, 1, "one implementation so far");
+        assertEq(state.proxies[0].implementations[0].implementation, impl, "the deploy's");
+        assertEq(state.proxies[0].implementations[0].since, block.timestamp, "from the deploy's time");
+    }
+
     function test_harborOwnable_viaStubDeploy() public {
         _setupFactoryWithDeployerAsOperator();
         deployer.setSaltPrefix("harbor_ownable_stub");
@@ -594,7 +627,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "harbor_ownable_stub";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "via_stub", "test.sol", "MockHarborOwnable", address(impl));
+        deployer.recordImplementation(state, "via_stub", address(impl));
         address proxy = deployer.deployProxyViaStubAndRecord(
             state,
             "via_stub",
@@ -629,7 +662,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "same_addr_test";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "contract", "test.sol", "MockHarborOwnable", address(impl));
+        deployer.recordImplementation(state, "contract", address(impl));
         address proxy = deployer.deployProxyAndRecord(state, "contract", address(impl), initData);
 
         assertEq(proxy, predicted, "direct deploy matches predicted address");
@@ -647,7 +680,7 @@ contract FactoryDeployerTest is BaoTest {
         state.saltPrefix = "fixed_stub_test";
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "pauser", "@bao/HarborPauser_v1.sol", "HarborPauser_v1", address(impl));
+        deployer.recordImplementation(state, "pauser", address(impl));
         address proxy = deployer.deployProxyViaStubAndRecord(
             state,
             "pauser",

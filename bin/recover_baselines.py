@@ -91,6 +91,7 @@ from deployment_recovery import (
     submodules_at,
     without_link_addresses,
 )
+from state_findings import complete as complete_state_files
 from submodule_state import Here
 
 
@@ -203,6 +204,22 @@ def _deployment(address: str, chain: str, claimed: str) -> tuple[tuple[int, str]
     if not seconds.isdigit():
         return None, f"`cast block` answered {seconds[:60]!r}, which is not a timestamp"
     return (block, datetime.fromtimestamp(int(seconds), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")), ""
+
+
+def _created(address: str, chain: str, estimate: str) -> str | None:
+    """The time of the block that created `address` on `chain`, searched for near `estimate`, or None where the chain
+    shows none."""
+    found, _ = _deployment(address, chain, estimate)
+    return found[1] if found is not None else None
+
+
+def _complete_state_files(root: Path, say: Printer) -> list[str]:
+    """Each state file completed from the record, and what stopped an entry, each said."""
+    with _stage("state files", "complete the state files from the record", say):
+        problems = complete_state_files(root, read_baselines(root), _created, say)
+    for problem in problems:
+        say(0, f"  {problem}")
+    return problems
 
 
 # BaoFactory's address, the same on every chain. A copy of `BaoFactoryBytecode.PREDICTED_PROXY` in
@@ -1495,6 +1512,9 @@ def run(
     # The failing endings' closing line, said after the timings.
     verdict = ""
     try:
+        # Before the review, so a library a state file now records is one the recovery proves; and again after it,
+        # for the links of each library it proved. Not before a regeneration, which never reads the existing record.
+        state_problems = _complete_state_files(root, say) if write and not regenerate else []
         with _stage("review", "review the manifests and the record", say):
             found = review(root, ignoring_the_record=regenerate)
         # A deployed contract is a chain AND an address: `0xA8643E35…` is `Aggregator_stETH_AAPL_arbitrum`
@@ -1569,7 +1589,9 @@ def run(
                 verdict = f"{len(found.unreadable)} deployed contract(s) have no baseline, so this run fails"
             elif tags_left:
                 verdict = tags_left
-            return 1 if found.unreadable or tags_left else 0
+            elif state_problems:
+                verdict = f"{len(state_problems)} state file entr(ies) could not be completed, so this run fails"
+            return 1 if found.unreadable or tags_left or state_problems else 0
 
         done = recover(
             root,
@@ -1579,6 +1601,8 @@ def run(
             write=write,
             say=say,
         )
+        if write:
+            state_problems += _complete_state_files(root, say)
         # Named locally because everything below is the report ON this one result, and `done.` in the middle
         # of a dozen f-strings buys no clarity where nothing else is in scope.
         account, refused, unproven = done.account, done.refused, done.unproven
@@ -1670,7 +1694,9 @@ def run(
             verdict = f"{len(account)} deployed contract(s) have no baseline, so this run fails"
         elif tags_left:
             verdict = tags_left
-        return 1 if account or settled != described or tags_left else 0
+        elif state_problems:
+            verdict = f"{len(state_problems)} state file entr(ies) could not be completed, so this run fails"
+        return 1 if account or settled != described or tags_left or state_problems else 0
     finally:
         # Read from the timers, never from the transcript. The chain calls are a group of their own because
         # each is inside a chain stage above them - adding the groups together would count that time twice -

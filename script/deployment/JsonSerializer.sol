@@ -9,7 +9,7 @@ import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 library JsonSerializer {
     using LibString for string;
 
-    uint256 internal constant SCHEMA_VERSION = 1;
+    uint256 internal constant SCHEMA_VERSION = 2;
 
     function renderState(DeploymentTypes.State memory state) internal view returns (string memory) {
         string memory sections = string.concat(
@@ -58,6 +58,8 @@ library JsonSerializer {
                 _quote(rec.contractSource),
                 ',"contractType":',
                 _quote(rec.contractType),
+                _librariesField(rec.librariesRecorded, rec.libraries),
+                _commitField(rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
@@ -79,11 +81,63 @@ library JsonSerializer {
                 _quote(rec.contractSource),
                 ',"contractType":',
                 _quote(rec.contractType),
+                _librariesField(rec.librariesRecorded, rec.libraries),
+                _commitField(rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
             );
             body = bytes(body).length == 0 ? entry : string.concat(body, ",", entry);
+        }
+    }
+
+    /// @notice `,"libraries":[...]`, the addresses checksummed and in ascending order, where the libraries are recorded,
+    ///         and nothing where they are not: an absent list and an empty one say different things.
+    function _librariesField(bool recorded, address[] memory libraries) private pure returns (string memory field) {
+        if (!recorded) {
+            return "";
+        }
+        address[] memory sorted = sortedAddresses(libraries);
+        string memory list;
+        for (uint256 i = 0; i < sorted.length; ++i) {
+            string memory item = _quote(LibString.toHexStringChecksummed(sorted[i]));
+            list = i == 0 ? item : string.concat(list, ",", item);
+        }
+        field = string.concat(',"libraries":[', list, "]");
+    }
+
+    /// @notice `,"commit":"..."` where the run named the commit it deployed from, and nothing where it did not.
+    function _commitField(string memory commit) private pure returns (string memory) {
+        return bytes(commit).length == 0 ? "" : string.concat(',"commit":', _quote(commit));
+    }
+
+    /// @notice `accounts` in ascending order, each once.
+    function sortedAddresses(address[] memory accounts) internal pure returns (address[] memory sorted) {
+        address[] memory ordered = new address[](accounts.length);
+        uint256 count;
+        for (uint256 i = 0; i < accounts.length; ++i) {
+            uint256 at = count;
+            bool present;
+            for (uint256 j = 0; j < count; ++j) {
+                if (ordered[j] == accounts[i]) {
+                    present = true;
+                    break;
+                }
+                if (ordered[j] > accounts[i] && at == count) {
+                    at = j;
+                }
+            }
+            if (!present) {
+                for (uint256 j = count; j > at; --j) {
+                    ordered[j] = ordered[j - 1];
+                }
+                ordered[at] = accounts[i];
+                ++count;
+            }
+        }
+        sorted = new address[](count);
+        for (uint256 i = 0; i < count; ++i) {
+            sorted[i] = ordered[i];
         }
     }
 
@@ -103,15 +157,30 @@ library JsonSerializer {
                 rec.id,
                 '":{"address":',
                 _quote(LibString.toHexStringChecksummed(rec.proxy)),
-                ',"implementation":',
-                _quote(LibString.toHexStringChecksummed(rec.implementation)),
-                ',"salt":',
+                ',"implementations":[',
+                _installedList(rec.implementations),
+                '],"salt":',
                 _quote(combinedSalt),
+                _commitField(rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
             );
             body = bytes(body).length == 0 ? entry : string.concat(body, ",", entry);
+        }
+    }
+
+    /// @notice A proxy's implementations, in the order given: `{"address":...,"since":...}` each.
+    function _installedList(DeploymentTypes.Installed[] memory installed) private pure returns (string memory list) {
+        for (uint256 i = 0; i < installed.length; ++i) {
+            string memory item = string.concat(
+                '{"address":',
+                _quote(LibString.toHexStringChecksummed(installed[i].implementation)),
+                ',"since":',
+                _quote(formatTimestamp(uint256(installed[i].since))),
+                "}"
+            );
+            list = i == 0 ? item : string.concat(list, ",", item);
         }
     }
 

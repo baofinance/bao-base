@@ -897,11 +897,7 @@ def _check_baselines(found: Review) -> int:
                 f"\033[31m  {state_file}: {baseline.contractType} {baseline.address} links {library} at {address},"
                 " which the file does not record\033[0m\n"
             )
-        _err(
-            "       run-script records the libraries a broadcast linked; record-libraries records one a deploy left"
-            " out: `lib/bao-base/run record-libraries <state-file> --at <the time of the block that created it>"
-            " <file>:<Library>:<address>`\n"
-        )
+        _err("       run `yarn verify-audit --write`, which records each, with the time of the block that created it\n")
 
     return failures
 

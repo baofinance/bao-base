@@ -34,11 +34,9 @@ contract TestableFixedOwnableDeployer is FactoryDeployer {
     function recordImplementation(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
-        string memory contractSource,
-        string memory contractType,
         address implementation
     ) external view {
-        _recordImplementation(stateData, proxyId, contractSource, contractType, implementation);
+        _recordImplementation(stateData, proxyId, implementation);
     }
 
     function deployProxyAndRecord(
@@ -92,7 +90,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "pauser", "@bao/HarborPauser_v1.sol", "HarborPauser_v1", address(impl));
+        deployer.recordImplementation(state, "pauser", address(impl));
         address proxy = deployer.deployProxyAndRecord(state, "pauser", address(impl), "");
 
         assertGt(proxy.code.length, 0, "proxy has code");
@@ -104,13 +102,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(
-            state,
-            "owner_check",
-            "@bao/HarborPauser_v1.sol",
-            "HarborPauser_v1",
-            address(impl)
-        );
+        deployer.recordImplementation(state, "owner_check", address(impl));
         address proxy = deployer.deployProxyAndRecord(state, "owner_check", address(impl), "");
 
         assertEq(HarborPauser_v1(proxy).owner(), HARBOR_MULTISIG, "owner is multisig");
@@ -122,13 +114,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(
-            state,
-            "pauser_revert",
-            "@bao/HarborPauser_v1.sol",
-            "HarborPauser_v1",
-            address(impl)
-        );
+        deployer.recordImplementation(state, "pauser_revert", address(impl));
         address proxy = deployer.deployProxyAndRecord(state, "pauser_revert", address(impl), "");
 
         vm.expectRevert(
@@ -145,13 +131,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(
-            state,
-            "upgrade_test",
-            "@bao/HarborPauser_v1.sol",
-            "HarborPauser_v1",
-            address(impl1)
-        );
+        deployer.recordImplementation(state, "upgrade_test", address(impl1));
         address proxy = deployer.deployProxyAndRecord(state, "upgrade_test", address(impl1), "");
 
         // Multisig can upgrade
@@ -166,7 +146,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(state, "auth_test", "@bao/HarborPauser_v1.sol", "HarborPauser_v1", address(impl));
+        deployer.recordImplementation(state, "auth_test", address(impl));
         address proxy = deployer.deployProxyAndRecord(state, "auth_test", address(impl), "");
 
         vm.prank(makeAddr("attacker"));
@@ -179,13 +159,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(
-            state,
-            "skip_transfer",
-            "@bao/HarborPauser_v1.sol",
-            "HarborPauser_v1",
-            address(impl)
-        );
+        deployer.recordImplementation(state, "skip_transfer", address(impl));
         deployer.deployProxyAndRecord(state, "skip_transfer", address(impl), "");
 
         assertEq(deployer.pendingOwnershipCount(), 1, "pending count");
@@ -200,13 +174,7 @@ contract HarborFixedOwnableFactoryDeployTest is BaoTest {
         DeploymentTypes.State memory state = _freshState();
         state.baoFactory = deployer.baoFactory();
 
-        deployer.recordImplementation(
-            state,
-            "interface_test",
-            "@bao/HarborPauser_v1.sol",
-            "HarborPauser_v1",
-            address(impl)
-        );
+        deployer.recordImplementation(state, "interface_test", address(impl));
         address proxy = deployer.deployProxyAndRecord(state, "interface_test", address(impl), "");
 
         // owner() works through pauser (not caught by fallback)

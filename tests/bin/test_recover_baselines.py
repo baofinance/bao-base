@@ -367,6 +367,8 @@ def test_a_run_ends_with_a_summary_of_every_stage_it_timed(tmp_path, monkeypatch
     assert recover.run(repo, say=recover.Printer(2), write=True) == 0
 
     assert timed() == {
+        # before the review, and again after the recovery
+        "state files": 2,
         "review": 1,
         "chain: deployed code": 2,
         "chain: creation block": 2,
@@ -435,7 +437,7 @@ def test_a_second_run_in_one_process_counts_only_its_own_stages(tmp_path, monkey
 
     recover.run(repo, say=recover.Printer(0), write=True)
 
-    assert timed() == {"review": 1, "tags": 1}
+    assert timed() == {"state files": 1, "review": 1, "tags": 1}
 
 
 def test_every_chain_call_is_counted_by_kind(monkeypatch):
@@ -475,7 +477,9 @@ def test_the_nothing_to_recover_ending_prints_a_summary(tmp_path, monkeypatch, c
 
     assert recover.run(repo, say=recover.Printer(2), write=True) == 1
 
-    assert timed() == {"review": 1, "tags": 1}, "nothing is searched, and the tags are still looked at"
+    assert timed() == {"state files": 1, "review": 1, "tags": 1}, (
+        "nothing is searched, the state files and the tags are still looked at"
+    )
     printed = capsys.readouterr().out
     assert "timings" in printed
     assert last_line(printed) == "1 deployed contract(s) have no baseline, so this run fails"

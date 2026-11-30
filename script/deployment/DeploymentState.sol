@@ -7,6 +7,7 @@ import {JsonSerializer} from "@bao-script/deployment/JsonSerializer.sol";
 import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 import {JsonFileLib} from "@bao-script/deployment/JsonFileLib.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
+import {ArtifactCodeLib} from "@bao-script/deployment/ArtifactCodeLib.sol";
 
 /// @notice Persistent deployment state management backed by JSON files.
 /// @dev Library form to avoid on-chain deployment/broadcast in scripts.
@@ -77,9 +78,11 @@ library DeploymentState {
         }
     }
 
-    /// @notice Save state to disk atomically (write to temp file, then rename), creating the folder `path` names.
+    /// @notice Save state to disk atomically (write to temp file, then rename), creating the folder `path` names, once
+    ///         `describe` has filled in what the build says of the implementations this run recorded.
     /// @dev Uses ffi to call `mv` for atomic rename since Foundry lacks a rename cheatcode.
     function save(DeploymentTypes.State memory state, string memory path) internal {
+        describe(state);
         // a path naming no folder is a file in the working folder, which exists
         uint256 folderEnd = path.lastIndexOf("/");
         if (folderEnd != LibString.NOT_FOUND) {
@@ -100,9 +103,72 @@ library DeploymentState {
         vm.ffi(mvCmd);
     }
 
+    /// @notice What the build says of each implementation the state holds with no source yet, the ones this run
+    ///         recorded: its source and contract, and the libraries it links, from the code at its address and the
+    ///         build's artifact of that code. Each library it links that the state does not hold is recorded, described
+    ///         the same way, with the implementation's commit and time. Reverts where a code is not its artifact's.
+    function describe(DeploymentTypes.State memory state) internal view {
+        for (uint256 i = 0; i < state.implementations.length; ++i) {
+            DeploymentTypes.ImplementationRecord memory rec = state.implementations[i];
+            if (bytes(rec.contractSource).length == 0) {
+                (rec.contractSource, rec.contractType, rec.libraries) = _described(rec.implementation);
+                rec.librariesRecorded = true;
+                for (uint256 l = 0; l < rec.libraries.length; ++l) {
+                    _recordLibrary(state, rec.libraries[l], rec.commit, rec.deploymentTime);
+                }
+            }
+        }
+    }
+
+    /// @notice The source file and contract of the code at `account`, as the compiler names them, and the libraries it
+    ///         links, in ascending order.
+    function _described(
+        address account
+    ) private view returns (string memory source, string memory name, address[] memory libraries) {
+        (, string memory json) = ArtifactCodeLib.artifactOf(account);
+        (source, name) = ArtifactCodeLib.compilationTarget(json);
+        ArtifactCodeLib.Link[] memory links = ArtifactCodeLib.links(json);
+        bytes memory code = account.code;
+        libraries = new address[](links.length);
+        for (uint256 l = 0; l < links.length; ++l) {
+            libraries[l] = ArtifactCodeLib.linked(account, code, links[l]);
+        }
+        libraries = JsonSerializer.sortedAddresses(libraries);
+    }
+
+    /// @notice Record the library at `account`, and each it links in turn, unless the state holds it already.
+    function _recordLibrary(
+        DeploymentTypes.State memory state,
+        address account,
+        string memory commit,
+        uint64 time
+    ) private view {
+        uint256 length = state.libraries.length;
+        for (uint256 i = 0; i < length; ++i) {
+            if (state.libraries[i].libraryAddress == account) {
+                return;
+            }
+        }
+        DeploymentTypes.LibraryRecord memory rec;
+        (rec.contractSource, rec.contractType, rec.libraries) = _described(account);
+        rec.libraryAddress = account;
+        rec.librariesRecorded = true;
+        rec.commit = commit;
+        rec.deploymentTime = time;
+        DeploymentTypes.LibraryRecord[] memory updated = new DeploymentTypes.LibraryRecord[](length + 1);
+        for (uint256 i = 0; i < length; ++i) {
+            updated[i] = state.libraries[i];
+        }
+        updated[length] = rec;
+        state.libraries = updated;
+        for (uint256 l = 0; l < rec.libraries.length; ++l) {
+            _recordLibrary(state, rec.libraries[l], commit, time);
+        }
+    }
+
     /// @notice Record an implementation. Reverts if the address already exists in state.
-    /// @dev Multiple implementations can exist for the same proxy key
-    ///      (e.g., v1, v2 after upgrade). The proxy record points to the current one.
+    /// @dev Multiple implementations can exist for the same proxy key (e.g., v1, v2 after upgrade). A proxy's record
+    ///      lists the ones it has run.
     function recordImplementation(
         DeploymentTypes.State memory state,
         DeploymentTypes.ImplementationRecord memory rec

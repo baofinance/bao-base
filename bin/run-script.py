@@ -17,8 +17,11 @@ On a local node the runner prepares the node for the run: it funds BaoFactory's 
 run sends as anvil's default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
-forge's record of the run, comma-separated as a check of the deploy takes them, and records in the state
-file it kept each external library the record says the run linked.
+forge's record of the run, comma-separated as a check of the deploy takes them.
+
+A broadcast to a live network is refused from a tree with uncommitted changes, submodules included: no
+commit would hold the code it deploys. From a clean tree the run names its commit to the script
+(`DEPLOY_SOURCE_COMMIT`), which records it on each entry it writes.
 
 The work is split so that what gets run is decided by functions that decide nothing else:
 `forge_arguments`, `forge_command` and `solidity_environment` are pure, take no processes and touch
@@ -39,7 +42,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from deployment_state import StateFileRefused, record_libraries
 from forge_config import forge_config
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
@@ -218,13 +220,32 @@ def safe_batch_description(invocation: Invocation) -> str:
     return description
 
 
-def solidity_environment(invocation: Invocation, state_dir: Path, now: datetime) -> dict[str, str]:
+def tree_refusal(invocation: Invocation, status: str) -> str | None:
+    """Why the run is refused, or None: a broadcast to a live network from a tree whose `git status --porcelain
+    --ignore-submodules=none` is `status`, when that lists any change, a submodule's included."""
+    if not invocation.broadcast or invocation.local or not status.strip():
+        return None
+    return (
+        f"❌ a broadcast to {invocation.network} is refused: the tree has uncommitted changes, so no commit holds"
+        f" the code it would deploy:\n{status.rstrip()}"
+    )
+
+
+def source_commit(status: str, head: str) -> str:
+    """The commit the run deploys from: `head` when `status`, the tree's `git status --porcelain
+    --ignore-submodules=none`, lists no change, and "" when it lists one, as no commit then holds the code."""
+    return head if not status.strip() else ""
+
+
+def solidity_environment(invocation: Invocation, state_dir: Path, now: datetime, commit: str) -> dict[str, str]:
     """The environment the Solidity script reads.
 
     It reads state from one file and writes it to a `.pending` sibling, so that forge's simulation
-    pass cannot pollute the file the broadcast pass reads — see `promote_or_discard`."""
+    pass cannot pollute the file the broadcast pass reads — see `promote_or_discard`. `commit` is the
+    commit the run deploys from, "" where none holds its code."""
     return {
         "NETWORK": invocation.network,
+        "DEPLOY_SOURCE_COMMIT": commit,
         "DEPLOY_STATE_DIR": str(state_dir),
         "DEPLOY_STATE_FILE_READ": str(state_dir / f"{invocation.salt}.state.json"),
         "DEPLOY_STATE_FILE_WRITE": str(state_dir / f"{invocation.salt}.state.json.pending"),
@@ -271,6 +292,15 @@ def _cast(arguments: list[str], failure: str) -> str:
     return done.stdout.strip()
 
 
+def _git(arguments: list[str]) -> str:
+    """What `git <arguments>` printed, run in the project's root. A git that fails stops the run, with git's own
+    error."""
+    done = subprocess.run(["git", *arguments], capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        sys.exit(f"❌ git {' '.join(arguments)} failed: {done.stderr.strip() or f'git exited {done.returncode}'}")
+    return done.stdout
+
+
 def _banner(lines: list[str]) -> None:
     rule = "=" * 54
     print(rule, file=sys.stderr)
@@ -286,6 +316,12 @@ def main() -> None:
     invocation = parse_arguments(sys.argv[1:])
     if not invocation.script_path.is_file():
         sys.exit(f"❌ Script not found: {invocation.script_path}")
+
+    status = _git(["status", "--porcelain", "--ignore-submodules=none"])
+    refusal = tree_refusal(invocation, status)
+    if refusal is not None:
+        sys.exit(refusal)
+    commit = source_commit(status, _git(["rev-parse", "HEAD"]).strip())
 
     now = datetime.now(timezone.utc)
     state_dir = deploy_state_dir(invocation, Path.cwd(), now)
@@ -348,12 +384,13 @@ def main() -> None:
             f"  Network:    {invocation.network} ({invocation.rpc_url}, chainId: {chain_id})",
             f"  Broadcast:  {invocation.broadcast}",
             f"  Local:      {invocation.local}",
+            f"  Commit:     {commit or 'none: the tree has uncommitted changes'}",
         ]
         + ([f"  Account:    {invocation.account}"] if invocation.account else [])
         + [f"  forge args: {' '.join(command[5:])}"]
     )
 
-    environment = solidity_environment(invocation, state_dir, now)
+    environment = solidity_environment(invocation, state_dir, now, commit)
     pending = Path(environment["DEPLOY_STATE_FILE_WRITE"])
     final = Path(environment["DEPLOY_STATE_FILE_READ"])
     if pending.is_file():
@@ -374,19 +411,11 @@ def main() -> None:
     if settled:
         print(f"  State:      {settled}", file=sys.stderr)
 
-    # forge's record of a broadcast: the transactions it sent, and the libraries it linked
+    # forge's record of a broadcast: the transactions it sent
     found = None
     if invocation.broadcast:
         folder = Path(forge_config(Path.cwd())["broadcast"]) / invocation.script_path.name / chain_id
         found = this_runs_record(folder, since_ms)
-    # In the state file this run kept, at the time the deploy saved it. A run that kept none recorded no contract that
-    # links them.
-    if found is not None and settled is not None:
-        try:
-            for library in record_libraries(final, found[1]["libraries"]):
-                print(f"  State:      recorded the library {library}", file=sys.stderr)
-        except StateFileRefused as refused:
-            sys.exit(f"❌ {refused}")
 
     elapsed = int(time.monotonic() - started)
     _banner(["  COMPLETE", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
