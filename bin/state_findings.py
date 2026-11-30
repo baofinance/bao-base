@@ -19,11 +19,17 @@ deploy's implementation or the deploy stub (`UUPSProxyDeployStub`), which a depl
 writing the slot, with no event; so it is passed over. A creation event naming another implementation recorded for the
 proxy, or a recorded list that is not how the events go on, is a problem.
 
-An implementation a proxy runs that no entry records takes one: the proxy it is for, `*` where several run it; the
-file and contract of the source Etherscan holds verified for it, the file as the deploying project's compiler named
-it; and the time of its creation, found on the chain. Its libraries come from the record, once the recovery proves
-it. One Etherscan holds no verified source for, or whose creation the chain does not show, is a problem, and the file
-is not rewritten: the writer refuses a proxy running an implementation with no entry.
+A contract a dependency deployed, such as bao-base's pauser, is proved by the dependency's record: its source, its
+contract and its links are taken from there, each path made this repository's by the dependency's own (bao-base's
+`src/BaoPauser_v1.sol` is harbor's `lib/bao-base/src/BaoPauser_v1.sol`).
+
+An implementation a proxy runs that no entry records takes one: the proxy it is for, `*` where several run it; its
+source, contract, links and creation from the record that proves it, this repository's or a dependency's; or, where
+none does, the file and contract of the source Etherscan holds verified for it, the file as the deploying project's
+compiler named it, and the time of its creation, found on the chain, its links coming from the record once the
+recovery proves it. One no record proves and Etherscan holds no verified source for, or whose creation the chain does
+not show, is a problem, and the file is not rewritten: the writer refuses a proxy running an implementation with no
+entry.
 
 A file is not rewritten where the rewrite would drop a fact it holds. Schema 1 gave each proxy one `implementation`,
 which hand edits set to a later implementation than its deploy's; schema 2 lists a proxy's implementations from its
@@ -50,7 +56,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from deployment_baselines import Baseline, key
+from deployment_baselines import Baseline, dependency_baselines, key
 from deployment_records import _archived, _not_ignored
 from forge_config import forge_config
 
@@ -72,6 +78,10 @@ History = list[tuple[str, str]]
 
 class EtherscanRefused(Exception):
     """Etherscan answered a request with an error, or could not be reached."""
+
+
+class UnreadableStateFile(Exception):
+    """A state file does not hold what its schema says it holds."""
 
 
 def upgrades(proxy: str, chain_id: int, fetch: Callable[[dict[str, str]], dict]) -> History:
@@ -209,78 +219,50 @@ def findings(
     created: Callable[[str, str], str | None],
     history: Callable[[str], History] | None = None,
     verified: Callable[[str], tuple[str, str] | None] | None = None,
+    elsewhere: dict[str, tuple[str, Baseline]] | None = None,
 ) -> Findings:
-    """What `document`, a state file read, takes from `baselines`, the record. `created(address, estimate)` is the time
-    of a contract's creation, `YYYY-MM-DDTHH:MM:SSZ`, searched for near `estimate`, or None where the chain shows
-    none. `history(proxy)` is the implementations a proxy took, from its events; with none, the proxies' events are
-    not looked at. `verified(address)` is the file and contract of the source Etherscan holds verified for an
+    """What `document`, a state file read, takes from `baselines`, the record, and from `elsewhere`, the dependencies'
+    records, each baseline with the prefix that makes its paths this repository's. `created(address, estimate)` is
+    the time of a contract's creation, `YYYY-MM-DDTHH:MM:SSZ`, searched for near `estimate`, or None where the chain
+    shows none. `history(proxy)` is the implementations a proxy took, from its events; with none, the proxies' events
+    are not looked at. `verified(address)` is the file and contract of the source Etherscan holds verified for an
     implementation, or None; with none, the implementations proxies run with no entry are not looked at."""
     found = Findings()
     chain_id = int(document["chainId"])
 
-    def baseline_of(address: str) -> Baseline | None:
-        return baselines.get(key(chain_id, address))
+    def proved(address: str) -> tuple[str, Baseline] | None:
+        """The baseline proving the contract at `address`, this repository's or else a dependency's, with the prefix
+        that makes its paths this repository's: none for this repository's own."""
+        own = baselines.get(key(chain_id, address))
+        if own is not None:
+            return "", own
+        return (elsewhere or {}).get(key(chain_id, address))
 
-    # each library linked from here, with the link's `<file>:<Library>` and the time of what links it
+    # each library linked from here, with the link's `<file>:<Library>` in this repository's paths, and the time of
+    # what links it
     linked: dict[str, tuple[str, str]] = {}
 
-    def link(baseline: Baseline) -> None:
+    def link(prefix: str, baseline: Baseline) -> None:
         for name, address in baseline.libraries.items():
-            linked.setdefault(address.lower(), (name, baseline.deployTimestamp))
+            linked.setdefault(address.lower(), (prefix + name, baseline.deployTimestamp))
 
     for address, entry in (document.get("implementations") or {}).items():
-        baseline = baseline_of(address)
-        if baseline is None:
+        record = proved(address)
+        if record is None:
             continue
-        link(baseline)
+        prefix, baseline = record
+        link(prefix, baseline)
         wanted = _links(baseline)
         if "libraries" in entry and sorted(a.lower() for a in entry["libraries"]) != wanted:
             found.problems.append(
                 f"{address} records the libraries {sorted(entry['libraries'])}, and its code links {wanted}"
             )
             continue
-        if "libraries" not in entry or entry["contractSource"] != baseline.source:
+        if "libraries" not in entry or entry["contractSource"] != prefix + baseline.source:
             found.implementations[address.lower()] = {
-                "contractSource": baseline.source,
+                "contractSource": prefix + baseline.source,
                 "contractType": baseline.contractType,
                 "libraries": wanted,
-            }
-
-    held = {address.lower(): entry for address, entry in (document.get("libraries") or {}).items()}
-    for address in held:
-        baseline = baseline_of(address)
-        if baseline is not None:
-            link(baseline)
-
-    # each library to add, and what it links in turn, until no new one is named
-    pending = [address for address in linked if address not in held]
-    while pending:
-        address = pending.pop()
-        name, estimate = linked[address]
-        source, contract = name.rsplit(":", 1)
-        when = created(address, estimate)
-        if when is None:
-            found.problems.append(f"{address} ({contract}) is linked, and the chain shows no creation of it")
-            continue
-        library: dict[str, object] = {"contractSource": source, "contractType": contract, "deploymentTime": when}
-        baseline = baseline_of(address)
-        if baseline is not None:
-            library["libraries"] = _links(baseline)
-            for nested, nested_address in baseline.libraries.items():
-                nested_address = nested_address.lower()
-                if nested_address not in linked:
-                    linked[nested_address] = (nested, baseline.deployTimestamp)
-                    pending.append(nested_address)
-        found.libraries[address] = library
-
-    for address, entry in held.items():
-        baseline = baseline_of(address)
-        if baseline is not None and "libraries" not in entry:
-            found.libraries[address] = {
-                "contractSource": entry["contractSource"],
-                "contractType": entry["contractType"],
-                "libraries": _links(baseline),
-                "deploymentTime": entry["deploymentTime"],
             }
 
     implementations = document.get("implementations") or {}
@@ -298,8 +280,7 @@ def findings(
                 unrecorded[address] = (proxies, min(since, item["since"]))
 
     for proxy_id, proxy in (document.get("proxies") or {}).items():
-        recorded = proxy.get("implementationHistory")
-        if recorded is None:
+        if document.get("schemaVersion") == 1:
             # a schema-1 proxy's deploy installed the implementation recorded for it at its own deployment time, or,
             # with none recorded then, its one `implementation`
             deploys = [
@@ -308,6 +289,13 @@ def findings(
                 if entry.get("proxy") == proxy_id and entry.get("deploymentTime") == proxy.get("deploymentTime")
             ]
             recorded = [{"address": (deploys or [proxy["implementation"]])[0], "since": proxy["deploymentTime"]}]
+        elif "implementationHistory" in proxy:
+            recorded = proxy["implementationHistory"]
+        else:
+            raise UnreadableStateFile(
+                f"the proxy {proxy_id} has no implementationHistory, which schema {document.get('schemaVersion')}"
+                " gives every proxy"
+            )
         run_by(proxy_id, recorded)
         ran = [entry["address"].lower() for entry in recorded]
         if history is not None:
@@ -343,11 +331,25 @@ def findings(
     if verified is not None:
         for address, (proxies, since) in sorted(unrecorded.items()):
             ran_by = proxies[0] if len(proxies) == 1 else f"{len(proxies)} proxies"
+            for_proxy = proxies[0] if len(proxies) == 1 else "*"
+            record = proved(address)
+            if record is not None:
+                prefix, baseline = record
+                link(prefix, baseline)
+                found.implementations[address] = {
+                    "proxy": for_proxy,
+                    "contractSource": prefix + baseline.source,
+                    "contractType": baseline.contractType,
+                    "libraries": _links(baseline),
+                    "deploymentTime": baseline.deployTimestamp,
+                }
+                continue
             named = verified(address)
             when = created(address, since) if named is not None else None
             if named is None:
                 found.problems.append(
-                    f"{address}, which {ran_by} ran, has no entry, and Etherscan holds no verified source for it"
+                    f"{address}, which {ran_by} ran, has no entry, no record proves it, and Etherscan holds no"
+                    " verified source for it"
                 )
                 found.unrecorded.append(address)
             elif when is None:
@@ -357,11 +359,49 @@ def findings(
                 found.unrecorded.append(address)
             else:
                 found.implementations[address] = {
-                    "proxy": proxies[0] if len(proxies) == 1 else "*",
+                    "proxy": for_proxy,
                     "contractSource": named[0],
                     "contractType": named[1],
                     "deploymentTime": when,
                 }
+
+    held = {address.lower(): entry for address, entry in (document.get("libraries") or {}).items()}
+    for address in held:
+        record = proved(address)
+        if record is not None:
+            link(*record)
+
+    # each library to add, and what it links in turn, until no new one is named
+    pending = [address for address in linked if address not in held]
+    while pending:
+        address = pending.pop()
+        name, estimate = linked[address]
+        source, contract = name.rsplit(":", 1)
+        when = created(address, estimate)
+        if when is None:
+            found.problems.append(f"{address} ({contract}) is linked, and the chain shows no creation of it")
+            continue
+        library: dict[str, object] = {"contractSource": source, "contractType": contract, "deploymentTime": when}
+        record = proved(address)
+        if record is not None:
+            prefix, baseline = record
+            library["libraries"] = _links(baseline)
+            for nested, nested_address in baseline.libraries.items():
+                nested_address = nested_address.lower()
+                if nested_address not in linked:
+                    linked[nested_address] = (prefix + nested, baseline.deployTimestamp)
+                    pending.append(nested_address)
+        found.libraries[address] = library
+
+    for address, entry in held.items():
+        record = proved(address)
+        if record is not None and "libraries" not in entry:
+            found.libraries[address] = {
+                "contractSource": entry["contractSource"],
+                "contractType": entry["contractType"],
+                "libraries": _links(record[1]),
+                "deploymentTime": entry["deploymentTime"],
+            }
     return found
 
 
@@ -405,17 +445,22 @@ def complete(
     chain id)` a proxy's implementations; `verified(address, network, chain id)` the file and contract of an
     implementation's verified source."""
     problems: list[str] = []
+    elsewhere = dependency_baselines(root)
     for state_file in state_files(root):
         document = json.loads(state_file.read_text())
         network, chain_id = str(document["network"]), int(document["chainId"])
-        found = findings(
-            document,
-            baselines,
-            lambda address, estimate: created(address, network, estimate),
-            lambda proxy: history(proxy, network, chain_id),
-            lambda address: verified(address, network, chain_id),
-        )
         name = os.path.relpath(state_file, root)
+        try:
+            found = findings(
+                document,
+                baselines,
+                lambda address, estimate: created(address, network, estimate),
+                lambda proxy: history(proxy, network, chain_id),
+                lambda address: verified(address, network, chain_id),
+                elsewhere,
+            )
+        except UnreadableStateFile as unreadable:
+            raise UnreadableStateFile(f"{name}: {unreadable}") from None
         problems.extend(f"{name}: {problem}" for problem in found.problems)
         if found.drops:
             problems.append(
@@ -443,11 +488,19 @@ def incomplete(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, in
     An entry to add counts whether or not the chain shows its creation or Etherscan holds its source; the proxies'
     later implementations are the chain's to check."""
     counted: list[tuple[str, int]] = []
+    elsewhere = dependency_baselines(root)
     for state_file in state_files(root):
         document = json.loads(state_file.read_text())
-        found = findings(
-            document, baselines, lambda address, estimate: estimate, verified=lambda address: ("", "")
-        )
+        try:
+            found = findings(
+                document,
+                baselines,
+                lambda address, estimate: estimate,
+                verified=lambda address: ("", ""),
+                elsewhere=elsewhere,
+            )
+        except UnreadableStateFile as unreadable:
+            raise UnreadableStateFile(f"{os.path.relpath(state_file, root)}: {unreadable}") from None
         if found or document.get("schemaVersion") != 2:
             counted.append((os.path.relpath(state_file, root), len(found.implementations) + len(found.libraries)))
     return counted

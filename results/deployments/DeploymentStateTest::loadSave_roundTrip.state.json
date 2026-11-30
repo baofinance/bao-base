@@ -8,12 +8,14 @@
   "lastUpdated": "1970-01-01T00:00:01Z",
   "implementations": {
     "0xdCcf65FAA6aa261B157BbBb5D2C3e7D383e85271": {
+      "label": "Minter_v0(ETH::minter)",
       "proxy": "ETH::minter",
       "contractSource": "@project/Minter.sol",
       "contractType": "Minter_v0",
       "deploymentTime": "2023-12-31T05:20:00Z"
     },
     "0xBc1Ff96db5a62121222DCBef8c5D31a512B5d050": {
+      "label": "Minter_v1(ETH::minter)",
       "proxy": "ETH::minter",
       "contractSource": "src/Minter.sol",
       "contractType": "Minter_v1",
@@ -31,12 +33,12 @@
       "address": "0x26292A39eAe9Bee9C7792176B40B3DB18602e389",
       "implementationHistory": [
         {
-          "name": "Minter_v0(2023-12-31)",
+          "label": "Minter_v0(ETH::minter)",
           "address": "0xdCcf65FAA6aa261B157BbBb5D2C3e7D383e85271",
           "since": "2023-12-31T05:20:00Z"
         },
         {
-          "name": "Minter_v1(2024-01-01)",
+          "label": "Minter_v1(ETH::minter)",
           "address": "0xBc1Ff96db5a62121222DCBef8c5D31a512B5d050",
           "since": "2024-01-01T00:01:40Z"
         }

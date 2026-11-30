@@ -14,14 +14,26 @@ library JsonSerializer {
     /// @notice The proxy `proxy` runs `implementation`, and no implementation entry records it.
     error UnrecordedImplementation(string proxy, address implementation);
 
+    /// @notice An entry, as its label is worked out: its contract, the proxy it is for (`*` for a shared implementation
+    ///         and for a library), its address and its deploy time.
+    struct Labelled {
+        string contractType;
+        string proxy;
+        address account;
+        uint64 deploymentTime;
+    }
+
     function renderState(DeploymentTypes.State memory state) internal view returns (string memory) {
+        DeploymentTypes.ImplementationRecord[] memory implementations = sortedImplementations(state.implementations);
+        DeploymentTypes.LibraryRecord[] memory libraries = sortedLibraries(state.libraries);
+        (string[] memory implementationLabels, string[] memory libraryLabels) = labels(implementations, libraries);
         string memory sections = string.concat(
             ',"implementations":{',
-            renderImplementationsMap(sortedImplementations(state.implementations)),
+            renderImplementationsMap(implementations, implementationLabels),
             '},"libraries":{',
-            renderLibrariesMap(sortedLibraries(state.libraries)),
+            renderLibrariesMap(libraries, libraryLabels),
             '},"proxies":{',
-            renderProxiesMap(sortedProxies(state.proxies), state.implementations, state.saltPrefix),
+            renderProxiesMap(sortedProxies(state.proxies), implementations, implementationLabels, state.saltPrefix),
             "}}"
         );
 
@@ -43,8 +55,103 @@ library JsonSerializer {
             );
     }
 
+    /// @notice Each entry's label, in the order given: its contract, and what tells it from the other entries of that
+    ///         contract. An implementation for one proxy is told apart by the proxy's key,
+    ///         `Minter_v1(ETH::fxUSD::minter)`; a shared implementation (`*`) and a library by the month they were
+    ///         deployed, `Config_v1(2025-12)`. Where that does not tell two apart, the month follows the key; the day
+    ///         replaces the month where another entry has the same month and another day; and the shortest prefix of
+    ///         the address, 4 hex digits or more, follows where another has the same day:
+    ///         `StabilityPool_v3_Upgrader(2026-11,0x508c)`. No two entries in a file have the same label.
+    function labels(
+        DeploymentTypes.ImplementationRecord[] memory implementations,
+        DeploymentTypes.LibraryRecord[] memory libraries
+    ) internal pure returns (string[] memory implementationLabels, string[] memory libraryLabels) {
+        Labelled[] memory entries = new Labelled[](implementations.length + libraries.length);
+        for (uint256 i = 0; i < implementations.length; ++i) {
+            DeploymentTypes.ImplementationRecord memory rec = implementations[i];
+            entries[i] = Labelled(rec.contractType, rec.proxy, rec.implementation, rec.deploymentTime);
+        }
+        for (uint256 i = 0; i < libraries.length; ++i) {
+            DeploymentTypes.LibraryRecord memory rec = libraries[i];
+            entries[implementations.length + i] = Labelled(
+                rec.contractType,
+                "*",
+                rec.libraryAddress,
+                rec.deploymentTime
+            );
+        }
+        implementationLabels = new string[](implementations.length);
+        libraryLabels = new string[](libraries.length);
+        for (uint256 i = 0; i < entries.length; ++i) {
+            Labelled memory entry = entries[i];
+            bool shared = LibString.eq(entry.proxy, "*");
+            // whether another entry of the contract, for the same proxy, exists; has the same month and another day;
+            // has the same day
+            (bool another, bool sameMonthOtherDay, bool sameDay) = (false, false, false);
+            for (uint256 j = 0; j < entries.length; ++j) {
+                if (
+                    j != i &&
+                    LibString.eq(entries[j].contractType, entry.contractType) &&
+                    LibString.eq(entries[j].proxy, entry.proxy)
+                ) {
+                    another = true;
+                    sameMonthOtherDay =
+                        sameMonthOtherDay ||
+                        (_month(entries[j].deploymentTime) == _month(entry.deploymentTime) &&
+                            entries[j].deploymentTime / 1 days != entry.deploymentTime / 1 days);
+                    sameDay = sameDay || entries[j].deploymentTime / 1 days == entry.deploymentTime / 1 days;
+                }
+            }
+            string memory told = shared ? "" : entry.proxy;
+            if (shared || another) {
+                string memory date = LibString.slice(
+                    formatTimestamp(entry.deploymentTime),
+                    0,
+                    sameMonthOtherDay ? 10 : 7
+                );
+                told = shared ? date : string.concat(told, ",", date);
+            }
+            if (sameDay) {
+                // the fewest hex digits, from 4, that no other entry of the contract for the proxy on the day shares
+                uint256 digits = 4;
+                for (uint256 j = 0; j < entries.length; ++j) {
+                    if (
+                        j != i &&
+                        LibString.eq(entries[j].contractType, entry.contractType) &&
+                        LibString.eq(entries[j].proxy, entry.proxy) &&
+                        entries[j].deploymentTime / 1 days == entry.deploymentTime / 1 days
+                    ) {
+                        while (
+                            digits < 40 &&
+                            uint160(entries[j].account) >> (160 - 4 * digits) ==
+                            uint160(entry.account) >> (160 - 4 * digits)
+                        ) {
+                            ++digits;
+                        }
+                    }
+                }
+                told = string.concat(told, ",", LibString.slice(LibString.toHexString(entry.account), 0, 2 + digits));
+            }
+            string memory label = string.concat(entry.contractType, "(", told, ")");
+            if (i < implementations.length) {
+                implementationLabels[i] = label;
+            } else {
+                libraryLabels[i - implementations.length] = label;
+            }
+        }
+    }
+
+    /// @notice The month of `timestamp`, counted from year 0.
+    function _month(uint64 timestamp) private pure returns (uint256) {
+        (uint256 year, uint256 month, ) = DateTimeLib.timestampToDate(timestamp);
+        return year * 12 + month;
+    }
+
+    /// @notice The `implementations` section's entries, keyed by the checksummed address, in the order given, each
+    ///         with its label from `implementationLabels`, in the same order.
     function renderImplementationsMap(
-        DeploymentTypes.ImplementationRecord[] memory records
+        DeploymentTypes.ImplementationRecord[] memory records,
+        string[] memory implementationLabels
     ) internal pure returns (string memory body) {
         uint256 length = records.length;
         if (length == 0) {
@@ -55,7 +162,9 @@ library JsonSerializer {
             string memory entry = string.concat(
                 '"',
                 LibString.toHexStringChecksummed(rec.implementation),
-                '":{"proxy":',
+                '":{"label":',
+                _quote(implementationLabels[i]),
+                ',"proxy":',
                 _quote(rec.proxy),
                 ',"contractSource":',
                 _quote(rec.contractSource),
@@ -71,16 +180,20 @@ library JsonSerializer {
         }
     }
 
-    /// @notice The `libraries` section's entries, keyed by the checksummed address, in the order given.
+    /// @notice The `libraries` section's entries, keyed by the checksummed address, in the order given, each with its
+    ///         label from `libraryLabels`, in the same order.
     function renderLibrariesMap(
-        DeploymentTypes.LibraryRecord[] memory records
+        DeploymentTypes.LibraryRecord[] memory records,
+        string[] memory libraryLabels
     ) internal pure returns (string memory body) {
         for (uint256 i = 0; i < records.length; ++i) {
             DeploymentTypes.LibraryRecord memory rec = records[i];
             string memory entry = string.concat(
                 '"',
                 LibString.toHexStringChecksummed(rec.libraryAddress),
-                '":{"contractSource":',
+                '":{"label":',
+                _quote(libraryLabels[i]),
+                ',"contractSource":',
                 _quote(rec.contractSource),
                 ',"contractType":',
                 _quote(rec.contractType),
@@ -145,12 +258,12 @@ library JsonSerializer {
     }
 
     /// @notice The `proxies` section. Each proxy's `implementationHistory` lists what it has run, in the order given:
-    ///         `{"name":...,"address":...,"since":...}` each. The name is the implementation's contract and the date
-    ///         it was deployed, `Minter_v1(2025-12-19)`, from its entry in `implementations`; a proxy running an
-    ///         implementation with no entry is refused.
+    ///         `{"label":...,"address":...,"since":...}` each, the label its entry's in `implementations`, from
+    ///         `implementationLabels`, in the same order; a proxy running an implementation with no entry is refused.
     function renderProxiesMap(
         DeploymentTypes.ProxyRecord[] memory records,
         DeploymentTypes.ImplementationRecord[] memory implementations,
+        string[] memory implementationLabels,
         string memory saltPrefix
     ) internal pure returns (string memory body) {
         for (uint256 i = 0; i < records.length; ++i) {
@@ -168,15 +281,8 @@ library JsonSerializer {
                     revert UnrecordedImplementation(rec.id, installed.implementation);
                 }
                 string memory item = string.concat(
-                    '{"name":',
-                    _quote(
-                        string.concat(
-                            implementations[at].contractType,
-                            "(",
-                            LibString.slice(formatTimestamp(uint256(implementations[at].deploymentTime)), 0, 10),
-                            ")"
-                        )
-                    ),
+                    '{"label":',
+                    _quote(implementationLabels[at]),
                     ',"address":',
                     _quote(LibString.toHexStringChecksummed(installed.implementation)),
                     ',"since":',

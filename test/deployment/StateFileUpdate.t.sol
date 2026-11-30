@@ -165,7 +165,7 @@ contract StateFileUpdateTest is Test {
     }
 
     /// The run rewrites a schema-1 file in schema 2, completed, on the file's own chain, its proxy's first
-    /// implementation the one recorded at its deploy, named by its contract and deploy date. The files are written
+    /// implementation the one recorded at its deploy, labelled by its contract and its proxy. The files are written
     /// under ./tmp, which nothing tracks.
     function test_run_rewritesTheFileInTheNewestSchema() public {
         string memory state = string.concat(vm.projectRoot(), "/tmp/StateFileUpdateTest.state.json");
@@ -184,9 +184,9 @@ contract StateFileUpdateTest is Test {
         assertEq(read.libraries.length, 2, "the libraries added");
         assertEq(read.proxies[0].implementationHistory[0].implementation, MINTER, "the proxy's first implementation");
         assertEq(
-            vm.parseJsonString(written, ".proxies['ETH::minter'].implementationHistory[0].name"),
-            "Minter_v1(2025-12-19)",
-            "named by its contract and deploy date"
+            vm.parseJsonString(written, ".proxies['ETH::minter'].implementationHistory[0].label"),
+            "Minter_v1(ETH::minter)",
+            "labelled by its contract and its proxy"
         );
     }
 }

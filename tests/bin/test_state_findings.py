@@ -471,7 +471,12 @@ def test_an_implementation_several_proxies_run_is_for_all_its_creation_searched_
 @pytest.mark.parametrize(
     ("source", "creation", "problem"),
     [
-        (None, _PAUSER_CREATED, f"{PAUSER}, which ETH::minter ran, has no entry, and Etherscan holds no verified source for it"),
+        (
+            None,
+            _PAUSER_CREATED,
+            f"{PAUSER}, which ETH::minter ran, has no entry, no record proves it, and Etherscan holds no verified source"
+            " for it",
+        ),
         (
             _PAUSER_SOURCE,
             None,
@@ -503,6 +508,102 @@ def test_an_implementation_no_entry_can_be_made_for_is_a_problem_and_its_file_no
         "deployments/mainnet/harbor_v1.state.json: not rewritten: 1 implementation(s) its proxies run have no entry,"
         f" and none could be made ({PAUSER})",
     ]
+
+
+# bao-base's record of its pauser, as harbor reads it from its checkout at `lib/bao-base`.
+_BAO_BASE = "lib/bao-base/"
+_PAUSER_RECORD = _baseline(PAUSER, "BaoPauser_v1", "src/BaoPauser_v1.sol")
+
+
+def _proved_by_bao_base(*baselines: Baseline) -> dict[str, tuple[str, Baseline]]:
+    return {key(b.chainId, b.address): (_BAO_BASE, b) for b in baselines}
+
+
+def test_an_implementation_a_dependency_proves_takes_its_facts_in_this_repositorys_paths():
+    # The pauser bao-base deployed and proved: its source, contract, links and creation come from bao-base's record,
+    # its path made harbor's; neither Etherscan nor the chain is asked.
+    found = state_findings.findings(
+        _schema_2_proxy([PAUSER]),
+        _record(),
+        _never,
+        verified=_no_source,
+        elsewhere=_proved_by_bao_base(_PAUSER_RECORD),
+    )
+
+    assert found.implementations == {
+        PAUSER: {
+            "proxy": "ETH::minter",
+            "contractSource": "lib/bao-base/src/BaoPauser_v1.sol",
+            "contractType": "BaoPauser_v1",
+            "libraries": [],
+            "deploymentTime": _PAUSER_RECORD.deployTimestamp,
+        }
+    }
+    assert found.problems == []
+
+
+def test_the_libraries_a_contract_a_dependency_proves_links_are_added_in_this_repositorys_paths():
+    # The dependency's contract links one library, which links another: each is added, its path made harbor's, and
+    # the links of the one the dependency's record proves are recorded.
+    pauser = replace(_PAUSER_RECORD, libraries={"src/lib/Config.sol:Config": CONFIG})
+    config = _baseline(CONFIG, "Config", "src/lib/Config.sol", {"src/lib/Inner.sol:Inner": INNER})
+
+    found = state_findings.findings(
+        _schema_2_proxy([PAUSER]),
+        _record(),
+        lambda address, estimate: _PAUSER_CREATED,
+        verified=_no_source,
+        elsewhere=_proved_by_bao_base(pauser, config),
+    )
+
+    assert found.implementations[PAUSER]["libraries"] == [CONFIG]
+    assert found.libraries == {
+        CONFIG: {
+            "contractSource": "lib/bao-base/src/lib/Config.sol",
+            "contractType": "Config",
+            "deploymentTime": _PAUSER_CREATED,
+            "libraries": [INNER],
+        },
+        INNER: {"contractSource": "lib/bao-base/src/lib/Inner.sol", "contractType": "Inner", "deploymentTime": _PAUSER_CREATED},
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "completed"),
+    [("lib/bao-base/src/BaoPauser_v1.sol", False), ("src/BaoPauser_v1.sol", True)],
+    ids=["in this repository's path: left", "in the dependency's path: completed"],
+)
+def test_an_entry_a_dependency_proves_is_completed_only_where_it_differs(source, completed):
+    document = _schema_2_proxy([PAUSER])
+    document["implementations"] = {
+        PAUSER: {"proxy": "ETH::minter", "contractSource": source, "contractType": "BaoPauser_v1", "libraries": []}
+    }
+
+    found = state_findings.findings(
+        document, _record(), _never, verified=_no_source, elsewhere=_proved_by_bao_base(_PAUSER_RECORD)
+    )
+
+    assert found.implementations == (
+        {PAUSER: {"contractSource": "lib/bao-base/src/BaoPauser_v1.sol", "contractType": "BaoPauser_v1", "libraries": []}}
+        if completed
+        else {}
+    )
+
+
+def test_a_schema_2_proxy_with_no_implementation_history_is_refused_naming_the_file_and_the_proxy(repo):
+    # A file written before the list took its name.
+    document = _schema_2_proxy([MINTER])
+    document["proxies"]["ETH::minter"]["implementations"] = document["proxies"]["ETH::minter"].pop(
+        "implementationHistory"
+    )
+    _add(repo, "harbor_v1.state.json", document)
+
+    with pytest.raises(state_findings.UnreadableStateFile) as refused:
+        state_findings.incomplete(repo, _record())
+    assert str(refused.value) == (
+        "deployments/mainnet/harbor_v1.state.json: the proxy ETH::minter has no implementationHistory, which schema 2"
+        " gives every proxy"
+    )
 
 
 def _log(implementation: str, block: int, transaction: int, index: int, seconds: int) -> dict:

@@ -699,7 +699,7 @@ contract DeploymentStateTest is Test {
                 salt,
                 '","network":"mainnet","chainId":31337,"baoFactory":"0x0000000000000000000000000000000000009999","lastUpdated":"1970-01-01T00:00:01Z",',
                 '"implementations":{"0x0000000000000000000000000000000000005678":{"proxy":"ETH::minter","contractSource":"src/Minter.sol","contractType":"Minter","libraries":[],"deploymentTime":"1970-01-01T00:00:01Z"}},',
-                '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementationHistory":[{"name":"Minter(1970-01-01)","address":"0x0000000000000000000000000000000000005678","since":"1970-01-01T00:00:01Z"}],"salt":"',
+                '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementationHistory":[{"label":"Minter(ETH::minter)","address":"0x0000000000000000000000000000000000005678","since":"1970-01-01T00:00:01Z"}],"salt":"',
                 salt,
                 '::ETH::minter","deploymentTime":"1970-01-01T00:00:01Z"}}}'
             )

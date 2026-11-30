@@ -1132,6 +1132,22 @@ def read_baselines(repo_root: Path) -> dict[str, Baseline]:
     }
 
 
+def dependency_baselines(repo_root: Path) -> dict[str, tuple[str, Baseline]]:
+    """Every baseline the records of `repo_root`'s dependencies hold, keyed by `key`, each with the path of the
+    dependency's checkout from `repo_root` and a closing `/`, which makes the baseline's paths `repo_root`'s. A contract
+    a dependency deployed and proved, such as bao-base's pauser, can be run by this repository's proxies. A contract
+    two checkouts' records hold is taken from the first `checkouts_by_repository` lists."""
+    found: dict[str, tuple[str, Baseline]] = {}
+    for checkouts in checkouts_by_repository(repo_root).values():
+        for checkout in checkouts:
+            if checkout == repo_root:
+                continue
+            prefix = f"{checkout.relative_to(repo_root).as_posix()}/"
+            for entry_key, baseline in read_baselines(checkout).items():
+                found.setdefault(entry_key, (prefix, baseline))
+    return found
+
+
 def add(baselines: dict[str, Baseline], baseline: Baseline) -> dict[str, Baseline]:
     """`baselines` with `baseline` added. Idempotent, and refuses to replace.
 
@@ -1336,7 +1352,14 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     # count to zero - and zero read as health. What the manifests say about each other cannot depend on
     # how much of the record happens to be filled in.
     merged, conflicts = _by_address(identified)
-    unrecovered = [entry for entry in merged if key(entry.chain_id, entry.address) not in baselines]
+    # A contract a dependency deployed is proved by the dependency's record, so it is not looked for here: this
+    # repository's history never built it.
+    elsewhere = dependency_baselines(repo_root)
+    unrecovered = [
+        entry
+        for entry in merged
+        if key(entry.chain_id, entry.address) not in baselines and key(entry.chain_id, entry.address) not in elsewhere
+    ]
     # Asked once per distinct COMMIT, not once per baseline: twelve commits carry the aggregators'
     # eighty-three records, so this is twelve `--contains` calls rather than eighty-three. Every one of
     # them local - a review touches no remote at all.

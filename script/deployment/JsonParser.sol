@@ -43,7 +43,7 @@ library JsonParser {
         }
         state.implementations = parseImplementations(json);
         state.libraries = parseLibraries(json);
-        state.proxies = parseProxies(json, state.implementations);
+        state.proxies = parseProxies(json, schema, state.implementations);
         state.baoFactory = vm.parseAddress(json.readString(".baoFactory"));
         return state;
     }
@@ -96,10 +96,12 @@ library JsonParser {
         return records;
     }
 
-    /// @notice The `proxies` section, keyed by id. `implementations` are the file's implementation entries, which give
-    ///         a schema-1 proxy its first implementation.
+    /// @notice The `proxies` section, keyed by id, of a file in `schema`. `implementations` are the file's
+    ///         implementation entries, which give a schema-1 proxy its first implementation. A schema-2 proxy with no
+    ///         `implementationHistory` is refused.
     function parseProxies(
         string memory json,
+        uint256 schema,
         DeploymentTypes.ImplementationRecord[] memory implementations
     ) internal view returns (DeploymentTypes.ProxyRecord[] memory) {
         Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -117,9 +119,16 @@ library JsonParser {
             rec.salt = json.readString(string.concat(path, ".salt"));
             rec.commit = _commit(json, path);
             rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
-            rec.implementationHistory = json.keyExists(string.concat(path, ".implementationHistory"))
-                ? _installed(json, string.concat(path, ".implementationHistory"))
-                : _firstOfSchema1(rec, vm.parseAddress(json.readString(string.concat(path, ".implementation"))), implementations);
+            if (schema == 1) {
+                address field = vm.parseAddress(json.readString(string.concat(path, ".implementation")));
+                rec.implementationHistory = _firstOfSchema1(rec, field, implementations);
+            } else {
+                string memory history = string.concat(path, ".implementationHistory");
+                if (!json.keyExists(history)) {
+                    revert MissingRequiredField(string.concat("proxies['", key, "'].implementationHistory"));
+                }
+                rec.implementationHistory = _installed(json, history);
+            }
             records[i] = rec;
         }
         return records;

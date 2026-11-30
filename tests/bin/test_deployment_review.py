@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
 
 from dataclasses import replace  # noqa: E402
 
-from deployment_baselines import Baseline, add, review, write_baselines  # noqa: E402
+from deployment_baselines import Baseline, add, dependency_baselines, key, review, write_baselines  # noqa: E402
 
 REMAPPINGS = '[profile.default]\nsrc = "src"\nremappings = ["@harbor/=src/"]\n'
 
@@ -485,6 +485,32 @@ def recorded_from_the_submodule(repo: Path, contract_type: str) -> Baseline:
         sources=real_sources(repo, head, ["lib/dep/Dep.sol"]),
         submodules={"lib/dep": head_of(repo / "lib" / "dep")},
     )
+
+
+def with_a_dependency_recording(repo: Path, tmp_path: Path, baseline: Baseline) -> None:
+    """Mount `lib/dep`, a dependency whose own record holds `baseline`: a contract it deployed and proved."""
+    origin = a_dependency(tmp_path, "Dep")
+    write_baselines(origin, add({}, baseline))
+    git(origin, "add", "-A")
+    git(origin, "commit", "-qm", "record")
+    mount(repo, origin, "lib/dep")
+
+
+def test_the_dependencies_baselines_come_with_the_path_of_their_checkout(repo, tmp_path):
+    with_a_dependency_recording(repo, tmp_path, baseline_for("0xBB"))
+
+    assert dependency_baselines(repo) == {key(1, "0xBB"): ("lib/dep/", baseline_for("0xBB"))}
+
+
+def test_a_contract_a_dependencys_record_proves_is_not_looked_for_here(repo, tmp_path):
+    # The manifest's contract has no baseline here, and the dependency's record proves it: this repository's history
+    # never built it, so it is not among the contracts to recover.
+    with_a_dependency_recording(repo, tmp_path, baseline_for("0xAA"))
+
+    found = review(repo)
+
+    assert found.unrecovered == []
+    assert found.recorded == []
 
 
 def test_a_record_agreeing_with_its_source_in_a_submodule_is_not_reported(repo, tmp_path):

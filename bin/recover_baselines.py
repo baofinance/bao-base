@@ -91,7 +91,15 @@ from deployment_recovery import (
     submodules_at,
     without_link_addresses,
 )
-from state_findings import EtherscanRefused, History, etherscan, etherscan_key, upgrades, verified_source
+from state_findings import (
+    EtherscanRefused,
+    History,
+    UnreadableStateFile,
+    etherscan,
+    etherscan_key,
+    upgrades,
+    verified_source,
+)
 from state_findings import complete as complete_state_files
 from submodule_state import Here
 
@@ -232,7 +240,7 @@ def _complete_state_files(root: Path, say: Printer) -> list[str]:
     with _stage("state files", "complete the state files from the record", say):
         try:
             problems = complete_state_files(root, read_baselines(root), _created, history, verified, say)
-        except EtherscanRefused as refused:
+        except (EtherscanRefused, UnreadableStateFile) as refused:
             problems = [str(refused)]
     for problem in problems:
         say(0, f"  {problem}")

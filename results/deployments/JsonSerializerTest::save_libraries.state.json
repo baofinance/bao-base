@@ -8,6 +8,7 @@
   "lastUpdated": "1970-01-01T00:00:01Z",
   "implementations": {
     "0x1000000000000000000000000000000000000001": {
+      "label": "Minter_v1(ETH::minter)",
       "proxy": "ETH::minter",
       "contractSource": "@project/Minter.sol",
       "contractType": "Minter_v1",
@@ -16,21 +17,25 @@
   },
   "libraries": {
     "0xC09238CcE03e5B90ed08360BCbbeC023b456bfDB": {
+      "label": "Config_v1(2023-06)",
       "contractSource": "src/minter/library/Config_v1.sol",
       "contractType": "Config_v1",
       "deploymentTime": "2023-06-01T00:00:00Z"
     },
     "0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9": {
+      "label": "Config_v1(2024-01,0x8298)",
       "contractSource": "src/minter/library/Config_v1.sol",
       "contractType": "Config_v1",
       "deploymentTime": "2024-01-01T00:00:00Z"
     },
     "0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F": {
+      "label": "Config_v1(2024-01,0x8c4c)",
       "contractSource": "src/minter/library/Config_v1.sol",
       "contractType": "Config_v1",
       "deploymentTime": "2024-01-01T00:00:00Z"
     },
     "0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc": {
+      "label": "MinterAdjustments_v1(2023-01)",
       "contractSource": "src/minter/library/MinterAdjustments_v1.sol",
       "contractType": "MinterAdjustments_v1",
       "deploymentTime": "2023-01-01T00:00:00Z"
@@ -41,7 +46,7 @@
       "address": "0x2000000000000000000000000000000000000002",
       "implementationHistory": [
         {
-          "name": "Minter_v1(2024-01-01)",
+          "label": "Minter_v1(ETH::minter)",
           "address": "0x1000000000000000000000000000000000000001",
           "since": "2024-01-01T00:00:00Z"
         }

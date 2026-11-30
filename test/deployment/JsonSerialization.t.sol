@@ -19,9 +19,10 @@ contract JsonSerializerWrapper {
     function renderProxiesMap(
         DeploymentTypes.ProxyRecord[] memory records,
         DeploymentTypes.ImplementationRecord[] memory implementations,
+        string[] memory implementationLabels,
         string memory saltPrefix
     ) external pure returns (string memory) {
-        return JsonSerializer.renderProxiesMap(records, implementations, saltPrefix);
+        return JsonSerializer.renderProxiesMap(records, implementations, implementationLabels, saltPrefix);
     }
 }
 
@@ -59,7 +60,7 @@ contract JsonSerializerTest is Test {
 
         string memory json = JsonSerializer.renderState(state);
 
-        assertContains(json, '"proxy":"ETH::minter"');
+        assertContains(json, '":{"label":"Minter_v1(ETH::minter)","proxy":"ETH::minter"');
         assertContains(json, '"contractSource":"@project/Minter.sol"');
         assertContains(json, '"contractType":"Minter_v1","deploymentTime":"2024-01-01T00:00:00Z"');
     }
@@ -115,14 +116,16 @@ contract JsonSerializerTest is Test {
         assertContains(json, '"salt":"test_v1::ETH::minter"');
     }
 
-    /// @dev A proxy's history renders in the order recorded, each item named by its entry's contract and the date
-    ///      that entry was deployed (not the date the proxy took it), with the time the proxy ran it from; the proxy's
-    ///      commit renders where it names one; and a proxy with no history renders an empty list.
-    function test_renderState_proxyHistoryNamesEachImplementation() public pure {
+    /// @dev A proxy's history renders in the order recorded, each item labelled with the label given for its entry,
+    ///      with the time the proxy ran it from; the proxy's commit renders where it names one; and a proxy with no
+    ///      history renders an empty list.
+    function test_renderProxiesMap_historyLabelsEachImplementation() public pure {
         DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](2);
         // 2024-01-01T00:00:00Z and 2023-12-31T00:00:00Z
         implementations[0] = _impl("ETH::minter", "src/Minter_v1.sol", "Minter_v1", address(0x30), 1704067200);
         implementations[1] = _impl("*", "src/BaoPauser_v1.sol", "BaoPauser_v1", address(0x31), 1703980800);
+        string[] memory implementationLabels = new string[](2);
+        (implementationLabels[0], implementationLabels[1]) = ("the Minter's label", "the pauser's label");
         DeploymentTypes.ProxyRecord[] memory proxies = new DeploymentTypes.ProxyRecord[](2);
         proxies[0] = _prox("ETH::minter", address(0x20), address(0x30), "test_v1", 1704067200);
         DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](2);
@@ -133,14 +136,14 @@ contract JsonSerializerTest is Test {
         proxies[1] = _prox("ETH::pegged", address(0x21), address(0x30), "test_v1", 1704067200);
         proxies[1].implementationHistory = new DeploymentTypes.Installed[](0);
 
-        string memory json = JsonSerializer.renderProxiesMap(proxies, implementations, "test_v1");
+        string memory json = JsonSerializer.renderProxiesMap(proxies, implementations, implementationLabels, "test_v1");
 
         assertContains(
             json,
             string.concat(
-                '"implementationHistory":[{"name":"Minter_v1(2024-01-01)",',
+                '"implementationHistory":[{"label":"the Minter\'s label",',
                 '"address":"0x0000000000000000000000000000000000000030","since":"2024-01-01T00:00:00Z"},',
-                '{"name":"BaoPauser_v1(2023-12-31)",',
+                '{"label":"the pauser\'s label",',
                 '"address":"0x0000000000000000000000000000000000000031","since":"2024-01-01T00:01:00Z"}],',
                 '"salt":"test_v1::ETH::minter","commit":"fedcba9876543210fedcba9876543210fedcba98","deploymentTime"'
             )
@@ -160,11 +163,150 @@ contract JsonSerializerTest is Test {
         installed[1] = DeploymentTypes.Installed(address(0x31), 1704067260);
         proxies[0].implementationHistory = installed;
         JsonSerializerWrapper serializer = new JsonSerializerWrapper();
+        string[] memory implementationLabels = new string[](1);
+        implementationLabels[0] = "Minter_v1(ETH::minter)";
 
         vm.expectRevert(
             abi.encodeWithSelector(JsonSerializer.UnrecordedImplementation.selector, "ETH::minter", address(0x31))
         );
-        serializer.renderProxiesMap(proxies, implementations, "test_v1");
+        serializer.renderProxiesMap(proxies, implementations, implementationLabels, "test_v1");
+    }
+
+    // ========== Labels ==========
+
+    /// @dev An implementation for one proxy is labelled by the proxy's key alone, whatever its time, where no other
+    ///      entry of its contract is for that proxy: two Minters of one contract and a Genesis.
+    function test_labels_byProxyKeyAlone() public pure {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](3);
+        implementations[0] = _impl("ETH::minter", "src/Minter_v1.sol", "Minter_v1", address(0x30), 1704067200);
+        implementations[1] = _impl("BTC::minter", "src/Minter_v1.sol", "Minter_v1", address(0x31), 1704067200);
+        implementations[2] = _impl("ETH::genesis", "src/Genesis_v1.sol", "Genesis_v1", address(0x32), 1704067200);
+
+        (string[] memory forImplementations, string[] memory forLibraries) = JsonSerializer.labels(
+            implementations,
+            new DeploymentTypes.LibraryRecord[](0)
+        );
+
+        assertEq(forImplementations.length, 3, "one each");
+        assertEq(forImplementations[0], "Minter_v1(ETH::minter)", "the ETH Minter");
+        assertEq(forImplementations[1], "Minter_v1(BTC::minter)", "the BTC Minter");
+        assertEq(forImplementations[2], "Genesis_v1(ETH::genesis)", "the Genesis");
+        assertEq(forLibraries.length, 0, "no libraries");
+    }
+
+    /// @dev Two entries of one contract for one proxy are told apart by their months after the key; another proxy's
+    ///      entry of the contract keeps the key alone.
+    function test_labels_sameProxyTwiceByMonth() public pure {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](3);
+        // 2025-12-19T21:38:23Z, 2026-01-03T22:13:59Z
+        implementations[0] = _impl("ETH::pool", "src/Pool.sol", "Pool_v1", address(0x30), 1766180303);
+        implementations[1] = _impl("ETH::pool", "src/Pool.sol", "Pool_v1", address(0x31), 1767478439);
+        implementations[2] = _impl("BTC::pool", "src/Pool.sol", "Pool_v1", address(0x32), 1766180303);
+
+        (string[] memory forImplementations, ) = JsonSerializer.labels(
+            implementations,
+            new DeploymentTypes.LibraryRecord[](0)
+        );
+
+        assertEq(forImplementations[0], "Pool_v1(ETH::pool,2025-12)", "the first by its month");
+        assertEq(forImplementations[1], "Pool_v1(ETH::pool,2026-01)", "the second by its month");
+        assertEq(forImplementations[2], "Pool_v1(BTC::pool)", "the other proxy's by its key");
+    }
+
+    /// @dev A shared implementation and a library are labelled by their month, even alone; libraries of one contract
+    ///      in different months by their months.
+    function test_labels_sharedAndLibrariesByMonth() public pure {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](1);
+        // 2026-03-21T13:44:18Z
+        implementations[0] = _impl("*", "src/BaoPauser_v1.sol", "BaoPauser_v1", address(0x30), 1774100658);
+        DeploymentTypes.LibraryRecord[] memory libraries = new DeploymentTypes.LibraryRecord[](3);
+        // 2025-12-16, 2026-03-24, 2026-05-18
+        libraries[0] = _library("Config_v1", address(0xc0), 1765890299);
+        libraries[1] = _library("Config_v1", address(0xc1), 1774367339);
+        libraries[2] = _library("Config_v1", address(0xc2), 1779064103);
+
+        (string[] memory forImplementations, string[] memory forLibraries) = JsonSerializer.labels(
+            implementations,
+            libraries
+        );
+
+        assertEq(forImplementations[0], "BaoPauser_v1(2026-03)", "the shared implementation");
+        assertEq(forLibraries[0], "Config_v1(2025-12)", "the first library");
+        assertEq(forLibraries[1], "Config_v1(2026-03)", "the second");
+        assertEq(forLibraries[2], "Config_v1(2026-05)", "the third");
+    }
+
+    /// @dev Where another entry has the same month and another day, the day replaces the month; one alone in its
+    ///      month keeps the month.
+    function test_labels_sameMonthByDay() public pure {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](3);
+        // 2026-11-12T11:11:35Z, 2026-11-13T00:00:00Z, 2026-10-31T20:58:35Z
+        implementations[0] = _impl("*", "src/Upgrader.sol", "Upgrader", address(0x30), 1794481895);
+        implementations[1] = _impl("*", "src/Upgrader.sol", "Upgrader", address(0x31), 1794528000);
+        implementations[2] = _impl("*", "src/Upgrader.sol", "Upgrader", address(0x32), 1793480315);
+
+        (string[] memory forImplementations, ) = JsonSerializer.labels(
+            implementations,
+            new DeploymentTypes.LibraryRecord[](0)
+        );
+
+        assertEq(forImplementations[0], "Upgrader(2026-11-12)", "by its day");
+        assertEq(forImplementations[1], "Upgrader(2026-11-13)", "by its day");
+        assertEq(forImplementations[2], "Upgrader(2026-10)", "alone in its month");
+    }
+
+    /// @dev Where another entry has the same day, the shortest prefix of the address follows, from 4 hex digits,
+    ///      longer where 4 are shared: two upgraders on one day in a month of no other day keep the month; two on
+    ///      one day beside a third on another day of the month take the day.
+    function test_labels_sameDayByAddress() public pure {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](5);
+        // addresses starting 0x508c and 0xfccb; 2026-11-12T11:11:35Z and 2026-11-12T19:51:47Z
+        implementations[0] = _impl("*", "src/Upgrader.sol", "Upgrader", address(uint160(0x508c) << 144), 1794481895);
+        implementations[1] = _impl("*", "src/Upgrader.sol", "Upgrader", address(uint160(0xfccb) << 144), 1794513107);
+        // addresses starting 0x1234a, 0x1234b and 0x1234c; 2026-10-30 twice, and 2026-10-31
+        implementations[2] = _impl("*", "src/Oracle.sol", "Oracle", address(uint160(0x1234a) << 140), 1793318400);
+        implementations[3] = _impl("*", "src/Oracle.sol", "Oracle", address(uint160(0x1234b) << 140), 1793318400);
+        implementations[4] = _impl("*", "src/Oracle.sol", "Oracle", address(uint160(0x1234c) << 140), 1793404800);
+
+        (string[] memory forImplementations, ) = JsonSerializer.labels(
+            implementations,
+            new DeploymentTypes.LibraryRecord[](0)
+        );
+
+        assertEq(forImplementations[0], "Upgrader(2026-11,0x508c)", "by the month and its address");
+        assertEq(forImplementations[1], "Upgrader(2026-11,0xfccb)", "by the month and its address");
+        assertEq(forImplementations[2], "Oracle(2026-10-30,0x1234a)", "by the day and five digits");
+        assertEq(forImplementations[3], "Oracle(2026-10-30,0x1234b)", "by the day and five digits");
+        assertEq(forImplementations[4], "Oracle(2026-10-31)", "by its day alone");
+    }
+
+    /// @dev No entries, no labels.
+    function test_labels_none() public pure {
+        (string[] memory forImplementations, string[] memory forLibraries) = JsonSerializer.labels(
+            new DeploymentTypes.ImplementationRecord[](0),
+            new DeploymentTypes.LibraryRecord[](0)
+        );
+        assertEq(forImplementations.length + forLibraries.length, 0, "none");
+    }
+
+    /// @dev A schema-2 proxy with no `implementationHistory`, such as one written before the list took that name, is
+    ///      refused, naming where the list should be.
+    function test_parseStateJson_schema2ProxyWithNoHistoryRefused() public {
+        string memory json = string.concat(
+            '{"schemaVersion":2,"saltPrefix":"s_v1","network":"mainnet","chainId":1,',
+            '"baoFactory":"0xD696E56b3A054734d4C6DCBD32E11a278b0EC458","implementations":{},"libraries":{},',
+            '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234",',
+            '"implementations":[{"address":"0x0000000000000000000000000000000000005678","since":"2025-12-19T21:38:23Z"}],',
+            '"salt":"s_v1::ETH::minter","deploymentTime":"2025-12-19T21:38:23Z"}}}'
+        );
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                JsonParser.MissingRequiredField.selector,
+                "proxies['ETH::minter'].implementationHistory"
+            )
+        );
+        wrapper.parseStateJson(json);
     }
 
     /// @dev Addresses sort ascending, each once, from none, one, or several with a repeat.
@@ -410,8 +552,9 @@ contract JsonSerializerTest is Test {
     // ========== Libraries ==========
 
     /// @dev The `libraries` section of `_fourLibraries` as it renders: sorted, keyed by the checksummed address.
+    /// @dev Each labelled: the two Config_v1 deployed on one day by their addresses.
     string private constant FOUR_LIBRARIES =
-        '"libraries":{"0xC09238CcE03e5B90ed08360BCbbeC023b456bfDB":{"contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2023-06-01T00:00:00Z"},"0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9":{"contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2024-01-01T00:00:00Z"},"0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F":{"contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2024-01-01T00:00:00Z"},"0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc":{"contractSource":"src/minter/library/MinterAdjustments_v1.sol","contractType":"MinterAdjustments_v1","deploymentTime":"2023-01-01T00:00:00Z"}}';
+        '"libraries":{"0xC09238CcE03e5B90ed08360BCbbeC023b456bfDB":{"label":"Config_v1(2023-06)","contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2023-06-01T00:00:00Z"},"0x8298201758B6d75ec40C5335c4F4ea3FE33A86E9":{"label":"Config_v1(2024-01,0x8298)","contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2024-01-01T00:00:00Z"},"0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F":{"label":"Config_v1(2024-01,0x8c4c)","contractSource":"src/minter/library/Config_v1.sol","contractType":"Config_v1","deploymentTime":"2024-01-01T00:00:00Z"},"0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc":{"label":"MinterAdjustments_v1(2023-01)","contractSource":"src/minter/library/MinterAdjustments_v1.sol","contractType":"MinterAdjustments_v1","deploymentTime":"2023-01-01T00:00:00Z"}}';
 
     /// @dev Four of harbor's libraries, out of order, at times chosen so each sort key decides one pair: the type
     ///      (MinterAdjustments_v1 after every Config_v1, though it is the earliest and its address the lowest), then the

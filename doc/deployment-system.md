@@ -62,14 +62,19 @@ them — even while still codeless — exactly as it references its own not-yet-
   from (`DEPLOY_SOURCE_COMMIT`, which run-script sets from a clean tree). A deploy records an implementation's
   proxy key, address and time; `save` takes its source, its contract and the libraries it links from its code
   and the build's artifact (`ArtifactCodeLib`), and records each library the same way. A proxy's
-  `implementationHistory` lists the implementations it has run, the first its deploy's, each named by its entry's
-  contract and deploy date (`Minter_v1(2025-12-19)`): `save` refuses a proxy running an implementation with no
-  entry. The parser reads every schema the serializer has written; the serializer writes only the newest
-  (schema 2). `verify-audit --write` completes the files of earlier deploys (`bin/state_findings.py`): each
-  implementation's source and libraries from the record, each library it links, each proxy's later
-  implementations from its `Upgraded` events on Etherscan, and an entry for each implementation a proxy runs that
-  has none, from the source Etherscan holds verified for it; all written through
-  `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change.
+  `implementationHistory` lists the implementations it has run, the first its deploy's; `save` refuses a proxy
+  running an implementation with no entry. Each implementation and library entry, and each history item, carries a
+  `label` worked out at each save (`JsonSerializer.labels`): the contract and the proxy's key for an implementation
+  for one proxy (`Minter_v1(ETH::fxUSD::minter)`), the month for a shared one or a library (`Config_v1(2025-12)`),
+  then the month, the day and an address prefix where needed to tell entries of one contract apart. The parser
+  reads every schema the serializer has written; the serializer writes only the newest (schema 2).
+  `verify-audit --write` completes the files of earlier deploys (`bin/state_findings.py`): each implementation's
+  source and libraries from the record, each library it links, each proxy's later implementations from its
+  `Upgraded` events on Etherscan, and an entry for each implementation a proxy runs that has none; all written
+  through `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change. A contract a
+  dependency deployed, such as bao-base's pauser, is proved by the dependency's own record (`deployed.json` in its
+  checkout): its entry takes the facts from there, in this repository's paths, and the recovery does not look for
+  it. An implementation no record proves takes its source from Etherscan's verified source.
 
 ## Deploy-Run Lifecycle
 
