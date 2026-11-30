@@ -483,6 +483,7 @@ local deployment tag with the remote's tag of the same name, which `git fetch --
 | A merge stops with `Failed to merge submodule lib/<name> (not checked out)` | The folder is empty | The update command, then merge again |
 | A merge stops with `Failed to merge submodule lib/<name> (commits don't follow merge-base)`, although one commit follows the other | Seen once on git 2.43, where the folder's repository held commit-graph files. What sets it off is not known | `git -c core.commitGraph=false merge <branch>` merged it |
 | A branch switch discarded an edit inside `lib/` | `submodule.recurse` is set to `true` on this computer | Take the setting out. `git config --show-scope --show-origin --get-regexp '^(push\.recursesubmodules\|submodule\.recurse)$'` lists each file that sets it or the push check, in the order git reads them |
+| A dependency folder is on no branch, or a dependency's old commit is staged, after a click in VS Code | On a submodule entry, the Source Control panel's Discard Changes runs `git submodule update -- <path>` and Stage Changes runs `git add -A -- <path>`. Its Git output log lists each command it ran | Put the folder back on its branch with `git -C lib/<name> switch <branch>`; unstage with `git restore --staged lib/<name>` |
 
 ## A clone that `yarn dep` managed
 

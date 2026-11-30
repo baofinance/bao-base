@@ -1,0 +1,137 @@
+---
+paths:
+  - "test/**"
+  - "tests/**"
+  - "script/verify/**"
+  - "**/*.t.sol"
+---
+
+# Tests and checks
+
+Red-green and the batch's test scope are in CLAUDE.md, "A batch runs its own tests, and no more".
+
+## `test/` is permanent; `script/verify/` is temporary
+- **`test/` holds the tests that stay.** `yarn test` and CI run every one, so each is deterministic: a fork
+  PINNED to a block belongs here; anything reading the chain's head, live prices or balances does not.
+- **`script/verify/` holds the checks of a script's deploy and batch** (`<Script>_Deploy`,
+  `<Script>_Batch`), run by hand on the node they ran on, and retired to `deprecated/script/verify/` once
+  performed. Run them through `lib/bao-base/run verify-script` and `verify-batch`: a plain
+  `forge test --match-path` there runs nothing and exits 0.
+- A test that imports check code lives with the check, and retires with it.
+
+Upgrade testing has two halves:
+- **`test/` proves the MECHANICS**: the proxy accepts the new implementation, ownership survives, the
+  contract is callable. A synthetic previous-version fixture is the right input: it is reproducible.
+- **`script/verify/` checks the actual deploy and batch** where they ran.
+- `test/` tests the PENDING upgrade only: from the version deployed to the version in source. Read the
+  version deployed on chain (`cast implementation <proxy> --rpc-url mainnet`): a state file's proxy entry
+  names the implementation its deploy installed, not a later upgrade's. Delete a test of an upgrade that
+  has shipped, or retarget it to the next.
+- Call a pre-upgrade proxy through its old concrete type when the new interface changed a return to a
+  dynamic type: Solidity decodes the return even when it is discarded, and reverts on the old empty one.
+
+## A batch is checked wherever it runs
+- **The script builds the batch and holds no logic.** The `.s.sol` names its inputs and calls a builder
+  in `script/src/`. Tests call the same builder.
+- **The end state is asserted once, in `test/harness/`**, reached through one virtual seam (harbor's
+  `_afterTheBatch`, `_upgraded`): in `test/` by executing the batch on a fork at a pinned block; in the
+  check by selecting the block the batch ran in. A check of what the batch is built from (a refusal, a
+  derived amount) reads the state before it, in a contract of its own.
+- **A check reads, and runs nothing**: it never deploys, builds, executes or replays the action.
+  `NodeCheck` (bao-base `test/snap/`) compares the node with mainnet at the activity's registered
+  reference block. `DeploymentCheckLib.checkAt` reads the proxies under a prefix at both blocks, views and
+  storage by layout, and fails on a change no claim covers, a claim that covers nothing or whose value the
+  change does not end with, an unexpected transfer (of the execution, of our tokens, into or out of our
+  contracts and the multisig) and an unexpected role update. A view's change needs no claim. A claim
+  states the value a change ends with; `changes` with a reason only where it cannot be known. Both checks
+  compare each implementation installed and each library linked with the build's (`DeployedCodeLib`).
+  A batch's claims live with its checks in `script/verify/`.
+- **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's
+  `script/verify/README.md` gives the steps): `run-script ... --broadcast` deploys and saves the batch,
+  executing nothing; `verify-script` checks the deploy at the head; the signers execute the batch
+  (`run-batch` on a local node); `verify-batch <file> --block <n>` checks it. Output goes in `--out`,
+  by default `tmp/verify/<check>/`; tee each command's output.
+
+## Tests verify intended behavior
+A test verifies what the code is supposed to do. Open each test with a comment saying which behavior.
+If the intent is unclear, ask: the specification is not in the code. Work from the source and the
+existing tests, never from the coverage report; consult coverage only afterwards, as a check that nothing
+was overlooked. Expected values come from a source the code under test does not use: config constants, a
+formula recomputed in the test, never the code's own output fed back.
+
+## Assertions
+- **Every `expectRevert` asserts a specific error**, with every argument that can be known:
+  `abi.encodeWithSelector(Err.selector, args...)`; the selector alone only for runtime-derived arguments.
+  Never a bare `vm.expectRevert()`.
+- **Work out the expected error from the code**: the function, its modifiers, the libraries it inherits
+  (a Solady `onlyOwner` reverts `Unauthorized()`; `SafeERC20` bubbles the token's revert). Never copy it
+  off a trace.
+- **Exercise every loop at 0, 1 and N ≥ 2 iterations.** Add a mode to the mock if a second iteration
+  needs one.
+- **Prefer `assertEq`.** Where approximation is genuinely required, derive the tolerance from the maximum
+  possible error, state the derivation in a comment, and use `assertApproxEqAbs`, or
+  `BaoTest.assertApprox(actual, expected, absTolerance, relTolerance)` where both bounds matter. Never a
+  blanket percentage.
+- **Pin a derived tolerance with `BaoTest.assertDiscriminates(actual, expected, tolerance, wrongValue,
+  memo)`** when a plausible bug gives a concrete adjacent value (the ceiling where the code floors). Only
+  meaningful when `|wrongValue − expected| > tolerance ≥ |actual − expected|`; otherwise use a one-sided
+  invariant (`assertLe(Σparts, whole)`, `assertConserved`).
+
+## Mocks
+- **A mock matches the real dependency in both directions.** No validation the real one lacks (the call
+  would revert in the mock and hide the gap), its permissiveness kept (a Solady token's silent transfer
+  to zero), no function it lacks, and calls it does not handle answered as it answers them. Build the
+  mock from the real ABI, verified against the deployed contract: a Curve crypto pool takes
+  `exchange(uint256,...)` and its fallback swallows the `int128` form, which a mock built from the
+  caller's assumption hid. Do model the behavior modes the code exercises (a partial fill, accruing yield).
+- **A mock of a UUPS contract is deployable as an implementation**: `Initializable`,
+  `_disableInitializers()` in its constructor, and an `initialize(...)` with the production signature, so
+  the deploy script places it with `_deployProxyAndRecord`.
+
+## Tests build their setup with the deploy scripts
+Tests use the deploy scripts' contracts, upstream ones too (harbor-yield takes the Minter, StabilityPool
+and StabilityPoolManager from harbor's `deployForPeg`). Compose one deploy harness per stack when
+independent deploy instances are needed; inherit when one is enough.
+
+A `setUp` holds only:
+1. **Calls to the real deploy functions, in order**, after `_ensureBaoFactory()` and making the test
+   contract the operator.
+2. **Mocks at the deploy's own seams.** A contract this repo deploys: override its
+   `deploy*Implementation`. A separate deployment reached by predicted address (oracles, the Swapper):
+   `vm.etch` the mock at the address its pure getter returns (`_swapperAddress()`), inline, after the
+   deploy chain has run. `vm.etch` copies code, not storage: set the mock's state with its setters or
+   `initialize`.
+3. **Minimal test-actor glue**: funding, roles, `_predictAddress` handles.
+
+Anything else is reproduced deploy plumbing, and a defect: no hand-made `_deployProxyAndRecord`, beacon
+or `DeploymentTypes.State`; no single-use `_installMock*At()` wrapper (a shared `installContractAt` is
+fine); no `vm.mockCall` to stand in for an address (only to force one method's return in one test); no
+test-only logic in a deploy script. Keep composition primitives public, so an outside layer (Python) can
+drive them.
+
+## Tests run in parallel
+Forge runs tests in parallel in one process; a test must not change what another reads.
+- Never create and then remove a file or directory in a test.
+- Never `vm.setEnv`: read a variable through a `virtual` function, and override it in the test.
+  `yarn validate` fails on `vm.setEnv`.
+- A test that reads back its own output writes a marker at the path first and asserts it was replaced:
+  the tracked copy from an earlier run is always there.
+
+## `vm.prank` and `vm.expectRevert` bind to the next external call
+Argument sub-expressions count: in `vm.expectRevert(...); swap(..., _expectedOut(x) + 1)` the expectation
+binds to the call inside `_expectedOut`. Hoist every external call into a local before the cheatcode;
+split a helper into its setup and its single guarded call; never use `vm.prank`, always a
+`vm.startPrank`/`vm.stopPrank` pair. (`vm.expectEmit`, `vm.expectCall` and `vm.mockCall` do not bind this
+way.)
+
+## Test and script code
+- **Call through interface types**: hold a contract as an `address` and cast at the call site,
+  `IERC20(token).balanceOf(user)`. A concrete type only for construction, deployment and a mock's own
+  setup (`MockERC20(token).mint()`).
+- **Keep the interface call at the call site.** No helper that wraps a single call to save boilerplate.
+  A named function for a composed operation that is itself under test is fine.
+- Debug output with `console.log` and the `Fmt` library, not `emit`.
+- **Scratch tests**: `FOUNDRY_TEST=tmp/<name> FOUNDRY_OUT=tmp/<name>-build/out
+  FOUNDRY_CACHE_PATH=tmp/<name>-build/cache yarn test --match-contract X`. They can extend the real
+  fixtures and fork. A harness that writes regression output still writes into `results/`: check
+  `git status -- results/` afterwards.

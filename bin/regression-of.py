@@ -8,6 +8,10 @@ from the run's output, and compares it against the baseline in `regression/<type
   regression-of coverage  -> regression/coverage.txt  (exact-match: any difference is a change)
   regression-of sizes     -> regression/sizes.txt
 
+It exits 1 when the file changed, printing the difference, and 0 when it did not: `yarn sizes && yarn gas`
+stops at the first file that moved. A gas row is the function's average over every call the whole suite
+makes, so a new test that calls a function in a new state moves its row with no source change.
+
 The baseline read, the compare, and the write-only-on-change decision live in the shared `ratchet`
 module, so this and `duration-of` do not each re-implement them. A missing baseline is not silently
 regenerated: `ratchet.resolve` offers the git command that restores it.
