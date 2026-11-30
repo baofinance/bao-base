@@ -280,6 +280,11 @@ def tag_date(built: list[Baseline]) -> str:
     return _deploy_span(built)[0].deployTimestamp
 
 
+def linked_libraries(baselines: Iterable[Baseline]) -> set[str]:
+    """The address, lowercase, of each library a contract of `baselines` links."""
+    return {address.lower() for baseline in baselines for address in baseline.libraries.values()}
+
+
 def derived_tags(baselines: Iterable[Baseline]) -> dict[str, list[Baseline]]:
     """Each tag the record derives, sorted by name, to every baseline it covers. They share one commit,
     and the deploy the tag describes spans their blocks.
@@ -296,9 +301,17 @@ def derived_tags(baselines: Iterable[Baseline]) -> dict[str, list[Baseline]]:
 
     `@` rather than `/`: `refs/tags/deploy/mainnet/v4-oracles` as a file blocks any directory of that
     name, so a further path segment cannot be created beside it. `@` keeps the time inside the last
-    segment, where it can."""
+    segment, where it can.
+
+    A library, a contract another recorded contract links, neither makes nor dates a tag: on its own it names
+    no deploy of the state file, as when a test run created it days before the deploy that linked it at its
+    CREATE2 address. The review reports a library whose commit no tag holds in its history."""
+    record = list(baselines)
+    libraries = linked_libraries(record)
     groups: dict[tuple[str, str], list[Baseline]] = {}
-    for baseline in baselines:
+    for baseline in record:
+        if baseline.address.lower() in libraries:
+            continue
         for state_file in baseline.stateFiles:
             groups.setdefault((_tag_prefix(state_file), baseline.commit), []).append(baseline)
     named: dict[str, list[tuple[str, list[Baseline]]]] = {}
@@ -1234,6 +1247,9 @@ class Review:
     # file recording the contract does not record. A deploy records the libraries it linked in the state file it
     # writes, where the check reads every deployed contract: one left out is one nothing proves.
     unrecorded_libraries: list[tuple[Baseline, str, str, str]]
+    # Each library whose commit no deployment tag the record derives holds in its history. A library makes no tag
+    # of its own, so a tag on a commit descending from the library's is what keeps the library's commit.
+    untagged_libraries: list[Baseline]
 
 
 def drop(pending: dict[str, object], account: list[Problem], entry_key: str, entry: Entry, reason: str) -> None:
@@ -1442,7 +1458,23 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     libraries_held = {
         (entry.manifest, entry.address.lower()) for entry in said if entry.section == "libraries" and entry.address
     }
+    # Every commit a derived tag's commit holds in its history, read in one `git rev-list`, over the commits this
+    # clone has: a library's commit is kept when it is one of them. A commit this clone lacks is `unreachable`.
+    tagged = sorted({built[0].commit for built in derived.values() if reaches[built[0].commit] != "absent"})
+    kept = (
+        set(subprocess.run(["git", "rev-list", *tagged], cwd=repo_root, capture_output=True, text=True, check=True).stdout.split())
+        if tagged
+        else set()
+    )
+    libraries = linked_libraries(record)
     return Review(
+        untagged_libraries=[
+            baselines[k]
+            for k in sorted(baselines)
+            if baselines[k].address.lower() in libraries
+            and reaches[baselines[k].commit] != "absent"
+            and baselines[k].commit not in kept
+        ],
         unrecorded_libraries=[
             (baselines[k], state_file, library, address)
             for k in sorted(baselines)

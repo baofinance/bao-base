@@ -1556,6 +1556,29 @@ def _recorded(fix, contract="Foo", addresses=(ADDRESS_AA,)):
     return head
 
 
+def test_a_library_whose_commit_no_tag_holds_fails_naming_it(fix):
+    # A library makes no tag of its own. Recorded at a commit after the one the contract linking it is recorded at,
+    # no tag the record derives holds its commit, so nothing keeps it: the check fails, naming the library.
+    import json
+
+    head = _recorded(fix, addresses=(ADDRESS_AA, ADDRESS_BB))
+    fix.write("src/Later.sol", "// a commit after the contract's\n")
+    later = fix.commit("a later commit")
+    state = json.loads((fix.work / "deployments" / "mainnet" / "state.json").read_text())
+    state["libraries"] = {ADDRESS_BB: state["implementations"].pop(ADDRESS_BB)}
+    fix.write("deployments/mainnet/state.json", json.dumps(state))
+    record = json.loads(_record_of(head, (ADDRESS_AA, ADDRESS_BB)))
+    record["baselines"][f"1/{ADDRESS_AA}"]["libraries"] = {"src/Foo.sol:Foo": ADDRESS_BB}
+    record["baselines"][f"1/{ADDRESS_BB}"]["commit"] = later
+    fix.write("deployed.json", json.dumps(record))
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert "1 librar(ies) are recorded at a commit no deployment tag the record derives holds" in output, output
+    assert any(ADDRESS_BB in line and f"recorded at {later[:10]}" in line for line in output.splitlines()), output
+
+
 def test_a_missing_deployment_tag_fails_and_names_its_repair(fix):
     # The complaint that started this: it printed the finding and exited 0. A tag is what keeps a
     # recorded commit reachable once the branch holding it moves, and `--write` creates them - so it is

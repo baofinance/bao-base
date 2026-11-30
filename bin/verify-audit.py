@@ -1118,6 +1118,20 @@ def _run(args: list[str]) -> int:
                 " `yarn verify-audit --push`\n"
             )
 
+        if found.untagged_libraries:
+            gaps = 1
+            # A library makes no tag of its own, so its commit is kept only by a tag whose commit holds it in its
+            # history. Facts only: no switch repairs it.
+            _err(
+                f"\033[31mERROR: {len(found.untagged_libraries)} librar(ies) are recorded at a commit no deployment"
+                " tag the record derives holds in its history:\033[0m\n"
+            )
+            for baseline in found.untagged_libraries:
+                _err(
+                    f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}: recorded at"
+                    f" {baseline.commit[:10]}\033[0m\n"
+                )
+
         if found.label_errors:
             gaps = 1
             # A tag the record wants has no usable label, so `--write` cannot make it, or an entry labels

@@ -487,6 +487,37 @@ def recorded_from_the_submodule(repo: Path, contract_type: str) -> Baseline:
     )
 
 
+def a_later_commit(repo: Path) -> str:
+    """Commit a change to `src/Foo.sol` and return the commit: one the fixture's commit does not hold in its
+    history."""
+    (repo / "src" / "Foo.sol").write_text("// foo, changed\n")
+    git(repo, "commit", "-qam", "two")
+    return head_of(repo)
+
+
+def test_a_library_whose_commit_no_tag_holds_is_reported(repo):
+    # The library makes no tag of its own, and is recorded at a commit after the one the contract linking it is
+    # recorded at: no tag the record derives holds the library's commit in its history.
+    first = head_of(repo)
+    later = a_later_commit(repo)
+    library = replace(baseline_for("0xBB", commit=later), contractType="Lib")
+    contract = replace(baseline_for("0xAA", commit=first), libraries={"src/Lib.sol:Lib": "0xBB"})
+    write_baselines(repo, add(add({}, contract), library))
+
+    assert [baseline.address for baseline in review(repo).untagged_libraries] == ["0xBB"]
+
+
+def test_a_library_whose_commit_a_tag_holds_is_not_reported(repo):
+    # The library is recorded at a commit before the contract linking it: the contract's tag holds it in its history.
+    first = head_of(repo)
+    later = a_later_commit(repo)
+    library = replace(baseline_for("0xBB", commit=first), contractType="Lib")
+    contract = replace(baseline_for("0xAA", commit=later), libraries={"src/Lib.sol:Lib": "0xBB"})
+    write_baselines(repo, add(add({}, contract), library))
+
+    assert review(repo).untagged_libraries == []
+
+
 def with_a_dependency_recording(repo: Path, tmp_path: Path, baseline: Baseline) -> None:
     """Mount `lib/dep`, a dependency whose own record holds `baseline`: a contract it deployed and proved."""
     origin = a_dependency(tmp_path, "Dep")

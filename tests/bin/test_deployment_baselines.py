@@ -395,6 +395,50 @@ def test_two_commits_deployed_in_one_second_into_one_state_file_are_told_apart()
     ]
 
 
+def test_a_library_a_recorded_contract_links_makes_no_tag_of_its_own():
+    # A library created days earlier by a test run, from another commit, names no deploy of the state file: only the
+    # contract that links it makes a tag.
+    from dataclasses import replace
+
+    from deployment_baselines import derived_tags
+
+    library = replace(
+        PAUSER,
+        address="0x" + "bb" * 20,
+        contractType="Config_v1",
+        commit="b" * 40,
+        deployBlock=PAUSER.deployBlock - 20000,
+        deployTimestamp="2026-03-18T10:00:00Z",
+    )
+    linking = replace(PAUSER, libraries={"src/Config_v1.sol:Config_v1": "0x" + "BB" * 20})
+
+    tags = derived_tags([library, linking])
+
+    assert list(tags) == [f"deploy/mainnet/state@{PAUSER.deployTimestamp.replace(':', '-')}"]
+    assert [baseline.address for built in tags.values() for baseline in built] == [PAUSER.address]
+
+
+def test_a_library_does_not_date_its_runs_tag():
+    # Created at the start of the run, from the run's commit, a library leaves the tag named by the contract's time.
+    from dataclasses import replace
+
+    from deployment_baselines import derived_tags
+
+    library = replace(
+        PAUSER,
+        address="0x" + "bb" * 20,
+        contractType="Config_v1",
+        deployBlock=PAUSER.deployBlock - 5,
+        deployTimestamp="2026-03-21T13:40:23Z",
+    )
+    linking = replace(PAUSER, libraries={"src/Config_v1.sol:Config_v1": library.address})
+
+    tags = derived_tags([library, linking])
+
+    assert list(tags) == [f"deploy/mainnet/state@{PAUSER.deployTimestamp.replace(':', '-')}"]
+    assert [baseline.address for built in tags.values() for baseline in built] == [PAUSER.address]
+
+
 def test_a_baseline_two_state_files_claim_is_in_a_tag_for_each():
     # 44 of the aggregators' addresses are in two manifests, and one commit serves several files - so the
     # state file, not the commit alone, is what a tag is for.
