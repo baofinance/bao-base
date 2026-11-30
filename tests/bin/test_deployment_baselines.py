@@ -439,6 +439,36 @@ def test_a_library_does_not_date_its_runs_tag():
     assert [baseline.address for built in tags.values() for baseline in built] == [PAUSER.address]
 
 
+def test_each_label_added_goes_before_the_first_entry_of_a_later_deploy(tmp_path):
+    # Labels read in time order: the person's file holds a deploy of January and, from another state file, one of
+    # March written on several lines. The entries added for deploys of February and April go between them and
+    # after them, ordered by time rather than by name, and every line the person wrote stays as it was.
+    from dataclasses import replace
+
+    from deployment_baselines import LABELS, add_labels, derived_tags
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    theirs = (
+        "# Our deployments.\n"
+        '"deploy/mainnet/state@2026-01-04T10-51-23Z" = "January"\n'
+        '"deploy/mainnet/other@2026-03-23T09-00-00Z" = """\nMarch\n\nin two paragraphs\n"""\n'
+    )
+    (tmp_path / LABELS).write_text(theirs)
+    february = replace(PAUSER, commit="b" * 40, deployTimestamp="2026-02-11T17:11:59Z")
+    april = replace(PAUSER, address="0x" + "cc" * 20, commit="c" * 40, deployTimestamp="2026-04-01T00:00:00Z")
+    derived = derived_tags([april, february])
+
+    add_labels(tmp_path, list(derived), {}, derived)
+
+    assert (tmp_path / LABELS).read_text() == (
+        "# Our deployments.\n"
+        '"deploy/mainnet/state@2026-01-04T10-51-23Z" = "January"\n'
+        '"deploy/mainnet/state@2026-02-11T17-11-59Z" = ""\n'
+        '"deploy/mainnet/other@2026-03-23T09-00-00Z" = """\nMarch\n\nin two paragraphs\n"""\n'
+        '"deploy/mainnet/state@2026-04-01T00-00-00Z" = ""\n'
+    )
+
+
 def test_a_baseline_two_state_files_claim_is_in_a_tag_for_each():
     # 44 of the aggregators' addresses are in two manifests, and one commit serves several files - so the
     # state file, not the commit alone, is what a tag is for.

@@ -38,7 +38,7 @@ from deployment_baselines import (
     UnknownSchema,
     UnreadableRecord,
     add,
-    append_labels,
+    add_labels,
     commit_reach,
     delete_replaced_tags,
     derived_tags,
@@ -1241,7 +1241,7 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
         missing = [tag for tag in derived if tag not in labels]
         carried: dict[str, str] = {}
         if missing:
-            added = append_labels(root, missing, labels, derived)
+            added = add_labels(root, missing, labels, derived)
             carried = {tag: text for tag, text in added.items() if text}
             labels = {**labels, **added}
         dropped = remove_labels(root, replaced_labels(root, labels, derived))

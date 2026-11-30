@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tomllib
 from collections.abc import Iterable
@@ -434,12 +435,13 @@ def label_errors(labels: dict[str, object], derived: Iterable[str]) -> list[tupl
     return errors
 
 
-def append_labels(
+def add_labels(
     repo_root: Path, tags: Iterable[str], labels: dict[str, object], derived: dict[str, list[Baseline]]
 ) -> dict[str, str]:
     """Add an entry to the labels file for each of `tags`, creating the file with a header when absent, and
-    return what each entry says. Only ever appends: what the person wrote, comments and layout included,
-    stays.
+    return what each entry says. People read the labels in time order, so each entry goes before the first entry
+    of a deploy that ran later, and at the end where none did. Every line the person wrote, comments and layout
+    included, stays as it was.
 
     An entry carries the words `labels` holds for the same deploy under a name the record no longer
     derives (`_earlier_entries`), so a renamed tag keeps its label. The earlier entry stays until `--write`
@@ -455,20 +457,54 @@ def append_labels(
         }
         added[tag] = earlier.pop() if len(earlier) == 1 else ""
     path = repo_root / LABELS
-    existing = path.read_text() if path.is_file() else ""
-    lead = _LABELS_HEADER if not path.is_file() else ("" if existing.endswith("\n") or not existing else "\n")
+    pieces = _pieces(path.read_text() if path.is_file() else _LABELS_HEADER)
     # Each key and value as a TOML basic string. TOML's escapes include all of JSON's, and of the characters
     # TOML requires escaped, JSON leaves only DEL as it is. A value of several lines is a multi-line basic
     # string, each line escaped the same way, so it reads as the person wrote it: TOML drops the line break
     # just after the opening quotes, so the value reads back the same.
-    written = ""
-    for tag, text in added.items():
+    for tag, text in sorted(added.items(), key=lambda item: (_deploy_time(item[0]) or "", item[0])):
         lines = [json.dumps(line, ensure_ascii=False)[1:-1].replace("\x7f", "\\u007f") for line in text.split("\n")]
         value = f'"{lines[0]}"' if len(lines) == 1 else '"""\n' + "\n".join(lines) + '"""'
-        written += f"{json.dumps(tag)} = {value}\n"
-    with path.open("a") as file:
-        file.write(lead + written)
+        entry = f"{json.dumps(tag)} = {value}\n"
+        later = [
+            at
+            for at, (parsed, _) in enumerate(pieces)
+            if len(parsed) == 1 and (_deploy_time(next(iter(parsed))) or "") > (_deploy_time(tag) or "")
+        ]
+        if later:
+            pieces.insert(later[0], ({tag: text}, entry))
+        else:
+            ending = "" if not pieces or pieces[-1][1].endswith("\n") else "\n"
+            pieces.append(({tag: text}, ending + entry))
+    path.write_text("".join(text for _, text in pieces))
     return added
+
+
+def _deploy_time(name: str) -> str | None:
+    """The time in a deployment tag's name, `<prefix>@<time>`, as it is written there; None for a name holding
+    none, such as an earlier name by commit alone."""
+    found = re.search(r"@(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)", name)
+    return found.group(1) if found else None
+
+
+def _pieces(text: str) -> list[tuple[dict[str, object], str]]:
+    """The labels file's text as its pieces, in order, each with what TOML reads from it: an entry whole, on as
+    many lines as its value takes, reads as its one name and words; a comment or a blank line, alone, as
+    nothing."""
+    pieces: list[tuple[dict[str, object], str]] = []
+    reading: list[str] = []
+    for line in text.splitlines(keepends=True):
+        reading.append(line)
+        try:
+            parsed = tomllib.loads("".join(reading))
+        except tomllib.TOMLDecodeError:
+            # Part of a value written across lines: read on until the entry is whole.
+            continue
+        pieces.append((parsed, "".join(reading)))
+        reading = []
+    if reading:
+        pieces.append(({}, "".join(reading)))
+    return pieces
 
 
 def _earlier_entries(
@@ -511,20 +547,11 @@ def remove_labels(repo_root: Path, entries: dict[str, str]) -> list[str]:
         return []
     kept: list[str] = []
     removed: list[str] = []
-    reading: list[str] = []
-    for line in path.read_text().splitlines(keepends=True):
-        reading.append(line)
-        try:
-            parsed = tomllib.loads("".join(reading))
-        except tomllib.TOMLDecodeError:
-            # Part of a value written across lines: read on until the entry is whole.
-            continue
+    for parsed, text in _pieces(path.read_text()):
         if len(parsed) == 1 and next(iter(parsed.items())) in entries.items():
             removed.append(next(iter(parsed)))
         else:
-            kept += reading
-        reading = []
-    kept += reading
+            kept.append(text)
     if removed:
         path.write_text("".join(kept))
     return removed
