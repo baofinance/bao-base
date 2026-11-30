@@ -183,7 +183,7 @@ def test_write_hands_the_findings_to_the_solidity_writer_offline(tmp_path):
     state_findings.write(tmp_path, state_file, found, run)
 
     handed = tmp_path / "tmp" / "harbor_v1.state.json.findings.json"
-    assert json.loads(handed.read_text()) == {"implementations": found.implementations, "libraries": {}}
+    assert json.loads(handed.read_text()) == {"implementations": found.implementations, "libraries": {}, "proxies": {}}
     command, cwd = run.calls[0]
     assert cwd == tmp_path
     assert command[:2] == ["forge", "script"]
@@ -224,27 +224,55 @@ def test_the_state_files_are_those_git_does_not_ignore(repo, files):
     assert [path.name for path in state_findings.state_files(repo)] == names
 
 
+def _done() -> dict:
+    return {**_document(), "schemaVersion": 2}
+
+
 def test_complete_writes_each_incomplete_file_and_says_so(repo):
-    _add(repo, "done.state.json", _document())
+    _add(repo, "done.state.json", _done())
     _add(repo, "harbor_v1.state.json", _document({MINTER: _MINTER_ENTRY}))
     record = replace(_MINTER_RECORD, libraries={"src/minter/library/Config_v1.sol:Config_v1": CONFIG})
     said, run = [], _Run()
 
     problems = state_findings.complete(
-        repo, _record(record), lambda address, chain, estimate: f"on {chain}", lambda _, line: said.append(line), run
+        repo,
+        _record(record),
+        lambda address, network, estimate: f"on {network}",
+        _no_events,
+        lambda _, line: said.append(line),
+        run,
     )
 
     assert problems == []
     assert [call[0][5] for call in run.calls] == [str(repo / "deployments" / "mainnet" / "harbor_v1.state.json")]
-    assert said == ["  deployments/mainnet/harbor_v1.state.json: completed 1 implementation(s), 1 library"]
+    assert said == [
+        "  deployments/mainnet/harbor_v1.state.json: completed 1 implementation(s), 1 library, 0 proxies' implementations"
+    ]
 
 
-def test_a_file_whose_rewrite_would_drop_a_later_implementation_is_not_rewritten(repo):
-    # Schema 1's one `implementation` names v2, a hand edit, where the proxy's deploy installed v1: schema 2 would keep
-    # v1 alone, so the file stays as it is, and the run says why. A proxy still on its deploy's is no drop.
-    v2 = "0x00000000000000000000000000000000000000bb"
+def test_a_schema_1_file_with_nothing_to_add_is_rewritten_in_the_newest(repo):
+    _add(repo, "old.state.json", _document())
+    run = _Run()
+
+    state_findings.complete(repo, _record(), _never, _no_events, lambda *_: None, run)
+
+    assert [call[0][5] for call in run.calls] == [str(repo / "deployments" / "mainnet" / "old.state.json")]
+
+
+def _no_events(*_):
+    raise AssertionError("no proxy to ask about")
+
+
+V2 = "0x00000000000000000000000000000000000000bb"
+PAUSER = "0x00000000000000000000000000000000000000d8"
+STUB = "0x00000000000000000000000000000000000000ee"
+
+
+def _hand_edited() -> dict:
+    """Schema 1: the Minter's proxy deployed with v1, its one `implementation` set to v2 by hand; a pool still on its
+    deploy's."""
     document = _document({MINTER: {**_MINTER_ENTRY, "deploymentTime": "2025-12-19T21:38:23Z"}})
-    document["implementations"][v2] = {**_MINTER_ENTRY, "contractType": "Minter_v2", "deploymentTime": "2026-03-24T16:44:59Z"}
+    document["implementations"][V2] = {**_MINTER_ENTRY, "contractType": "Minter_v2", "deploymentTime": "2026-03-24T16:44:59Z"}
     document["implementations"]["0x00000000000000000000000000000000000000dd"] = {
         "proxy": "ETH::pool",
         "contractSource": "src/Pool.sol",
@@ -252,23 +280,254 @@ def test_a_file_whose_rewrite_would_drop_a_later_implementation_is_not_rewritten
         "deploymentTime": "2025-12-19T21:38:23Z",
     }
     document["proxies"] = {
-        "ETH::minter": {"implementation": v2, "deploymentTime": "2025-12-19T21:38:23Z"},
-        "ETH::pool": {"implementation": "0x00000000000000000000000000000000000000DD", "deploymentTime": "2025-12-19T21:38:23Z"},
+        "ETH::minter": {"address": "0x1111", "implementation": V2, "deploymentTime": "2025-12-19T21:38:23Z"},
+        "ETH::pool": {
+            "address": "0x2222",
+            "implementation": "0x00000000000000000000000000000000000000DD",
+            "deploymentTime": "2025-12-19T21:38:23Z",
+        },
     }
-    _add(repo, "harbor_v1.state.json", document)
+    return document
+
+
+_EVENTS = {
+    "0x1111": [(MINTER, "2025-12-19T21:38:35Z"), (V2, "2026-03-24T16:46:35Z")],
+    "0x2222": [("0x00000000000000000000000000000000000000dd", "2025-12-19T21:38:35Z")],
+}
+
+
+def test_a_hand_edited_proxy_takes_the_implementations_its_events_name_from_its_deploys(repo):
+    # The deploy's entry keeps its recorded time; each later one takes its block's. The pool ran only its deploy's.
+    _add(repo, "harbor_v1.state.json", _hand_edited())
     run = _Run()
 
-    problems = state_findings.complete(repo, _record(_MINTER_RECORD), lambda *_: "t", lambda *_: None, run)
+    problems = state_findings.complete(
+        repo, _record(), _never, lambda proxy, network, chain_id: _EVENTS[proxy], lambda *_: None, run
+    )
+
+    assert problems == []
+    handed = json.loads((repo / "tmp" / "harbor_v1.state.json.findings.json").read_text())
+    assert handed["proxies"] == {
+        "ETH::minter": [
+            {"address": MINTER, "since": "2025-12-19T21:38:23Z"},
+            {"address": V2, "since": "2026-03-24T16:46:35Z"},
+        ]
+    }
+
+
+def test_a_file_whose_rewrite_would_drop_a_later_implementation_is_not_rewritten(repo):
+    # The events do not name v2 after the deploy's: schema 2 would keep v1 alone, so the file stays as it is, and the
+    # run says why.
+    _add(repo, "harbor_v1.state.json", _hand_edited())
+    run = _Run()
+
+    events = {**_EVENTS, "0x1111": [(MINTER, "2025-12-19T21:38:35Z")]}
+    problems = state_findings.complete(
+        repo, _record(), _never, lambda proxy, network, chain_id: events[proxy], lambda *_: None, run
+    )
 
     assert run.calls == []
     assert problems == [
-        "deployments/mainnet/harbor_v1.state.json: not rewritten: 1 proxies record a later implementation than their"
-        " deploy's, whose history is not found yet (ETH::minter)"
+        "deployments/mainnet/harbor_v1.state.json: not rewritten: 1 proxies record an implementation their Upgraded"
+        " events do not name after their deploy's (ETH::minter)"
     ]
 
 
+def _schema_2_proxy(recorded: list[str]) -> dict:
+    document = _done()
+    document["proxies"] = {
+        "ETH::minter": {
+            "address": "0x1111",
+            "implementations": [{"address": a, "since": "2025-12-19T21:38:23Z"} for a in recorded],
+            "deploymentTime": "2025-12-19T21:38:23Z",
+        }
+    }
+    return document
+
+
+@pytest.mark.parametrize(
+    "created_on", [MINTER, STUB], ids=["created on the deploy's", "created on the stub, replaced with no event"]
+)
+def test_the_history_is_the_deploys_then_each_later_event_keeping_a_return_to_an_earlier_one(created_on):
+    # The creation's event is passed over; then the pauser, and the deploy's again.
+    events = [(created_on, "t0"), (PAUSER, "t1"), (MINTER, "t2")]
+    found = state_findings.findings(_schema_2_proxy([MINTER]), _record(), _never, lambda proxy: events)
+
+    assert found.proxies == {
+        "ETH::minter": [
+            {"address": MINTER, "since": "2025-12-19T21:38:23Z"},
+            {"address": PAUSER, "since": "t1"},
+            {"address": MINTER, "since": "t2"},
+        ]
+    }
+
+
+def test_a_proxy_whose_events_match_its_list_takes_nothing():
+    found = state_findings.findings(
+        _schema_2_proxy([MINTER, V2]), _record(), _never, lambda proxy: [(STUB, "t0"), (V2, "t1")]
+    )
+    assert not found
+
+
+def _with_v2_recorded(document: dict) -> dict:
+    document["implementations"] = {V2: {"proxy": "ETH::minter", "contractType": "Minter_v2"}}
+    return document
+
+
+@pytest.mark.parametrize(
+    ("events", "problem"),
+    [
+        ([], "ETH::minter has no Upgraded event, and a proxy's creation emits one"),
+        (
+            [(V2, "t0")],
+            f"ETH::minter's creation names {V2}, an implementation recorded for it other than {MINTER}, which its"
+            " deploy installed",
+        ),
+        (
+            [(MINTER, "t0"), (PAUSER, "t1")],
+            f"ETH::minter records {[MINTER, V2]}, and its Upgraded events name {[MINTER, PAUSER]}",
+        ),
+    ],
+    ids=["no events", "created on another recorded implementation", "a recorded one not named in its place"],
+)
+def test_events_that_contradict_the_record_are_a_problem(events, problem):
+    found = state_findings.findings(
+        _with_v2_recorded(_schema_2_proxy([MINTER, V2])), _record(), _never, lambda proxy: events
+    )
+    assert found.proxies == {}
+    assert found.problems == [problem]
+
+
+def _log(implementation: str, block: int, transaction: int, index: int, seconds: int) -> dict:
+    return {
+        "topics": [state_findings.UPGRADED, "0x" + "0" * 24 + implementation[2:]],
+        "blockNumber": hex(block),
+        "transactionIndex": hex(transaction),
+        "logIndex": hex(index),
+        "timeStamp": hex(seconds),
+    }
+
+
+def test_upgrades_reads_the_events_in_the_order_emitted_with_each_blocks_time():
+    asked = []
+
+    def fetch(parameters):
+        asked.append(parameters)
+        # out of order; two in one transaction
+        return {
+            "status": "1",
+            "message": "OK",
+            "result": [_log(MINTER, 20, 0, 1, 1774454291), _log(PAUSER, 20, 0, 0, 1774454291), _log(V2, 10, 3, 0, 0)],
+        }
+
+    assert state_findings.upgrades("0x1111", 1, fetch) == [
+        (V2, "1970-01-01T00:00:00Z"),
+        (PAUSER, "2026-03-25T15:58:11Z"),
+        (MINTER, "2026-03-25T15:58:11Z"),
+    ]
+    assert asked[0]["topic0"] == state_findings.UPGRADED
+    assert (asked[0]["address"], asked[0]["chainid"], asked[0]["fromBlock"]) == ("0x1111", "1", "0")
+
+
+def test_upgrades_of_a_proxy_with_no_events_is_none():
+    answer = {"status": "0", "message": "No records found", "result": []}
+    assert state_findings.upgrades("0x1111", 1, lambda _: answer) == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "refusal"),
+    [
+        ({"status": "0", "message": "NOTOK", "result": "Invalid API Key"}, "NOTOK: Invalid API Key"),
+        ({"status": "1", "message": "OK", "result": [_log(MINTER, 1, 0, 0, 0)] * 1000}, "a full page"),
+    ],
+    ids=["an error", "a full page"],
+)
+def test_upgrades_refuses_what_it_cannot_read_whole(answer, refusal):
+    with pytest.raises(state_findings.EtherscanRefused, match=refusal):
+        state_findings.upgrades("0x1111", 1, lambda _: answer)
+
+
+def _forge_etherscan(monkeypatch, key):
+    monkeypatch.setattr(state_findings, "forge_config", lambda root: {"etherscan": {"mainnet": {"key": key}}})
+
+
+def test_the_key_is_forges_own_where_it_names_no_variable(tmp_path, monkeypatch):
+    _forge_etherscan(monkeypatch, "LITERALKEY")
+    assert state_findings.etherscan_key(tmp_path, "mainnet") == "LITERALKEY"
+
+
+def test_the_variable_forge_names_is_read_from_the_environment_first(tmp_path, monkeypatch):
+    _forge_etherscan(monkeypatch, "${ETHERSCAN_KEY}")
+    monkeypatch.setenv("ETHERSCAN_KEY", "FROMENVIRONMENT")
+    (tmp_path / ".env").write_text("ETHERSCAN_KEY=FROMFILE\n")
+    assert state_findings.etherscan_key(tmp_path, "mainnet") == "FROMENVIRONMENT"
+
+
+def test_the_variable_forge_names_is_read_from_the_projects_env_file_else(tmp_path, monkeypatch):
+    _forge_etherscan(monkeypatch, "${ETHERSCAN_KEY}")
+    monkeypatch.delenv("ETHERSCAN_KEY", raising=False)
+    (tmp_path / ".env").write_text('# keys\nOTHER=1\nexport ETHERSCAN_KEY="FROMFILE"\n')
+    assert state_findings.etherscan_key(tmp_path, "mainnet") == "FROMFILE"
+
+
+def test_a_key_set_nowhere_is_refused_naming_the_variable_and_the_file(tmp_path, monkeypatch):
+    _forge_etherscan(monkeypatch, "${ETHERSCAN_KEY}")
+    monkeypatch.delenv("ETHERSCAN_KEY", raising=False)
+    with pytest.raises(state_findings.EtherscanRefused, match=r"\$\{ETHERSCAN_KEY\}, set neither in the environment"):
+        state_findings.etherscan_key(tmp_path, "mainnet")
+
+
+class _Response:
+    def __init__(self, answer):
+        self.body = json.dumps(answer).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def test_a_rate_limit_is_waited_out_and_the_key_read_once(monkeypatch):
+    answers = [{"status": "0", "message": "NOTOK", "result": "Max calls per sec rate limit reached (5/sec)"}]
+    answers.append({"status": "1", "message": "OK", "result": []})
+    urls = []
+
+    def urlopen(url, timeout):
+        urls.append(url)
+        return _Response(answers.pop(0))
+
+    monkeypatch.setattr(state_findings.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(state_findings.time, "sleep", lambda seconds: None)
+    keys = []
+    fetch = state_findings.etherscan(lambda: keys.append(1) or "SECRETKEY")
+
+    assert fetch({"module": "logs"}) == {"status": "1", "message": "OK", "result": []}
+    assert len(urls) == 2
+    assert all("apikey=SECRETKEY" in url for url in urls)
+    assert keys == [1]
+
+
+def test_an_unreachable_etherscan_is_refused_without_the_key(monkeypatch):
+    def urlopen(url, timeout):
+        raise OSError(f"cannot reach {url}")
+
+    monkeypatch.setattr(state_findings.urllib.request, "urlopen", urlopen)
+    with pytest.raises(state_findings.EtherscanRefused) as refused:
+        state_findings.etherscan(lambda: "SECRETKEY")({"module": "logs"})
+    assert "SECRETKEY" not in str(refused.value)
+
+
 def test_incomplete_counts_the_entries_each_file_would_take_reading_no_chain(repo):
-    _add(repo, "done.state.json", _document())
+    _add(repo, "done.state.json", _done())
     _add(repo, "harbor_v1.state.json", _document({MINTER: _MINTER_ENTRY}))
 
     assert state_findings.incomplete(repo, _record(_MINTER_RECORD)) == [("deployments/mainnet/harbor_v1.state.json", 3)]
+
+
+def test_incomplete_counts_a_file_in_an_older_schema(repo):
+    _add(repo, "old.state.json", _document())
+    assert state_findings.incomplete(repo, _record()) == [("deployments/mainnet/old.state.json", 0)]

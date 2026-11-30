@@ -17,11 +17,15 @@ import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 ///      with its `contractSource`, `contractType` and `libraries`, which replace the entry's. `libraries` is keyed by a
 ///      library's address, each with its `contractSource` and `contractType`, its `libraries` where they are known, and
 ///      the `deploymentTime` of its creation: a library the file holds takes them, and one it does not is added.
+///      `proxies` is keyed by the id of a proxy the state file holds, each the list of the implementations it has run,
+///      `{"address":...,"since":...}` each, oldest first, which replaces the proxy's.
 contract StateFileUpdate is Script {
     using stdJson for string;
 
     /// @notice The findings name an implementation the state file does not hold.
     error FindingForNoEntry(address implementation);
+    /// @notice The findings name a proxy the state file does not hold.
+    error FindingForNoProxy(string id);
 
     function run(string memory stateFile, string memory findingsFile) external {
         string memory json = vm.readFile(stateFile);
@@ -47,6 +51,39 @@ contract StateFileUpdate is Script {
                 _recordLibrary(state, findings, keys[i]);
             }
         }
+        if (findings.keyExists(".proxies")) {
+            string[] memory keys = vm.parseJsonKeys(findings, ".proxies");
+            for (uint256 i = 0; i < keys.length; ++i) {
+                _recordImplementationsRun(state, findings, keys[i]);
+            }
+        }
+    }
+
+    function _recordImplementationsRun(
+        DeploymentTypes.State memory state,
+        string memory findings,
+        string memory id
+    ) private view {
+        string memory path = string.concat(".proxies['", id, "']");
+        uint256 count;
+        while (findings.keyExists(string.concat(path, "[", vm.toString(count), "]"))) {
+            ++count;
+        }
+        DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](count);
+        for (uint256 i = 0; i < count; ++i) {
+            string memory item = string.concat(path, "[", vm.toString(i), "]");
+            installed[i] = DeploymentTypes.Installed({
+                implementation: findings.readAddress(string.concat(item, ".address")),
+                since: JsonParser.parseTimestamp(findings.readString(string.concat(item, ".since")))
+            });
+        }
+        for (uint256 i = 0; i < state.proxies.length; ++i) {
+            if (keccak256(bytes(state.proxies[i].id)) == keccak256(bytes(id))) {
+                state.proxies[i].implementations = installed;
+                return;
+            }
+        }
+        revert FindingForNoProxy(id);
     }
 
     function _completeImplementation(

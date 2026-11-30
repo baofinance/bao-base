@@ -97,6 +97,42 @@ contract StateFileUpdateTest is Test {
         assertEq(state.libraries[0].libraries[0], INNER, "the library it links");
     }
 
+    /// A proxy takes the list of implementations the findings give it, in their order, each from its time.
+    function test_apply_givesAProxyTheImplementationsItRan() public view {
+        string memory findings = string.concat(
+            '{"proxies":{"ETH::minter":[{"address":"0x0000000000000000000000000000000000005678",',
+            '"since":"2025-12-19T21:38:23Z"},{"address":"0x00000000000000000000000000000000000000d8",',
+            '"since":"2026-03-21T14:43:11Z"},{"address":"0x0000000000000000000000000000000000005678",',
+            '"since":"2026-03-25T12:58:11Z"}]}}'
+        );
+
+        DeploymentTypes.State memory state = update.apply_(JsonParser.parseStateJson(SCHEMA_1), findings);
+
+        DeploymentTypes.Installed[] memory ran = state.proxies[0].implementations;
+        assertEq(ran.length, 3, "three");
+        assertEq(ran[0].implementation, MINTER, "the deploy's");
+        assertEq(ran[1].implementation, address(0xd8), "then the pauser");
+        assertEq(ran[1].since, 1774104191, "from 2026-03-21T14:43:11Z");
+        assertEq(ran[2].implementation, MINTER, "then the deploy's again");
+    }
+
+    /// An empty list leaves a proxy with none: the findings say what it ran.
+    function test_apply_anEmptyListIsTheProxysList() public view {
+        DeploymentTypes.State memory state = update.apply_(
+            JsonParser.parseStateJson(SCHEMA_1),
+            '{"proxies":{"ETH::minter":[]}}'
+        );
+        assertEq(state.proxies[0].implementations.length, 0, "none");
+    }
+
+    /// Findings for a proxy the file does not hold are refused, naming its id.
+    function test_apply_refusesAFindingForNoProxy() public {
+        DeploymentTypes.State memory state = JsonParser.parseStateJson(SCHEMA_1);
+
+        vm.expectRevert(abi.encodeWithSelector(StateFileUpdate.FindingForNoProxy.selector, "BTC::minter"));
+        update.apply_(state, '{"proxies":{"BTC::minter":[]}}');
+    }
+
     /// Findings for an implementation the file does not hold are refused, naming its address.
     function test_apply_refusesAFindingForNoEntry() public {
         DeploymentTypes.State memory state = JsonParser.parseStateJson(SCHEMA_1);

@@ -13,10 +13,19 @@ address of each library its code links. From it a state file takes:
 An entry whose recorded libraries differ from the record's is not overwritten: a deploy recorded them, and the
 difference is a problem to report. So is a library whose creation the chain does not show.
 
+A proxy takes the implementations it has run: the one its deploy recorded, then each its later `Upgraded` events name,
+which Etherscan lists, each from the time of its block. The first event is the proxy's creation, and names either the
+deploy's implementation or the deploy stub (`UUPSProxyDeployStub`), which a deploy through it then replaced by
+writing the slot, with no event; so it is passed over. A creation event naming another implementation recorded for the
+proxy, or a recorded list that is not how the events go on, is a problem.
+
 A file is not rewritten where the rewrite would drop a fact it holds. Schema 1 gave each proxy one `implementation`,
 which hand edits set to a later implementation than its deploy's; schema 2 lists a proxy's implementations from its
-deploy's, each from the time it ran, and that time is not in the file. Such a proxy keeps its file in schema 1 until
-the history of its implementations is found.
+deploy's, so that one must be among the implementations its events name. A schema-1 file with nothing to add is
+rewritten all the same, so every file is in the newest schema.
+
+The Etherscan key is the one forge verifies with: forge's `etherscan` entry for the network names a variable, read
+from the environment, else from the project's `.env`, as forge and bao-base's launcher read it. It is never printed.
 
 Nothing here writes a state file. `write` hands the findings to the Solidity writer, the one code that writes the
 format, which saves the file in the newest schema."""
@@ -25,16 +34,117 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import time
+import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from deployment_baselines import Baseline, key
 from deployment_records import _archived, _not_ignored
+from forge_config import forge_config
 
 # The writer, beside this script in bao-base, wherever bao-base is checked out.
 WRITER = Path(__file__).resolve().parent.parent / "script" / "deployment" / "StateFileUpdate.s.sol"
+
+# keccak256("Upgraded(address)"), the event ERC-1967 proxies emit at each implementation they take.
+UPGRADED = "0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b"
+
+# Etherscan's API for every chain it serves, the chain named by `chainid`.
+ETHERSCAN = "https://api.etherscan.io/v2/api"
+
+# The most events Etherscan returns for one request.
+PAGE = 1000
+
+# What a proxy's history is: each implementation it took, lowercase, with the UTC time of its block.
+History = list[tuple[str, str]]
+
+
+class EtherscanRefused(Exception):
+    """Etherscan answered a request with an error, or could not be reached."""
+
+
+def upgrades(proxy: str, chain_id: int, fetch: Callable[[dict[str, str]], dict]) -> History:
+    """Each implementation `proxy`'s `Upgraded` events name, in the order they were emitted, with the time of the
+    block. `fetch(parameters)` is Etherscan's answer to a request."""
+    answer = fetch(
+        {
+            "chainid": str(chain_id),
+            "module": "logs",
+            "action": "getLogs",
+            "address": proxy,
+            "topic0": UPGRADED,
+            "fromBlock": "0",
+            "toBlock": "latest",
+            "page": "1",
+            "offset": str(PAGE),
+        }
+    )
+    events = answer.get("result")
+    if answer.get("status") != "1":
+        if answer.get("message") == "No records found":
+            return []
+        raise EtherscanRefused(f"Etherscan refused the events of {proxy}: {answer.get('message')}: {events}")
+    if len(events) >= PAGE:
+        raise EtherscanRefused(f"{proxy} has {len(events)} events, a full page: the rest would be another request")
+    ordered = sorted(
+        events, key=lambda e: (int(e["blockNumber"], 16), int(e["transactionIndex"], 16), int(e["logIndex"], 16))
+    )
+    return [
+        (
+            "0x" + event["topics"][1][-40:].lower(),
+            datetime.fromtimestamp(int(event["timeStamp"], 16), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        for event in ordered
+    ]
+
+
+def etherscan_key(root: Path, network: str) -> str:
+    """The key forge verifies with on `network`: its `etherscan` entry's key, or the variable that key names, read
+    from the environment, else from `root`'s `.env`."""
+    entry = (forge_config(root).get("etherscan") or {}).get(network)
+    if not entry or not entry.get("key"):
+        raise EtherscanRefused(f"forge's configuration has no etherscan key for {network}")
+    named = re.fullmatch(r"\$\{(\w+)\}", entry["key"])
+    if named is None:
+        return entry["key"]
+    variable = named.group(1)
+    if os.environ.get(variable):
+        return os.environ[variable]
+    dotenv = root / ".env"
+    if dotenv.is_file():
+        for line in dotenv.read_text().splitlines():
+            found = re.fullmatch(rf"\s*(?:export\s+)?{variable}\s*=\s*['\"]?([^'\"\s]*)['\"]?\s*", line)
+            if found and found.group(1):
+                return found.group(1)
+    raise EtherscanRefused(f"the etherscan key for {network} is ${{{variable}}}, set neither in the environment nor in {dotenv}")
+
+
+def etherscan(key_of: Callable[[], str], attempts: int = 5) -> Callable[[dict[str, str]], dict]:
+    """A fetch of Etherscan's answers, with the key `key_of` gives, read once. A rate limit is waited out, up to
+    `attempts` tries; an error names the request's parameters, never the key."""
+    held: list[str] = []
+
+    def fetch(parameters: dict[str, str]) -> dict:
+        if not held:
+            held.append(key_of())
+        url = f"{ETHERSCAN}?{urllib.parse.urlencode({**parameters, 'apikey': held[0]})}"
+        for attempt in range(attempts):
+            try:
+                with urllib.request.urlopen(url, timeout=30) as response:
+                    answer = json.loads(response.read())
+            except OSError as failed:
+                raise EtherscanRefused(f"Etherscan could not be reached for {parameters}: {failed.__class__.__name__}")
+            if "rate limit" not in str(answer.get("result", "")).lower() or attempt == attempts - 1:
+                return answer
+            time.sleep(1 + attempt)
+        return answer
+
+    return fetch
 
 
 @dataclass
@@ -43,16 +153,19 @@ class Findings:
 
     implementations: dict[str, dict[str, object]] = field(default_factory=dict)
     libraries: dict[str, dict[str, object]] = field(default_factory=dict)
+    proxies: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
-    # Each schema-1 proxy whose `implementation` is a later one than its deploy's, with that implementation: the
-    # rewrite would drop it.
+    # Each schema-1 proxy whose `implementation` is a later one than its deploy's and not among those its history
+    # names, with that implementation: the rewrite would drop it.
     drops: dict[str, str] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
-        return bool(self.implementations or self.libraries)
+        return bool(self.implementations or self.libraries or self.proxies)
 
     def as_json(self) -> str:
-        return json.dumps({"implementations": self.implementations, "libraries": self.libraries}, indent=2)
+        return json.dumps(
+            {"implementations": self.implementations, "libraries": self.libraries, "proxies": self.proxies}, indent=2
+        )
 
 
 def state_files(root: Path) -> list[Path]:
@@ -72,10 +185,12 @@ def findings(
     document: dict,
     baselines: dict[str, Baseline],
     created: Callable[[str, str], str | None],
+    history: Callable[[str], History] | None = None,
 ) -> Findings:
     """What `document`, a state file read, takes from `baselines`, the record. `created(address, estimate)` is the time
     of a library's creation, `YYYY-MM-DDTHH:MM:SSZ`, searched for near `estimate`, or None where the chain shows
-    none."""
+    none. `history(proxy)` is the implementations a proxy took, from its events; with none, the proxies are not
+    looked at."""
     found = Findings()
     chain_id = int(document["chainId"])
 
@@ -144,17 +259,46 @@ def findings(
                 "deploymentTime": entry["deploymentTime"],
             }
 
-    # a schema-1 proxy's deploy installed the implementation recorded for it at its own deployment time
     implementations = document.get("implementations") or {}
     for proxy_id, proxy in (document.get("proxies") or {}).items():
-        if "implementation" not in proxy:
-            continue
-        deploys = [
-            address
-            for address, entry in implementations.items()
-            if entry.get("proxy") == proxy_id and entry.get("deploymentTime") == proxy.get("deploymentTime")
-        ]
-        if deploys and deploys[0].lower() != proxy["implementation"].lower():
+        recorded = proxy.get("implementations")
+        if recorded is None:
+            # a schema-1 proxy's deploy installed the implementation recorded for it at its own deployment time, or,
+            # with none recorded then, its one `implementation`
+            deploys = [
+                address
+                for address, entry in implementations.items()
+                if entry.get("proxy") == proxy_id and entry.get("deploymentTime") == proxy.get("deploymentTime")
+            ]
+            recorded = [{"address": (deploys or [proxy["implementation"]])[0], "since": proxy["deploymentTime"]}]
+        ran = [entry["address"].lower() for entry in recorded]
+        if history is not None:
+            events = history(proxy["address"])
+            if not events:
+                found.problems.append(f"{proxy_id} has no Upgraded event, and a proxy's creation emits one")
+                continue
+            created_on = events[0][0]
+            others = {
+                address.lower()
+                for address, entry in implementations.items()
+                if entry.get("proxy") == proxy_id and address.lower() != ran[0]
+            }
+            if created_on in others:
+                found.problems.append(
+                    f"{proxy_id}'s creation names {created_on}, an implementation recorded for it other than {ran[0]},"
+                    " which its deploy installed"
+                )
+                continue
+            later = [(ran[0], recorded[0]["since"]), *events[1:]]
+            if [address for address, _ in later[: len(ran)]] != ran:
+                found.problems.append(
+                    f"{proxy_id} records {ran}, and its Upgraded events name {[address for address, _ in later]}"
+                )
+                continue
+            if len(later) > len(ran):
+                found.proxies[proxy_id] = [*recorded, *({"address": a, "since": t} for a, t in later[len(ran) :])]
+                ran = [address for address, _ in later]
+        if "implementation" in proxy and proxy["implementation"].lower() not in ran:
             found.drops[proxy_id] = proxy["implementation"]
     return found
 
@@ -189,39 +333,48 @@ def complete(
     root: Path,
     baselines: dict[str, Baseline],
     created: Callable[[str, str, str], str | None],
+    history: Callable[[str, str, int], History],
     say: Callable[[int, str], None],
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> list[str]:
-    """Each state file under `root` completed with what `baselines` prove, and the problems that stopped an entry.
-    `created(address, chain, estimate)` finds a library's creation on `chain`."""
+    """Each state file under `root` completed with what `baselines` prove and the proxies' events, and the problems
+    that stopped an entry. `created(address, network, estimate)` finds a library's creation; `history(proxy, network,
+    chain id)` a proxy's implementations."""
     problems: list[str] = []
     for state_file in state_files(root):
         document = json.loads(state_file.read_text())
-        chain = str(document["network"])
-        found = findings(document, baselines, lambda address, estimate: created(address, chain, estimate))
+        network, chain_id = str(document["network"]), int(document["chainId"])
+        found = findings(
+            document,
+            baselines,
+            lambda address, estimate: created(address, network, estimate),
+            lambda proxy: history(proxy, network, chain_id),
+        )
         name = os.path.relpath(state_file, root)
         problems.extend(f"{name}: {problem}" for problem in found.problems)
-        if found and found.drops:
+        if found.drops:
             problems.append(
-                f"{name}: not rewritten: {len(found.drops)} proxies record a later implementation than their deploy's,"
-                f" whose history is not found yet ({', '.join(sorted(found.drops))})"
+                f"{name}: not rewritten: {len(found.drops)} proxies record an implementation their Upgraded events"
+                f" do not name after their deploy's ({', '.join(sorted(found.drops))})"
             )
-        elif found:
+        elif found or document.get("schemaVersion") != 2:
             write(root, state_file, found, run)
             say(
                 0,
-                f"  {name}: completed {len(found.implementations)} implementation(s), "
-                f"{len(found.libraries)} librar{'y' if len(found.libraries) == 1 else 'ies'}",
+                f"  {name}: completed {len(found.implementations)} implementation(s), {len(found.libraries)}"
+                f" librar{'y' if len(found.libraries) == 1 else 'ies'}, {len(found.proxies)} proxies' implementations",
             )
     return problems
 
 
 def incomplete(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, int]]:
-    """Each state file `complete` would change, with how many entries, reading no chain: a library to add counts
-    whether or not the chain shows its creation."""
+    """Each state file `complete` would change from the record, with how many entries, reading no chain: one in an
+    older schema, or whose entries the record completes. A library to add counts whether or not the chain shows its
+    creation; the proxies' implementations are the chain's to check."""
     counted: list[tuple[str, int]] = []
     for state_file in state_files(root):
-        found = findings(json.loads(state_file.read_text()), baselines, lambda address, estimate: estimate)
-        if found:
+        document = json.loads(state_file.read_text())
+        found = findings(document, baselines, lambda address, estimate: estimate)
+        if found or document.get("schemaVersion") != 2:
             counted.append((os.path.relpath(state_file, root), len(found.implementations) + len(found.libraries)))
     return counted

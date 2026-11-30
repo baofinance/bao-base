@@ -90,9 +90,11 @@ from deployment_baselines import (
     UnreadableRecord,
     old_names,
     origin_tags,
+    read_baselines,
     review,
 )
 from deployment_recovery import export_commit, install_toolchain
+from state_findings import incomplete
 from recover_baselines import Printer, publish, pull, run
 from submodule_state import Here
 
@@ -898,6 +900,19 @@ def _check_baselines(found: Review) -> int:
                 " which the file does not record\033[0m\n"
             )
         _err("       run `yarn verify-audit --write`, which records each, with the time of the block that created it\n")
+
+    # What a state file says of what the record proves: the source and libraries of each implementation, the
+    # libraries they link, and the newest schema.
+    behind = incomplete(Path.cwd(), read_baselines(Path.cwd()))
+    if behind:
+        failures = 1
+        _err(
+            f"\033[31mERROR: {len(behind)} state file(s) do not say what the record proves, or are not in the newest"
+            " schema:\033[0m\n"
+        )
+        for name, entries in behind:
+            _err(f"\033[31m  {name}: {entries} entr(ies) the record completes\033[0m\n")
+        _err("       run `yarn verify-audit --write` to complete them\n")
 
     return failures
 

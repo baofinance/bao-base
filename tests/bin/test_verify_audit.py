@@ -1624,6 +1624,26 @@ def test_a_contract_linking_a_library_its_state_file_does_not_record_fails_the_c
     assert any("run `yarn verify-audit --write`, which records each" in line for line in lines), output
 
 
+def test_a_state_file_in_an_older_schema_fails_the_check_naming_write(fix):
+    # A state file `--write` would rewrite: here in schema 1, with nothing the record completes. The check stops,
+    # naming the file and the repair.
+    import json
+
+    _recorded(fix)
+    fix.write(
+        "deployments/mainnet/old.state.json",
+        json.dumps({"schemaVersion": 1, "network": "mainnet", "chainId": 1, "implementations": {}, "proxies": {}}),
+    )
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    lines = output.splitlines()
+    assert any("1 state file(s) do not say what the record proves, or are not in the newest schema" in line for line in lines), output
+    assert any("deployments/mainnet/old.state.json: 0 entr(ies) the record completes" in line for line in lines), output
+    assert any("run `yarn verify-audit --write` to complete them" in line for line in lines), output
+
+
 def test_the_missing_tag_error_lists_each_tag_with_the_contracts_it_covers(fix):
     # Each missing tag is one to make, so the error counts tags and lists each once, with the contracts it
     # covers under it.

@@ -91,6 +91,7 @@ from deployment_recovery import (
     submodules_at,
     without_link_addresses,
 )
+from state_findings import EtherscanRefused, History, etherscan, etherscan_key, upgrades
 from state_findings import complete as complete_state_files
 from submodule_state import Here
 
@@ -214,9 +215,19 @@ def _created(address: str, chain: str, estimate: str) -> str | None:
 
 
 def _complete_state_files(root: Path, say: Printer) -> list[str]:
-    """Each state file completed from the record, and what stopped an entry, each said."""
+    """Each state file completed from the record and the proxies' events, and what stopped an entry, each said."""
+    fetchers: dict[str, Callable[[dict[str, str]], dict]] = {}
+
+    def history(proxy: str, network: str, chain_id: int) -> History:
+        if network not in fetchers:
+            fetchers[network] = etherscan(lambda: etherscan_key(root, network))
+        return upgrades(proxy, chain_id, fetchers[network])
+
     with _stage("state files", "complete the state files from the record", say):
-        problems = complete_state_files(root, read_baselines(root), _created, say)
+        try:
+            problems = complete_state_files(root, read_baselines(root), _created, history, say)
+        except EtherscanRefused as refused:
+            problems = [str(refused)]
     for problem in problems:
         say(0, f"  {problem}")
     return problems

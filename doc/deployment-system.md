@@ -63,7 +63,10 @@ them — even while still codeless — exactly as it references its own not-yet-
   proxy key, address and time; `save` takes its source, its contract and the libraries it links from its code
   and the build's artifact (`ArtifactCodeLib`), and records each library the same way. A proxy lists the
   implementations it has run, the first its deploy's. The parser reads every schema the serializer has written;
-  the serializer writes only the newest (schema 2).
+  the serializer writes only the newest (schema 2). `verify-audit --write` completes the files of earlier deploys
+  (`bin/state_findings.py`): each implementation's source and libraries from the record, each library it links,
+  and each proxy's later implementations from its `Upgraded` events on Etherscan, written through
+  `script/deployment/StateFileUpdate.s.sol`; the check fails on a file it would change.
 
 ## Deploy-Run Lifecycle
 
