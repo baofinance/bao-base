@@ -13,16 +13,19 @@ import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 ///         verify-audit `--write` runs it, offline, from the root of the repository that holds the file:
 ///         `forge script <bao-base>/script/deployment/StateFileUpdate.s.sol --sig "run(string,string)" <state>
 ///         <findings> --ffi`.
-/// @dev The findings file is JSON. `implementations` is keyed by the address of an entry the state file holds, each
-///      with its `contractSource`, `contractType` and `libraries`, which replace the entry's. `libraries` is keyed by a
-///      library's address, each with its `contractSource` and `contractType`, its `libraries` where they are known, and
-///      the `deploymentTime` of its creation: a library the file holds takes them, and one it does not is added.
-///      `proxies` is keyed by the id of a proxy the state file holds, each the list of the implementations it has run,
-///      `{"address":...,"since":...}` each, oldest first, which replaces the proxy's.
+/// @dev The findings file is JSON. `implementations` is keyed by an implementation's address, each with its
+///      `contractSource` and `contractType`, and its `libraries` where they are known: an entry the state file holds
+///      takes them. One it does not hold is added, and its finding also gives the `proxy` it is for (`*` for several)
+///      and the `deploymentTime` of its creation. `libraries` is keyed by a library's address, each with its
+///      `contractSource` and `contractType`, its `libraries` where they are known, and the `deploymentTime` of its
+///      creation: a library the file holds takes them, and one it does not is added. `proxies` is keyed by the id of
+///      a proxy the state file holds, each the list of the implementations it has run, `{"address":...,"since":...}`
+///      each, oldest first, which replaces the proxy's history.
 contract StateFileUpdate is Script {
     using stdJson for string;
 
-    /// @notice The findings name an implementation the state file does not hold.
+    /// @notice The findings name an implementation the state file does not hold, without the creation time an added
+    ///         entry needs.
     error FindingForNoEntry(address implementation);
     /// @notice The findings name a proxy the state file does not hold.
     error FindingForNoProxy(string id);
@@ -42,7 +45,7 @@ contract StateFileUpdate is Script {
         if (findings.keyExists(".implementations")) {
             string[] memory keys = vm.parseJsonKeys(findings, ".implementations");
             for (uint256 i = 0; i < keys.length; ++i) {
-                _completeImplementation(state, findings, keys[i]);
+                _recordImplementation(state, findings, keys[i]);
             }
         }
         if (findings.keyExists(".libraries")) {
@@ -79,31 +82,44 @@ contract StateFileUpdate is Script {
         }
         for (uint256 i = 0; i < state.proxies.length; ++i) {
             if (keccak256(bytes(state.proxies[i].id)) == keccak256(bytes(id))) {
-                state.proxies[i].implementations = installed;
+                state.proxies[i].implementationHistory = installed;
                 return;
             }
         }
         revert FindingForNoProxy(id);
     }
 
-    function _completeImplementation(
+    function _recordImplementation(
         DeploymentTypes.State memory state,
         string memory findings,
         string memory key
-    ) private pure {
+    ) private view {
         address account = vm.parseAddress(key);
         string memory path = string.concat(".implementations['", key, "']");
+        DeploymentTypes.ImplementationRecord memory rec;
+        bool held;
         for (uint256 i = 0; i < state.implementations.length; ++i) {
-            DeploymentTypes.ImplementationRecord memory rec = state.implementations[i];
-            if (rec.implementation == account) {
-                rec.contractSource = findings.readString(string.concat(path, ".contractSource"));
-                rec.contractType = findings.readString(string.concat(path, ".contractType"));
-                rec.libraries = findings.readAddressArray(string.concat(path, ".libraries"));
-                rec.librariesRecorded = true;
-                return;
+            if (state.implementations[i].implementation == account) {
+                (rec, held) = (state.implementations[i], true);
             }
         }
-        revert FindingForNoEntry(account);
+        if (!held) {
+            if (!findings.keyExists(string.concat(path, ".deploymentTime"))) {
+                revert FindingForNoEntry(account);
+            }
+            rec.implementation = account;
+            rec.proxy = findings.readString(string.concat(path, ".proxy"));
+            rec.deploymentTime = JsonParser.parseTimestamp(findings.readString(string.concat(path, ".deploymentTime")));
+        }
+        rec.contractSource = findings.readString(string.concat(path, ".contractSource"));
+        rec.contractType = findings.readString(string.concat(path, ".contractType"));
+        if (findings.keyExists(string.concat(path, ".libraries"))) {
+            rec.libraries = findings.readAddressArray(string.concat(path, ".libraries"));
+            rec.librariesRecorded = true;
+        }
+        if (!held) {
+            DeploymentState.recordImplementation(state, rec);
+        }
     }
 
     function _recordLibrary(DeploymentTypes.State memory state, string memory findings, string memory key) private view {

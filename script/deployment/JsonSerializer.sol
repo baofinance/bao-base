@@ -11,6 +11,9 @@ library JsonSerializer {
 
     uint256 internal constant SCHEMA_VERSION = 2;
 
+    /// @notice The proxy `proxy` runs `implementation`, and no implementation entry records it.
+    error UnrecordedImplementation(string proxy, address implementation);
+
     function renderState(DeploymentTypes.State memory state) internal view returns (string memory) {
         string memory sections = string.concat(
             ',"implementations":{',
@@ -18,7 +21,7 @@ library JsonSerializer {
             '},"libraries":{',
             renderLibrariesMap(sortedLibraries(state.libraries)),
             '},"proxies":{',
-            renderProxiesMap(sortedProxies(state.proxies), state.saltPrefix),
+            renderProxiesMap(sortedProxies(state.proxies), state.implementations, state.saltPrefix),
             "}}"
         );
 
@@ -141,46 +144,62 @@ library JsonSerializer {
         }
     }
 
+    /// @notice The `proxies` section. Each proxy's `implementationHistory` lists what it has run, in the order given:
+    ///         `{"name":...,"address":...,"since":...}` each. The name is the implementation's contract and the date
+    ///         it was deployed, `Minter_v1(2025-12-19)`, from its entry in `implementations`; a proxy running an
+    ///         implementation with no entry is refused.
     function renderProxiesMap(
         DeploymentTypes.ProxyRecord[] memory records,
+        DeploymentTypes.ImplementationRecord[] memory implementations,
         string memory saltPrefix
     ) internal pure returns (string memory body) {
-        uint256 length = records.length;
-        if (length == 0) {
-            return "";
-        }
-        for (uint256 i = 0; i < length; ++i) {
+        for (uint256 i = 0; i < records.length; ++i) {
             DeploymentTypes.ProxyRecord memory rec = records[i];
-            string memory combinedSalt = string.concat(saltPrefix, "::", rec.id);
+            string memory history;
+            for (uint256 h = 0; h < rec.implementationHistory.length; ++h) {
+                DeploymentTypes.Installed memory installed = rec.implementationHistory[h];
+                uint256 at = implementations.length;
+                for (uint256 e = 0; e < implementations.length; ++e) {
+                    if (implementations[e].implementation == installed.implementation) {
+                        at = e;
+                    }
+                }
+                if (at == implementations.length) {
+                    revert UnrecordedImplementation(rec.id, installed.implementation);
+                }
+                string memory item = string.concat(
+                    '{"name":',
+                    _quote(
+                        string.concat(
+                            implementations[at].contractType,
+                            "(",
+                            LibString.slice(formatTimestamp(uint256(implementations[at].deploymentTime)), 0, 10),
+                            ")"
+                        )
+                    ),
+                    ',"address":',
+                    _quote(LibString.toHexStringChecksummed(installed.implementation)),
+                    ',"since":',
+                    _quote(formatTimestamp(uint256(installed.since))),
+                    "}"
+                );
+                history = h == 0 ? item : string.concat(history, ",", item);
+            }
             string memory entry = string.concat(
                 '"',
                 rec.id,
                 '":{"address":',
                 _quote(LibString.toHexStringChecksummed(rec.proxy)),
-                ',"implementations":[',
-                _installedList(rec.implementations),
+                ',"implementationHistory":[',
+                history,
                 '],"salt":',
-                _quote(combinedSalt),
+                _quote(string.concat(saltPrefix, "::", rec.id)),
                 _commitField(rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
             );
-            body = bytes(body).length == 0 ? entry : string.concat(body, ",", entry);
-        }
-    }
-
-    /// @notice A proxy's implementations, in the order given: `{"address":...,"since":...}` each.
-    function _installedList(DeploymentTypes.Installed[] memory installed) private pure returns (string memory list) {
-        for (uint256 i = 0; i < installed.length; ++i) {
-            string memory item = string.concat(
-                '{"address":',
-                _quote(LibString.toHexStringChecksummed(installed[i].implementation)),
-                ',"since":',
-                _quote(formatTimestamp(uint256(installed[i].since))),
-                "}"
-            );
-            list = i == 0 ? item : string.concat(list, ",", item);
+            body = i == 0 ? entry : string.concat(body, ",", entry);
         }
     }
 

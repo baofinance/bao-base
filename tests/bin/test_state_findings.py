@@ -239,6 +239,7 @@ def test_complete_writes_each_incomplete_file_and_says_so(repo):
         _record(record),
         lambda address, network, estimate: f"on {network}",
         _no_events,
+        _no_source,
         lambda _, line: said.append(line),
         run,
     )
@@ -254,13 +255,17 @@ def test_a_schema_1_file_with_nothing_to_add_is_rewritten_in_the_newest(repo):
     _add(repo, "old.state.json", _document())
     run = _Run()
 
-    state_findings.complete(repo, _record(), _never, _no_events, lambda *_: None, run)
+    state_findings.complete(repo, _record(), _never, _no_events, _no_source, lambda *_: None, run)
 
     assert [call[0][5] for call in run.calls] == [str(repo / "deployments" / "mainnet" / "old.state.json")]
 
 
 def _no_events(*_):
     raise AssertionError("no proxy to ask about")
+
+
+def _no_source(*_):
+    raise AssertionError("no implementation without an entry to ask Etherscan about")
 
 
 V2 = "0x00000000000000000000000000000000000000bb"
@@ -302,7 +307,7 @@ def test_a_hand_edited_proxy_takes_the_implementations_its_events_name_from_its_
     run = _Run()
 
     problems = state_findings.complete(
-        repo, _record(), _never, lambda proxy, network, chain_id: _EVENTS[proxy], lambda *_: None, run
+        repo, _record(), _never, lambda proxy, network, chain_id: _EVENTS[proxy], _no_source, lambda *_: None, run
     )
 
     assert problems == []
@@ -323,7 +328,7 @@ def test_a_file_whose_rewrite_would_drop_a_later_implementation_is_not_rewritten
 
     events = {**_EVENTS, "0x1111": [(MINTER, "2025-12-19T21:38:35Z")]}
     problems = state_findings.complete(
-        repo, _record(), _never, lambda proxy, network, chain_id: events[proxy], lambda *_: None, run
+        repo, _record(), _never, lambda proxy, network, chain_id: events[proxy], _no_source, lambda *_: None, run
     )
 
     assert run.calls == []
@@ -338,7 +343,7 @@ def _schema_2_proxy(recorded: list[str]) -> dict:
     document["proxies"] = {
         "ETH::minter": {
             "address": "0x1111",
-            "implementations": [{"address": a, "since": "2025-12-19T21:38:23Z"} for a in recorded],
+            "implementationHistory": [{"address": a, "since": "2025-12-19T21:38:23Z"} for a in recorded],
             "deploymentTime": "2025-12-19T21:38:23Z",
         }
     }
@@ -398,6 +403,108 @@ def test_events_that_contradict_the_record_are_a_problem(events, problem):
     assert found.problems == [problem]
 
 
+# The file and contract Etherscan's verified source names for the pauser, and its creation.
+_PAUSER_SOURCE = ("src/BaoPauser_v1.sol", "BaoPauser_v1")
+_PAUSER_CREATED = "2025-12-16T13:04:59Z"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "estimate"),
+    [([MINTER, PAUSER], "2025-12-19T21:38:23Z"), ([MINTER], "2026-03-21T14:43:11Z")],
+    ids=["in its list", "added from its events"],
+)
+def test_an_implementation_a_proxy_runs_with_no_entry_takes_its_verified_source_and_creation(recorded, estimate):
+    # The Minter has an entry and the pauser none. The pauser's entry is for the one proxy that runs it, with the file
+    # and contract Etherscan names, and the creation the chain shows, searched for from when the proxy took it.
+    document = _schema_2_proxy(recorded)
+    document["implementations"] = {MINTER: _MINTER_ENTRY}
+    asked = []
+
+    def created(address, near):
+        asked.append((address, near))
+        return _PAUSER_CREATED
+
+    found = state_findings.findings(
+        document, _record(), created, lambda proxy: [(STUB, "t0"), (PAUSER, "2026-03-21T14:43:11Z")],
+        {PAUSER: _PAUSER_SOURCE}.get,
+    )
+
+    assert found.implementations == {
+        PAUSER: {
+            "proxy": "ETH::minter",
+            "contractSource": "src/BaoPauser_v1.sol",
+            "contractType": "BaoPauser_v1",
+            "deploymentTime": _PAUSER_CREATED,
+        }
+    }
+    assert asked == [(PAUSER, estimate)]
+    assert found.problems == []
+
+
+def test_an_implementation_several_proxies_run_is_for_all_its_creation_searched_from_the_first_taking():
+    # Two proxies ran the pauser, the second from earlier: its entry is for several proxies, `*`, and its creation
+    # is searched for from the earlier taking. Their lists are read with no events.
+    document = _done()
+    document["proxies"] = {
+        proxy_id: {
+            "address": address,
+            "implementationHistory": [{"address": PAUSER, "since": since}],
+            "deploymentTime": since,
+        }
+        for proxy_id, address, since in [
+            ("ETH::minter", "0x1111", "2026-03-21T14:43:11Z"),
+            ("BTC::minter", "0x2222", "2026-03-20T10:00:00Z"),
+        ]
+    }
+    asked = []
+
+    def created(address, near):
+        asked.append(near)
+        return _PAUSER_CREATED
+
+    found = state_findings.findings(document, _record(), created, verified={PAUSER: _PAUSER_SOURCE}.get)
+
+    assert found.implementations[PAUSER]["proxy"] == "*"
+    assert asked == ["2026-03-20T10:00:00Z"]
+
+
+@pytest.mark.parametrize(
+    ("source", "creation", "problem"),
+    [
+        (None, _PAUSER_CREATED, f"{PAUSER}, which ETH::minter ran, has no entry, and Etherscan holds no verified source for it"),
+        (
+            _PAUSER_SOURCE,
+            None,
+            f"{PAUSER} (BaoPauser_v1), which ETH::minter ran, has no entry, and the chain shows no creation of it",
+        ),
+    ],
+    ids=["no verified source", "no creation"],
+)
+def test_an_implementation_no_entry_can_be_made_for_is_a_problem_and_its_file_not_rewritten(
+    repo, source, creation, problem
+):
+    # The writer refuses a proxy running an implementation with no entry, so the file stays as it is.
+    _add(repo, "harbor_v1.state.json", _schema_2_proxy([PAUSER]))
+    run = _Run()
+
+    problems = state_findings.complete(
+        repo,
+        _record(),
+        lambda *_: creation,
+        lambda proxy, network, chain_id: [(STUB, "t0")],
+        lambda *_: source,
+        lambda *_: None,
+        run,
+    )
+
+    assert run.calls == []
+    assert problems == [
+        f"deployments/mainnet/harbor_v1.state.json: {problem}",
+        "deployments/mainnet/harbor_v1.state.json: not rewritten: 1 implementation(s) its proxies run have no entry,"
+        f" and none could be made ({PAUSER})",
+    ]
+
+
 def _log(implementation: str, block: int, transaction: int, index: int, seconds: int) -> dict:
     return {
         "topics": [state_findings.UPGRADED, "0x" + "0" * 24 + implementation[2:]],
@@ -445,6 +552,35 @@ def test_upgrades_of_a_proxy_with_no_events_is_none():
 def test_upgrades_refuses_what_it_cannot_read_whole(answer, refusal):
     with pytest.raises(state_findings.EtherscanRefused, match=refusal):
         state_findings.upgrades("0x1111", 1, lambda _: answer)
+
+
+def test_verified_source_is_the_file_and_contract_etherscan_names():
+    asked = []
+
+    def fetch(parameters):
+        asked.append(parameters)
+        return {
+            "status": "1",
+            "message": "OK",
+            "result": [{"ContractName": "BaoPauser_v1", "ContractFileName": "src/BaoPauser_v1.sol", "SourceCode": "{{}}"}],
+        }
+
+    assert state_findings.verified_source(PAUSER, 1, fetch) == _PAUSER_SOURCE
+    assert [(p["module"], p["action"], p["address"], p["chainid"]) for p in asked] == [
+        ("contract", "getsourcecode", PAUSER, "1")
+    ]
+
+
+def test_verified_source_of_an_unverified_contract_is_none():
+    # Etherscan answers for code with no verified source with empty fields, as measured on mainnet.
+    answer = {"status": "1", "message": "OK", "result": [{"ContractName": "", "ContractFileName": "", "SourceCode": ""}]}
+    assert state_findings.verified_source(PAUSER, 1, lambda _: answer) is None
+
+
+def test_verified_source_refuses_an_error():
+    answer = {"status": "0", "message": "NOTOK", "result": "Invalid API Key"}
+    with pytest.raises(state_findings.EtherscanRefused, match="NOTOK: Invalid API Key"):
+        state_findings.verified_source(PAUSER, 1, lambda _: answer)
 
 
 def _forge_etherscan(monkeypatch, key):
@@ -531,3 +667,8 @@ def test_incomplete_counts_the_entries_each_file_would_take_reading_no_chain(rep
 def test_incomplete_counts_a_file_in_an_older_schema(repo):
     _add(repo, "old.state.json", _document())
     assert state_findings.incomplete(repo, _record()) == [("deployments/mainnet/old.state.json", 0)]
+
+
+def test_incomplete_counts_an_implementation_a_proxy_runs_with_no_entry(repo):
+    _add(repo, "harbor_v1.state.json", _schema_2_proxy([PAUSER]))
+    assert state_findings.incomplete(repo, _record()) == [("deployments/mainnet/harbor_v1.state.json", 1)]

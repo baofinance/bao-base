@@ -612,9 +612,9 @@ contract FactoryDeployerTest is BaoTest {
         string memory commit = "0123456789abcdef0123456789abcdef01234567";
         assertEq(state.implementations[0].commit, commit, "the implementation's commit");
         assertEq(state.proxies[0].commit, commit, "the proxy's commit");
-        assertEq(state.proxies[0].implementations.length, 1, "one implementation so far");
-        assertEq(state.proxies[0].implementations[0].implementation, impl, "the deploy's");
-        assertEq(state.proxies[0].implementations[0].since, block.timestamp, "from the deploy's time");
+        assertEq(state.proxies[0].implementationHistory.length, 1, "one implementation so far");
+        assertEq(state.proxies[0].implementationHistory[0].implementation, impl, "the deploy's");
+        assertEq(state.proxies[0].implementationHistory[0].since, block.timestamp, "from the deploy's time");
     }
 
     function test_harborOwnable_viaStubDeploy() public {

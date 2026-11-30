@@ -390,7 +390,7 @@ abstract contract FactoryDeployer is DeployReporting {
             DeploymentTypes.ProxyRecord({
                 id: proxyId,
                 proxy: proxy,
-                implementations: installed,
+                implementationHistory: installed,
                 salt: saltPrefix(),
                 commit: _sourceCommit(),
                 deploymentTime: uint64(block.timestamp)

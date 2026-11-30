@@ -111,8 +111,8 @@ contract DeploymentStateTest is Test {
     ) internal pure returns (DeploymentTypes.ProxyRecord memory rec) {
         rec.id = id;
         rec.proxy = proxy;
-        rec.implementations = new DeploymentTypes.Installed[](1);
-        rec.implementations[0] = DeploymentTypes.Installed(implementation, deploymentTime);
+        rec.implementationHistory = new DeploymentTypes.Installed[](1);
+        rec.implementationHistory[0] = DeploymentTypes.Installed(implementation, deploymentTime);
         rec.salt = salt;
         rec.deploymentTime = deploymentTime;
     }
@@ -482,9 +482,9 @@ contract DeploymentStateTest is Test {
             1704000000
         );
         DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](2);
-        installed[0] = proxyRec.implementations[0];
+        installed[0] = proxyRec.implementationHistory[0];
         installed[1] = DeploymentTypes.Installed(makeAddr("impl1"), 1704067300);
-        proxyRec.implementations = installed;
+        proxyRec.implementationHistory = installed;
         proxyRec.commit = "fedcba9876543210fedcba9876543210fedcba98";
         DeploymentState.recordProxy(state, proxyRec);
 
@@ -514,11 +514,11 @@ contract DeploymentStateTest is Test {
         assertEq(loaded.proxies[0].id, "ETH::minter", "proxy id preserved");
         assertEq(loaded.proxies[0].proxy, proxyRec.proxy, "proxy address preserved");
         assertEq(loaded.proxies[0].commit, proxyRec.commit, "proxy commit preserved");
-        assertEq(loaded.proxies[0].implementations.length, 2, "both implementations it ran");
-        assertEq(loaded.proxies[0].implementations[0].implementation, makeAddr("impl0"), "the deploy's first");
-        assertEq(loaded.proxies[0].implementations[0].since, 1704000000, "from the deploy");
-        assertEq(loaded.proxies[0].implementations[1].implementation, makeAddr("impl1"), "then the upgrade's");
-        assertEq(loaded.proxies[0].implementations[1].since, 1704067300, "from the upgrade");
+        assertEq(loaded.proxies[0].implementationHistory.length, 2, "both implementations it ran");
+        assertEq(loaded.proxies[0].implementationHistory[0].implementation, makeAddr("impl0"), "the deploy's first");
+        assertEq(loaded.proxies[0].implementationHistory[0].since, 1704000000, "from the deploy");
+        assertEq(loaded.proxies[0].implementationHistory[1].implementation, makeAddr("impl1"), "then the upgrade's");
+        assertEq(loaded.proxies[0].implementationHistory[1].since, 1704067300, "from the upgrade");
     }
 
     function _implementationAt(
@@ -699,7 +699,7 @@ contract DeploymentStateTest is Test {
                 salt,
                 '","network":"mainnet","chainId":31337,"baoFactory":"0x0000000000000000000000000000000000009999","lastUpdated":"1970-01-01T00:00:01Z",',
                 '"implementations":{"0x0000000000000000000000000000000000005678":{"proxy":"ETH::minter","contractSource":"src/Minter.sol","contractType":"Minter","libraries":[],"deploymentTime":"1970-01-01T00:00:01Z"}},',
-                '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementations":[{"address":"0x0000000000000000000000000000000000005678","since":"1970-01-01T00:00:01Z"}],"salt":"',
+                '"proxies":{"ETH::minter":{"address":"0x0000000000000000000000000000000000001234","implementationHistory":[{"name":"Minter(1970-01-01)","address":"0x0000000000000000000000000000000000005678","since":"1970-01-01T00:00:01Z"}],"salt":"',
                 salt,
                 '::ETH::minter","deploymentTime":"1970-01-01T00:00:01Z"}}}'
             )
@@ -712,7 +712,7 @@ contract DeploymentStateTest is Test {
         assertTrue(parsed.implementations[0].librariesRecorded, "an empty list is recorded: it links none");
         assertEq(parsed.proxies.length, 1, "proxies length");
         assertEq(parsed.proxies[0].salt, string.concat(salt, "::ETH::minter"), "proxy salt");
-        assertEq(parsed.proxies[0].implementations[0].implementation, address(0x5678), "proxy implementation");
+        assertEq(parsed.proxies[0].implementationHistory[0].implementation, address(0x5678), "proxy implementation");
         assertEq(parsed.baoFactory, address(0x9999), "baoFactory");
     }
 
@@ -728,9 +728,9 @@ contract DeploymentStateTest is Test {
             )
         );
 
-        assertEq(parsed.proxies[0].implementations.length, 1, "one implementation from the deploy");
-        assertEq(parsed.proxies[0].implementations[0].implementation, address(0x5678), "the one recorded then");
-        assertEq(parsed.proxies[0].implementations[0].since, 1766180303, "from the proxy's deployment time");
+        assertEq(parsed.proxies[0].implementationHistory.length, 1, "one implementation from the deploy");
+        assertEq(parsed.proxies[0].implementationHistory[0].implementation, address(0x5678), "the one recorded then");
+        assertEq(parsed.proxies[0].implementationHistory[0].since, 1766180303, "from the proxy's deployment time");
         assertFalse(parsed.implementations[0].librariesRecorded, "libraries not recorded");
         assertFalse(parsed.implementations[1].librariesRecorded, "on either entry");
     }
@@ -744,9 +744,9 @@ contract DeploymentStateTest is Test {
             )
         );
 
-        assertEq(parsed.proxies[0].implementations.length, 1, "one implementation");
-        assertEq(parsed.proxies[0].implementations[0].implementation, address(0x4321), "the field's");
-        assertEq(parsed.proxies[0].implementations[0].since, 1766180303, "from the proxy's deployment time");
+        assertEq(parsed.proxies[0].implementationHistory.length, 1, "one implementation");
+        assertEq(parsed.proxies[0].implementationHistory[0].implementation, address(0x4321), "the field's");
+        assertEq(parsed.proxies[0].implementationHistory[0].since, 1766180303, "from the proxy's deployment time");
     }
 
     /// @dev A schema-1 file with the given implementation entries and one proxy, `ETH::minter`, deployed at

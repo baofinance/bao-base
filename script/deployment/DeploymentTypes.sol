@@ -37,12 +37,12 @@ library DeploymentTypes {
         uint64 since;
     }
 
-    /// @notice A proxy a deploy put down. `implementations` is what it has run, oldest first: the first is the one its
-    ///         deploy installed.
+    /// @notice A proxy a deploy put down. `implementationHistory` is what it has run, oldest first: the first is the one
+    ///         its deploy installed.
     struct ProxyRecord {
         string id;
         address proxy;
-        Installed[] implementations;
+        Installed[] implementationHistory;
         string salt;
         string commit;
         uint64 deploymentTime;

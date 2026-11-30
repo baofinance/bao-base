@@ -14,6 +14,17 @@ contract JsonParserWrapper {
     }
 }
 
+/// @dev The proxies' rendering, reachable from a test that expects it to revert.
+contract JsonSerializerWrapper {
+    function renderProxiesMap(
+        DeploymentTypes.ProxyRecord[] memory records,
+        DeploymentTypes.ImplementationRecord[] memory implementations,
+        string memory saltPrefix
+    ) external pure returns (string memory) {
+        return JsonSerializer.renderProxiesMap(records, implementations, saltPrefix);
+    }
+}
+
 contract JsonSerializerTest is Test {
     JsonParserWrapper wrapper;
 
@@ -92,6 +103,8 @@ contract JsonSerializerTest is Test {
         state.saltPrefix = "test_v1";
         state.baoFactory = address(0xD696E56b3A054734d4C6DCBD32E11a278b0EC458);
 
+        state.implementations = new DeploymentTypes.ImplementationRecord[](1);
+        state.implementations[0] = _impl("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1704067200);
         state.proxies = new DeploymentTypes.ProxyRecord[](1);
         state.proxies[0] = _prox("ETH::minter", makeAddr("proxy1"), makeAddr("impl1"), "test_v1", 1704067200);
 
@@ -102,30 +115,56 @@ contract JsonSerializerTest is Test {
         assertContains(json, '"salt":"test_v1::ETH::minter"');
     }
 
-    /// @dev A proxy's implementations render in the order recorded, each with the time it ran from, and its commit
-    ///      where it names one.
-    function test_renderState_proxyImplementationsInOrder() public pure {
-        DeploymentTypes.State memory state;
-        state.network = "mainnet";
-        state.saltPrefix = "test_v1";
-        state.proxies = new DeploymentTypes.ProxyRecord[](1);
-        state.proxies[0] = _prox("ETH::minter", address(0x20), address(0x30), "test_v1", 1704067200);
+    /// @dev A proxy's history renders in the order recorded, each item named by its entry's contract and the date
+    ///      that entry was deployed (not the date the proxy took it), with the time the proxy ran it from; the proxy's
+    ///      commit renders where it names one; and a proxy with no history renders an empty list.
+    function test_renderState_proxyHistoryNamesEachImplementation() public pure {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](2);
+        // 2024-01-01T00:00:00Z and 2023-12-31T00:00:00Z
+        implementations[0] = _impl("ETH::minter", "src/Minter_v1.sol", "Minter_v1", address(0x30), 1704067200);
+        implementations[1] = _impl("*", "src/BaoPauser_v1.sol", "BaoPauser_v1", address(0x31), 1703980800);
+        DeploymentTypes.ProxyRecord[] memory proxies = new DeploymentTypes.ProxyRecord[](2);
+        proxies[0] = _prox("ETH::minter", address(0x20), address(0x30), "test_v1", 1704067200);
         DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](2);
-        installed[0] = state.proxies[0].implementations[0];
+        installed[0] = proxies[0].implementationHistory[0];
         installed[1] = DeploymentTypes.Installed(address(0x31), 1704067260);
-        state.proxies[0].implementations = installed;
-        state.proxies[0].commit = "fedcba9876543210fedcba9876543210fedcba98";
+        proxies[0].implementationHistory = installed;
+        proxies[0].commit = "fedcba9876543210fedcba9876543210fedcba98";
+        proxies[1] = _prox("ETH::pegged", address(0x21), address(0x30), "test_v1", 1704067200);
+        proxies[1].implementationHistory = new DeploymentTypes.Installed[](0);
 
-        string memory json = JsonSerializer.renderProxiesMap(state.proxies, state.saltPrefix);
+        string memory json = JsonSerializer.renderProxiesMap(proxies, implementations, "test_v1");
 
         assertContains(
             json,
             string.concat(
-                '"implementations":[{"address":"0x0000000000000000000000000000000000000030","since":"2024-01-01T00:00:00Z"},',
-                '{"address":"0x0000000000000000000000000000000000000031","since":"2024-01-01T00:01:00Z"}],',
+                '"implementationHistory":[{"name":"Minter_v1(2024-01-01)",',
+                '"address":"0x0000000000000000000000000000000000000030","since":"2024-01-01T00:00:00Z"},',
+                '{"name":"BaoPauser_v1(2023-12-31)",',
+                '"address":"0x0000000000000000000000000000000000000031","since":"2024-01-01T00:01:00Z"}],',
                 '"salt":"test_v1::ETH::minter","commit":"fedcba9876543210fedcba9876543210fedcba98","deploymentTime"'
             )
         );
+        assertContains(json, '"ETH::pegged":{"address":"0x0000000000000000000000000000000000000021","implementationHistory":[],');
+    }
+
+    /// @dev A proxy that ran an implementation no entry records is refused, naming the proxy and the implementation,
+    ///      though the implementation before it has an entry.
+    function test_renderState_unrecordedImplementationRefused() public {
+        DeploymentTypes.ImplementationRecord[] memory implementations = new DeploymentTypes.ImplementationRecord[](1);
+        implementations[0] = _impl("ETH::minter", "src/Minter_v1.sol", "Minter_v1", address(0x30), 1704067200);
+        DeploymentTypes.ProxyRecord[] memory proxies = new DeploymentTypes.ProxyRecord[](1);
+        proxies[0] = _prox("ETH::minter", address(0x20), address(0x30), "test_v1", 1704067200);
+        DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](2);
+        installed[0] = proxies[0].implementationHistory[0];
+        installed[1] = DeploymentTypes.Installed(address(0x31), 1704067260);
+        proxies[0].implementationHistory = installed;
+        JsonSerializerWrapper serializer = new JsonSerializerWrapper();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(JsonSerializer.UnrecordedImplementation.selector, "ETH::minter", address(0x31))
+        );
+        serializer.renderProxiesMap(proxies, implementations, "test_v1");
     }
 
     /// @dev Addresses sort ascending, each once, from none, one, or several with a repeat.
@@ -282,6 +321,11 @@ contract JsonSerializerTest is Test {
         state.network = "mainnet";
         state.saltPrefix = "test_v1";
         state.baoFactory = address(1);
+
+        state.implementations = new DeploymentTypes.ImplementationRecord[](3);
+        state.implementations[0] = _impl("ZZZ::last", "src/Z.sol", "Z", address(10), 1704067200);
+        state.implementations[1] = _impl("MMM::middle", "src/M.sol", "M", address(11), 1704067200);
+        state.implementations[2] = _impl("AAA::first", "src/A.sol", "A", address(12), 1704067200);
 
         // Add in reverse alphabetical order
         state.proxies = new DeploymentTypes.ProxyRecord[](3);
@@ -536,8 +580,8 @@ contract JsonSerializerTest is Test {
     ) internal pure returns (DeploymentTypes.ProxyRecord memory rec) {
         rec.id = id;
         rec.proxy = proxy;
-        rec.implementations = new DeploymentTypes.Installed[](1);
-        rec.implementations[0] = DeploymentTypes.Installed(implementation, deploymentTime);
+        rec.implementationHistory = new DeploymentTypes.Installed[](1);
+        rec.implementationHistory[0] = DeploymentTypes.Installed(implementation, deploymentTime);
         rec.salt = salt;
         rec.deploymentTime = deploymentTime;
     }

@@ -39,8 +39,9 @@
   "proxies": {
     "ETH::minter": {
       "address": "0x2000000000000000000000000000000000000002",
-      "implementations": [
+      "implementationHistory": [
         {
+          "name": "Minter_v1(2024-01-01)",
           "address": "0x1000000000000000000000000000000000000001",
           "since": "2024-01-01T00:00:00Z"
         }

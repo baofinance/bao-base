@@ -24,8 +24,9 @@
   "proxies": {
     "ETH::minter": {
       "address": "0x26292A39eAe9Bee9C7792176B40B3DB18602e389",
-      "implementations": [
+      "implementationHistory": [
         {
+          "name": "Minter_v1(1970-01-01)",
           "address": "0xBc1Ff96db5a62121222DCBef8c5D31a512B5d050",
           "since": "1970-01-01T00:00:01Z"
         }
@@ -35,8 +36,9 @@
     },
     "ETH::reservePool": {
       "address": "0xA11f62F3a72073fB58dFBc50A933B0472D2c8e23",
-      "implementations": [
+      "implementationHistory": [
         {
+          "name": "ReservePool_v1(1970-01-01)",
           "address": "0x180Ceb86d77cdf66C8EE23f7A1019EEa2D173cFD",
           "since": "1970-01-01T00:00:01Z"
         }

@@ -117,15 +117,16 @@ library JsonParser {
             rec.salt = json.readString(string.concat(path, ".salt"));
             rec.commit = _commit(json, path);
             rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
-            rec.implementations = json.keyExists(string.concat(path, ".implementations"))
-                ? _installed(json, string.concat(path, ".implementations"))
+            rec.implementationHistory = json.keyExists(string.concat(path, ".implementationHistory"))
+                ? _installed(json, string.concat(path, ".implementationHistory"))
                 : _firstOfSchema1(rec, vm.parseAddress(json.readString(string.concat(path, ".implementation"))), implementations);
             records[i] = rec;
         }
         return records;
     }
 
-    /// @notice The list at `path`: `{"address":...,"since":...}` each, in its order.
+    /// @notice The list at `path`: each item's `address` and `since`, in its order. An item's `name` is written from
+    ///         the implementation's entry, and not read.
     function _installed(
         string memory json,
         string memory path

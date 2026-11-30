@@ -91,7 +91,7 @@ from deployment_recovery import (
     submodules_at,
     without_link_addresses,
 )
-from state_findings import EtherscanRefused, History, etherscan, etherscan_key, upgrades
+from state_findings import EtherscanRefused, History, etherscan, etherscan_key, upgrades, verified_source
 from state_findings import complete as complete_state_files
 from submodule_state import Here
 
@@ -218,14 +218,20 @@ def _complete_state_files(root: Path, say: Printer) -> list[str]:
     """Each state file completed from the record and the proxies' events, and what stopped an entry, each said."""
     fetchers: dict[str, Callable[[dict[str, str]], dict]] = {}
 
-    def history(proxy: str, network: str, chain_id: int) -> History:
+    def fetcher(network: str) -> Callable[[dict[str, str]], dict]:
         if network not in fetchers:
             fetchers[network] = etherscan(lambda: etherscan_key(root, network))
-        return upgrades(proxy, chain_id, fetchers[network])
+        return fetchers[network]
+
+    def history(proxy: str, network: str, chain_id: int) -> History:
+        return upgrades(proxy, chain_id, fetcher(network))
+
+    def verified(address: str, network: str, chain_id: int) -> tuple[str, str] | None:
+        return verified_source(address, chain_id, fetcher(network))
 
     with _stage("state files", "complete the state files from the record", say):
         try:
-            problems = complete_state_files(root, read_baselines(root), _created, history, say)
+            problems = complete_state_files(root, read_baselines(root), _created, history, verified, say)
         except EtherscanRefused as refused:
             problems = [str(refused)]
     for problem in problems:

@@ -1639,8 +1639,12 @@ def test_a_state_file_in_an_older_schema_fails_the_check_naming_write(fix):
 
     assert status == 1, output
     lines = output.splitlines()
-    assert any("1 state file(s) do not say what the record proves, or are not in the newest schema" in line for line in lines), output
-    assert any("deployments/mainnet/old.state.json: 0 entr(ies) the record completes" in line for line in lines), output
+    assert any(
+        "1 state file(s) do not say what the record proves, have no entry for an implementation their proxies run, or"
+        " are not in the newest schema" in line
+        for line in lines
+    ), output
+    assert any("deployments/mainnet/old.state.json: 0 entr(ies) to complete or add" in line for line in lines), output
     assert any("run `yarn verify-audit --write` to complete them" in line for line in lines), output
 
 

@@ -108,7 +108,7 @@ contract StateFileUpdateTest is Test {
 
         DeploymentTypes.State memory state = update.apply_(JsonParser.parseStateJson(SCHEMA_1), findings);
 
-        DeploymentTypes.Installed[] memory ran = state.proxies[0].implementations;
+        DeploymentTypes.Installed[] memory ran = state.proxies[0].implementationHistory;
         assertEq(ran.length, 3, "three");
         assertEq(ran[0].implementation, MINTER, "the deploy's");
         assertEq(ran[1].implementation, address(0xd8), "then the pauser");
@@ -122,7 +122,29 @@ contract StateFileUpdateTest is Test {
             JsonParser.parseStateJson(SCHEMA_1),
             '{"proxies":{"ETH::minter":[]}}'
         );
-        assertEq(state.proxies[0].implementations.length, 0, "none");
+        assertEq(state.proxies[0].implementationHistory.length, 0, "none");
+    }
+
+    /// An implementation the file does not hold is added, for the proxy and from the time its finding gives, its
+    /// libraries unrecorded where the finding gives none; the entry the file holds is unchanged.
+    function test_apply_addsAnImplementationTheFileLacks() public view {
+        string memory findings = string.concat(
+            '{"implementations":{"0x00000000000000000000000000000000000000d8":{"proxy":"*",',
+            '"contractSource":"src/BaoPauser_v1.sol","contractType":"BaoPauser_v1",',
+            '"deploymentTime":"2025-12-16T13:04:59Z"}}}'
+        );
+
+        DeploymentTypes.State memory state = update.apply_(JsonParser.parseStateJson(SCHEMA_1), findings);
+
+        assertEq(state.implementations.length, 2, "the held one, and the added one");
+        assertEq(state.implementations[0].contractSource, "@harbor/minter/Minter_v1.sol", "the held one unchanged");
+        DeploymentTypes.ImplementationRecord memory added = state.implementations[1];
+        assertEq(added.implementation, address(0xd8), "its address");
+        assertEq(added.proxy, "*", "for several proxies");
+        assertEq(added.contractSource, "src/BaoPauser_v1.sol", "its source");
+        assertEq(added.contractType, "BaoPauser_v1", "its contract");
+        assertEq(added.deploymentTime, 1765890299, "its creation, 2025-12-16T13:04:59Z");
+        assertFalse(added.librariesRecorded, "its links not known");
     }
 
     /// Findings for a proxy the file does not hold are refused, naming its id.
@@ -133,7 +155,7 @@ contract StateFileUpdateTest is Test {
         update.apply_(state, '{"proxies":{"BTC::minter":[]}}');
     }
 
-    /// Findings for an implementation the file does not hold are refused, naming its address.
+    /// Findings for an implementation the file does not hold, with no creation time, are refused, naming its address.
     function test_apply_refusesAFindingForNoEntry() public {
         DeploymentTypes.State memory state = JsonParser.parseStateJson(SCHEMA_1);
         state.implementations[0].implementation = address(0x9999);
@@ -143,7 +165,8 @@ contract StateFileUpdateTest is Test {
     }
 
     /// The run rewrites a schema-1 file in schema 2, completed, on the file's own chain, its proxy's first
-    /// implementation the one recorded at its deploy. The files are written under ./tmp, which nothing tracks.
+    /// implementation the one recorded at its deploy, named by its contract and deploy date. The files are written
+    /// under ./tmp, which nothing tracks.
     function test_run_rewritesTheFileInTheNewestSchema() public {
         string memory state = string.concat(vm.projectRoot(), "/tmp/StateFileUpdateTest.state.json");
         string memory findings = string.concat(vm.projectRoot(), "/tmp/StateFileUpdateTest.findings.json");
@@ -159,6 +182,11 @@ contract StateFileUpdateTest is Test {
         DeploymentTypes.State memory read = JsonParser.parseStateJson(written);
         assertEq(read.implementations[0].contractSource, "src/minter/Minter_v1.sol", "completed");
         assertEq(read.libraries.length, 2, "the libraries added");
-        assertEq(read.proxies[0].implementations[0].implementation, MINTER, "the proxy's first implementation");
+        assertEq(read.proxies[0].implementationHistory[0].implementation, MINTER, "the proxy's first implementation");
+        assertEq(
+            vm.parseJsonString(written, ".proxies['ETH::minter'].implementationHistory[0].name"),
+            "Minter_v1(2025-12-19)",
+            "named by its contract and deploy date"
+        );
     }
 }
