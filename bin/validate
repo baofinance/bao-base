@@ -532,6 +532,17 @@ fi
 echo "SUCCESS: (no relative imports)"
 
 # ================================================================
+# Import direction — src/ and script/ import nothing from a test/ folder
+# ================================================================
+echo
+echo "checking src/ and script/ import nothing from a test/ folder..."
+echo "-------------------------------------------------------------"
+echo
+
+"$BAO_BASE_BIN_DIR"/run-python import-direction ||
+  error "import-direction validate failed (src/ or script/ imports from a test/ folder)"
+
+# ================================================================
 # Environment variables in tests — vm.setEnv changes them for every test running
 # ================================================================
 echo

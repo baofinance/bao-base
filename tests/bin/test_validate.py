@@ -62,13 +62,18 @@ def _stub(folder: Path, name: str, text: str) -> None:
     path.chmod(0o755)
 
 
-def _validate(tmp_path: Path, stub: Path) -> subprocess.CompletedProcess:
-    """Run validate in `tmp_path/project`, a project with one plain contract, with `stub` first on PATH."""
+def _validate(tmp_path: Path, stub: Path, files: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run validate in `tmp_path/project`, a project with one plain contract and `files` (project-relative path to
+    text, written after the project's own), with `stub` first on PATH."""
     project = tmp_path / "project"
     (project / "src").mkdir(parents=True)
     (project / "script").mkdir()
     (project / "foundry.toml").write_text("[profile.default]\n")
     (project / "src" / "Plain.sol").write_text(PLAIN_CONTRACT)
+    for name, text in (files or {}).items():
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
     _stub(stub, "npx", STUB_NPX.format(interpreter=sys.executable))
     return subprocess.run(
         [str(BAO_BASE / "run"), "validate"],
@@ -95,3 +100,23 @@ def test_validate_refuses_a_build_that_holds_no_storage_layouts(tmp_path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "KnownRootVariablesCanary.sol:KnownRootVariablesCanary" in result.stderr, result.stdout + result.stderr
+
+
+def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):
+    # imports run one way: validate fails a project whose script/ imports from its test/ folder, naming the import
+    files = {
+        "foundry.toml": '[profile.default]\nremappings = ["@project-test/=test/"]\n',
+        "test/Helper.sol": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\ncontract Helper {}\n",
+        "script/Uses.sol": (
+            "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n"
+            'import {Helper} from "@project-test/Helper.sol";\n\ncontract Uses is Helper {}\n'
+        ),
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        ' ✘  script/Uses.sol:4: imports "@project-test/Helper.sol", which is test/Helper.sol, in a test/ folder'
+        in result.stdout.splitlines()
+    ), result.stdout + result.stderr

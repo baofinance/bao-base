@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""`import-direction`: run in a repository's root, names each import from `src/` or `script/` into a `test/` folder,
+and fails if there is one. The command is import_direction's, which says what it does."""
+
+import sys
+
+from import_direction import main
+
+sys.exit(main(sys.argv[1:]))
