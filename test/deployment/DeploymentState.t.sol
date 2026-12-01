@@ -7,6 +7,7 @@ import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 import {LibString} from "@solady/utils/LibString.sol";
+import {CoverageSkipLib} from "@bao-test/snap/fixtures/CoverageSkipLib.sol";
 import {DeployedCodeFixture} from "@bao-test/snap/fixtures/DeployedCodeFixture.sol";
 import {DeployedCodeLinkingFixture} from "@bao-test/snap/fixtures/DeployedCodeLinkingFixture.sol";
 import {DeployedCodeNestingFixture} from "@bao-test/snap/fixtures/DeployedCodeNestingFixture.sol";
@@ -224,6 +225,7 @@ contract DeploymentStateTest is Test {
     ///      libraries included. Three implementations: one linking no library, one linking one, and one linking three:
     ///      the second's library, another, and a library that links a fourth.
     function test_describe_fillsTheSourceContractAndLibraries() public {
+        CoverageSkipLib.skipUnderCoverage();
         DeploymentTypes.State memory state = _newState();
         address plain = address(new DeployedCodeFixture(7));
         address linking = address(new DeployedCodeLinkingFixture());
@@ -286,6 +288,7 @@ contract DeploymentStateTest is Test {
     /// @dev A code that differs from the artifact forge's lookup names for it is refused, naming the account, the
     ///      artifact and the byte that differs: the lookup names the nearest artifact, and is no identity check.
     function test_describe_refusesACodeThatIsNotItsArtifacts() public {
+        CoverageSkipLib.skipUnderCoverage();
         bytes memory code = address(new DeployedCodeFixture(7)).code;
         code[0] = code[0] == bytes1(0x60) ? bytes1(0x61) : bytes1(0x60);
         address altered = makeAddr("altered");

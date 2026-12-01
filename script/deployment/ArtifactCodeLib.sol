@@ -52,10 +52,7 @@ library ArtifactCodeLib {
         string memory json
     ) internal pure returns (string memory source, string memory contractName) {
         source = vm.parseJsonKeys(json, ".metadata.settings.compilationTarget")[0];
-        contractName = vm.parseJsonString(
-            json,
-            string.concat(".metadata.settings.compilationTarget['", source, "']")
-        );
+        contractName = vm.parseJsonString(json, string.concat(".metadata.settings.compilationTarget['", source, "']"));
     }
 
     /// The address `code`, the code at `account`, holds for `link`, the same at each of its places.

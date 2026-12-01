@@ -179,9 +179,7 @@ library DeployedCodeLib {
             ArtifactCodeLib.Range[] memory places = links[i].places;
             address linked = address(bytes20(ArtifactCodeLib.slice(code, places[0].start, places[0].start + 20)));
             for (uint256 p = 1; p < places.length; ++p) {
-                address other = address(
-                    bytes20(ArtifactCodeLib.slice(code, places[p].start, places[p].start + 20))
-                );
+                address other = address(bytes20(ArtifactCodeLib.slice(code, places[p].start, places[p].start + 20)));
                 if (other != linked) {
                     return
                         string.concat(

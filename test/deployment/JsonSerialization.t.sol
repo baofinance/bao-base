@@ -56,7 +56,13 @@ contract JsonSerializerTest is Test {
 
         state.implementations = new DeploymentTypes.ImplementationRecord[](1);
         // 2024-01-01T00:00:00Z
-        state.implementations[0] = _impl("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1704067200);
+        state.implementations[0] = _impl(
+            "ETH::minter",
+            "@project/Minter.sol",
+            "Minter_v1",
+            makeAddr("impl1"),
+            1704067200
+        );
 
         string memory json = JsonSerializer.renderState(state);
 
@@ -105,7 +111,13 @@ contract JsonSerializerTest is Test {
         state.baoFactory = address(0xD696E56b3A054734d4C6DCBD32E11a278b0EC458);
 
         state.implementations = new DeploymentTypes.ImplementationRecord[](1);
-        state.implementations[0] = _impl("ETH::minter", "@project/Minter.sol", "Minter_v1", makeAddr("impl1"), 1704067200);
+        state.implementations[0] = _impl(
+            "ETH::minter",
+            "@project/Minter.sol",
+            "Minter_v1",
+            makeAddr("impl1"),
+            1704067200
+        );
         state.proxies = new DeploymentTypes.ProxyRecord[](1);
         state.proxies[0] = _prox("ETH::minter", makeAddr("proxy1"), makeAddr("impl1"), "test_v1", 1704067200);
 
@@ -148,7 +160,10 @@ contract JsonSerializerTest is Test {
                 '"salt":"test_v1::ETH::minter","commit":"fedcba9876543210fedcba9876543210fedcba98","deploymentTime"'
             )
         );
-        assertContains(json, '"ETH::pegged":{"address":"0x0000000000000000000000000000000000000021","implementationHistory":[],');
+        assertContains(
+            json,
+            '"ETH::pegged":{"address":"0x0000000000000000000000000000000000000021","implementationHistory":[],'
+        );
     }
 
     /// @dev A proxy that ran an implementation no entry records is refused, naming the proxy and the implementation,

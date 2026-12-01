@@ -3,7 +3,6 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Test} from "forge-std/Test.sol";
 
-import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 import {StateFileUpdate} from "@bao-script/deployment/StateFileUpdate.s.sol";

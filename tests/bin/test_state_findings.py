@@ -135,7 +135,11 @@ def test_each_linked_library_is_added_with_its_creation_and_the_links_its_record
             "deploymentTime": "2025-12-16T13:04:59Z",
             "libraries": [INNER],
         },
-        INNER: {"contractSource": "src/lib/Inner.sol", "contractType": "Inner", "deploymentTime": "2025-12-16T13:04:59Z"},
+        INNER: {
+            "contractSource": "src/lib/Inner.sol",
+            "contractType": "Inner",
+            "deploymentTime": "2025-12-16T13:04:59Z",
+        },
     }
     assert sorted(asked) == [(CONFIG, "2025-12-19T21:38:23Z"), (INNER, "2025-12-19T21:38:23Z")]
 
@@ -156,7 +160,11 @@ def test_a_held_library_with_no_links_recorded_takes_the_records_and_keeps_its_t
             "contractType": "Config_v1",
             "deploymentTime": "2025-12-16T13:04:59Z",
         },
-        INNER: {"contractSource": "src/lib/Inner.sol", "contractType": "Inner", "deploymentTime": "2025-12-16T13:04:47Z"},
+        INNER: {
+            "contractSource": "src/lib/Inner.sol",
+            "contractType": "Inner",
+            "deploymentTime": "2025-12-16T13:04:47Z",
+        },
     }
     found = state_findings.findings(_document(libraries=held), _record(config), _never)
 
@@ -277,7 +285,11 @@ def _hand_edited() -> dict:
     """Schema 1: the Minter's proxy deployed with v1, its one `implementation` set to v2 by hand; a pool still on its
     deploy's."""
     document = _document({MINTER: {**_MINTER_ENTRY, "deploymentTime": "2025-12-19T21:38:23Z"}})
-    document["implementations"][V2] = {**_MINTER_ENTRY, "contractType": "Minter_v2", "deploymentTime": "2026-03-24T16:44:59Z"}
+    document["implementations"][V2] = {
+        **_MINTER_ENTRY,
+        "contractType": "Minter_v2",
+        "deploymentTime": "2026-03-24T16:44:59Z",
+    }
     document["implementations"]["0x00000000000000000000000000000000000000dd"] = {
         "proxy": "ETH::pool",
         "contractSource": "src/Pool.sol",
@@ -425,7 +437,10 @@ def test_an_implementation_a_proxy_runs_with_no_entry_takes_its_verified_source_
         return _PAUSER_CREATED
 
     found = state_findings.findings(
-        document, _record(), created, lambda proxy: [(STUB, "t0"), (PAUSER, "2026-03-21T14:43:11Z")],
+        document,
+        _record(),
+        created,
+        lambda proxy: [(STUB, "t0"), (PAUSER, "2026-03-21T14:43:11Z")],
         {PAUSER: _PAUSER_SOURCE}.get,
     )
 
@@ -564,7 +579,11 @@ def test_the_libraries_a_contract_a_dependency_proves_links_are_added_in_this_re
             "deploymentTime": _PAUSER_CREATED,
             "libraries": [INNER],
         },
-        INNER: {"contractSource": "lib/bao-base/src/lib/Inner.sol", "contractType": "Inner", "deploymentTime": _PAUSER_CREATED},
+        INNER: {
+            "contractSource": "lib/bao-base/src/lib/Inner.sol",
+            "contractType": "Inner",
+            "deploymentTime": _PAUSER_CREATED,
+        },
     }
 
 
@@ -584,7 +603,13 @@ def test_an_entry_a_dependency_proves_is_completed_only_where_it_differs(source,
     )
 
     assert found.implementations == (
-        {PAUSER: {"contractSource": "lib/bao-base/src/BaoPauser_v1.sol", "contractType": "BaoPauser_v1", "libraries": []}}
+        {
+            PAUSER: {
+                "contractSource": "lib/bao-base/src/BaoPauser_v1.sol",
+                "contractType": "BaoPauser_v1",
+                "libraries": [],
+            }
+        }
         if completed
         else {}
     )
@@ -663,7 +688,9 @@ def test_verified_source_is_the_file_and_contract_etherscan_names():
         return {
             "status": "1",
             "message": "OK",
-            "result": [{"ContractName": "BaoPauser_v1", "ContractFileName": "src/BaoPauser_v1.sol", "SourceCode": "{{}}"}],
+            "result": [
+                {"ContractName": "BaoPauser_v1", "ContractFileName": "src/BaoPauser_v1.sol", "SourceCode": "{{}}"}
+            ],
         }
 
     assert state_findings.verified_source(PAUSER, 1, fetch) == _PAUSER_SOURCE
@@ -674,7 +701,11 @@ def test_verified_source_is_the_file_and_contract_etherscan_names():
 
 def test_verified_source_of_an_unverified_contract_is_none():
     # Etherscan answers for code with no verified source with empty fields, as measured on mainnet.
-    answer = {"status": "1", "message": "OK", "result": [{"ContractName": "", "ContractFileName": "", "SourceCode": ""}]}
+    answer = {
+        "status": "1",
+        "message": "OK",
+        "result": [{"ContractName": "", "ContractFileName": "", "SourceCode": ""}],
+    }
     assert state_findings.verified_source(PAUSER, 1, lambda _: answer) is None
 
 

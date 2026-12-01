@@ -122,9 +122,7 @@ def upgrades(proxy: str, chain_id: int, fetch: Callable[[dict[str, str]], dict])
 def verified_source(address: str, chain_id: int, fetch: Callable[[dict[str, str]], dict]) -> tuple[str, str] | None:
     """The file and the contract of the source Etherscan holds verified for the code at `address`, or None where it
     names neither. `fetch(parameters)` is Etherscan's answer to a request."""
-    answer = fetch(
-        {"chainid": str(chain_id), "module": "contract", "action": "getsourcecode", "address": address}
-    )
+    answer = fetch({"chainid": str(chain_id), "module": "contract", "action": "getsourcecode", "address": address})
     result = answer.get("result")
     if answer.get("status") != "1" or not isinstance(result, list) or not result:
         raise EtherscanRefused(f"Etherscan refused the source of {address}: {answer.get('message')}: {result}")
@@ -151,7 +149,9 @@ def etherscan_key(root: Path, network: str) -> str:
             found = re.fullmatch(rf"\s*(?:export\s+)?{variable}\s*=\s*['\"]?([^'\"\s]*)['\"]?\s*", line)
             if found and found.group(1):
                 return found.group(1)
-    raise EtherscanRefused(f"the etherscan key for {network} is ${{{variable}}}, set neither in the environment nor in {dotenv}")
+    raise EtherscanRefused(
+        f"the etherscan key for {network} is ${{{variable}}}, set neither in the environment nor in {dotenv}"
+    )
 
 
 def etherscan(key_of: Callable[[], str], attempts: int = 5) -> Callable[[dict[str, str]], dict]:

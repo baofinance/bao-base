@@ -1520,7 +1520,11 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     # clone has: a library's commit is kept when it is one of them. A commit this clone lacks is `unreachable`.
     tagged = sorted({built[0].commit for built in derived.values() if reaches[built[0].commit] != "absent"})
     kept = (
-        set(subprocess.run(["git", "rev-list", *tagged], cwd=repo_root, capture_output=True, text=True, check=True).stdout.split())
+        set(
+            subprocess.run(
+                ["git", "rev-list", *tagged], cwd=repo_root, capture_output=True, text=True, check=True
+            ).stdout.split()
+        )
         if tagged
         else set()
     )
@@ -1549,9 +1553,7 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
         unrecovered=unrecovered,
         unreadable=unreadable,
         orphaned=[
-            baselines[k]
-            for k in sorted(baselines)
-            if k not in claimed and not set(baselines[k].stateFiles) <= retired
+            baselines[k] for k in sorted(baselines) if k not in claimed and not set(baselines[k].stateFiles) <= retired
         ],
         retiring=[
             (baselines[k], [state_file for state_file in baselines[k].stateFiles if state_file in retired])

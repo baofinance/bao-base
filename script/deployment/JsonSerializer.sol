@@ -124,7 +124,7 @@ library JsonSerializer {
                         while (
                             digits < 40 &&
                             uint160(entries[j].account) >> (160 - 4 * digits) ==
-                            uint160(entry.account) >> (160 - 4 * digits)
+                                uint160(entry.account) >> (160 - 4 * digits)
                         ) {
                             ++digits;
                         }

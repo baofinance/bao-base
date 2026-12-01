@@ -122,7 +122,11 @@ contract StateFileUpdate is Script {
         }
     }
 
-    function _recordLibrary(DeploymentTypes.State memory state, string memory findings, string memory key) private view {
+    function _recordLibrary(
+        DeploymentTypes.State memory state,
+        string memory findings,
+        string memory key
+    ) private view {
         address account = vm.parseAddress(key);
         string memory path = string.concat(".libraries['", key, "']");
         DeploymentTypes.LibraryRecord memory rec;

@@ -186,9 +186,7 @@ def test_timestamping_separates_successive_local_runs():
 def test_the_script_reads_one_state_file_and_writes_its_pending_sibling():
     # The separation is what stops forge's simulation pass polluting the file the broadcast pass
     # reads — the two passes run the same Solidity against the same paths.
-    environment = run_script.solidity_environment(
-        _invocation(), pathlib.Path("/repo/deployments/mainnet"), NOW, HEAD
-    )
+    environment = run_script.solidity_environment(_invocation(), pathlib.Path("/repo/deployments/mainnet"), NOW, HEAD)
     assert environment["DEPLOY_STATE_FILE_READ"] == "/repo/deployments/mainnet/harbor_v1.state.json"
     assert environment["DEPLOY_STATE_FILE_WRITE"] == "/repo/deployments/mainnet/harbor_v1.state.json.pending"
 
@@ -895,5 +893,3 @@ def test_a_local_run_from_a_changed_tree_names_no_commit(project, monkeypatch):
     project.git_status = _CHANGED
     _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
     assert project.forge_environment["DEPLOY_SOURCE_COMMIT"] == ""
-
-
