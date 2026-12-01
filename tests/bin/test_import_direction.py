@@ -40,7 +40,9 @@ sys.stdout.write({remappings!r})
 
 def source(*lines: str) -> str:
     """A Solidity file whose line 4 is the first of `lines`."""
-    return "\n".join(["// SPDX-License-Identifier: MIT", "pragma solidity 0.8.30;", "", *lines, "", "contract C {}", ""])
+    return "\n".join(
+        ["// SPDX-License-Identifier: MIT", "pragma solidity 0.8.30;", "", *lines, "", "contract C {}", ""]
+    )
 
 
 def repository(root: Path, files: dict[str, str]) -> Path:
@@ -60,7 +62,9 @@ def test_src_and_script_importing_src_script_and_libraries_pass(tmp_path):
     root = repository(
         tmp_path,
         {
-            "src/Token.sol": source('import {Base} from "@project/Base.sol";', 'import {Lib} from "@dependency/Lib.sol";'),
+            "src/Token.sol": source(
+                'import {Base} from "@project/Base.sol";', 'import {Lib} from "@dependency/Lib.sol";'
+            ),
             "script/Deploy.s.sol": source(
                 'import {Token} from "@project/Token.sol";',
                 'import {Builder} from "@project-script/Builder.sol";',
@@ -153,7 +157,9 @@ def test_a_src_import_from_its_own_test_folder_is_named(tmp_path):
     # src/ is held to the same rule as script/
     root = repository(tmp_path, {"src/Token.sol": source('import {Helper} from "@project-test/Helper.sol";')})
 
-    assert violations(root, REMAPPINGS) == [Violation("src/Token.sol", 4, "@project-test/Helper.sol", "test/Helper.sol")]
+    assert violations(root, REMAPPINGS) == [
+        Violation("src/Token.sol", 4, "@project-test/Helper.sol", "test/Helper.sol")
+    ]
 
 
 def test_a_script_import_from_another_repositorys_test_folder_is_named(tmp_path):

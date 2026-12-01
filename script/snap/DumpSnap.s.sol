@@ -2,7 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Script} from "forge-std/Script.sol";
-import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// @title DumpSnap
 /// @notice bin/snap's read: the network forked at a block, the listing's proxies under a prefix read there, and one line

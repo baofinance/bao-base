@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
-import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// The implementation the snapped proxies run: a view of each kind a reading decodes.
 contract SnapTarget {

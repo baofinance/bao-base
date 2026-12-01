@@ -2,7 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// @title DeploymentCheckLib
 /// @notice A check of the state at a point against the state at a reference point, each read and nothing executed:

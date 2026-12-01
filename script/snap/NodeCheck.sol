@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
-import {BaoForkTest} from "@bao-test/BaoForkTest.sol";
-import {DeploymentCheckLib} from "@bao-test/snap/DeploymentCheckLib.sol";
-import {DeploymentSnapLib} from "@bao-test/snap/DeploymentSnapLib.sol";
-import {DeployedCodeLib} from "@bao-test/snap/DeployedCodeLib.sol";
+import {Test} from "forge-std/Test.sol";
+import {ForkBlockRegistry} from "@bao-script/ForkBlockRegistry.sol";
+import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
+import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 
 /// @title NodeCheck
 /// @notice The check of a deploy, or of a Safe batch, read on the node it ran on: the state at one block of the node
@@ -19,7 +20,7 @@ import {DeployedCodeLib} from "@bao-test/snap/DeployedCodeLib.sol";
 ///      The node's fork is at a block no registry holds, so it is taken by the cheatcode. Each code a check compares
 ///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
 ///      deterministic address, whatever the node holds there.
-abstract contract NodeCheck is BaoForkTest {
+abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
     /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block a batch ran in; and the
     /// files of the `Transfer` and the `RolesUpdated` logs of its execution there.

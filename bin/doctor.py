@@ -925,13 +925,11 @@ def inline_config_problems(repo_root: Path) -> list[str]:
     return ["\n".join(lines)]
 
 
-# a fork cheatcode, or BaoForkTest's wrapper over it, given the endpoint's name as a literal
+# a fork cheatcode, or ForkBlockRegistry's wrapper over it, given the endpoint's name as a literal
 _FORK_ENDPOINT = re.compile(r'\b(?:(?:createSelectFork|createFork)(?:AtTransaction)?|rpcUrl)\(\s*"(?P<name>[^"]*)"')
-# bao-base's test helpers, compiled into a project's tests and checks, by their paths inside bao-base:
-# BaoForkTest.forkMainnetWithBaoFactory names its endpoint here, and BaoForkTest's fork wrappers end in the cheatcode;
-# NodeCheck names the endpoint of its reference block, and forks the node a check reads by the cheatcode, at a block
-# no registry holds
-_INHERITED_FORK_HELPERS = (PurePath("test/BaoForkTest.sol"), PurePath("test/snap/NodeCheck.sol"))
+# bao-base's fork helpers that name an endpoint, compiled into a project's tests and checks, by their paths inside
+# bao-base: BaoForkTest.forkMainnetWithBaoFactory names its own, and NodeCheck its reference block's
+_INHERITED_FORK_HELPERS = (PurePath("test/BaoForkTest.sol"), PurePath("script/snap/NodeCheck.sol"))
 # the most blocks and transactions a repo adds to the fork-block registry before doctor complains: each is a cache of
 # its own, fetched from the provider on every machine's first run, and a burst of requests from every suite forking at it
 _FORK_POSITIONS_LIMIT = 8
@@ -942,7 +940,7 @@ _FORK_CHEATCODE = re.compile(r"\b(?P<call>_?vm\.(?:createSelectFork|createFork|r
 
 
 def _inherited_fork_helpers(bao_base_root: Path | None) -> list[Path]:
-    """bao-base's test helpers in the bao-base the project has. None from a project with no bao-base, and none from
+    """bao-base's fork helpers in the bao-base the project has. None from a project with no bao-base, and none from
     a bao-base folder that does not hold them: one not checked out, which the submodule check reports."""
     if bao_base_root is None:
         return []
@@ -955,7 +953,7 @@ def fork_endpoint_problems(repo_root: Path, bao_base_root: Path | None) -> list[
     the URL `vm.rpcUrl` returns keeps them only when every entry at that URL agrees
     (tests/toolchain/test_forge_fork_retry_settings.py) - and forge fails the test at the fork's creation when no
     entry has the alias. The aliases are read where they
-    are named: the source, test and script directories, and the test helpers a project's tests inherit from
+    are named: the source, test and script directories, and the fork helpers a project's tests inherit from
     `bao_base_root`, the bao-base it has. A literal URL names no entry and is left alone. Returns one block
     listing each line, or [] when every alias named has an entry."""
     entries = forge_config(repo_root).get("rpc_endpoints", {})
@@ -981,24 +979,17 @@ def fork_endpoint_problems(repo_root: Path, bao_base_root: Path | None) -> list[
     return ["\n".join(lines)]
 
 
-def _test_files(repo_root: Path, bao_base_root: Path | None) -> list[Path]:
-    """Every Solidity file in the test directory forge resolves, the test helpers of `bao_base_root`, the bao-base
-    the project has, left out: in bao-base itself they sit in that directory."""
-    helpers = {helper.resolve() for helper in _inherited_fork_helpers(bao_base_root)}
-    directory = repo_root / forge_config(repo_root)["test"]
-    return [path for path in sorted(directory.rglob("*.sol")) if path.resolve() not in helpers]
-
-
-def fork_cheatcode_problems(repo_root: Path, bao_base_root: Path | None) -> list[str]:
-    """Forks taken by a cheatcode in the test directory: `vm.createSelectFork`, `vm.createFork` and `vm.rollFork`,
-    `_vm.` included. A fork in test code goes through BaoForkTest's createFork or createSelectFork, which take it at
-    a block or transaction the repo's fork-block registry holds and refuse any other; the cheatcode takes it at any
-    block, registered or not. BaoForkTest's own wrappers, which end in the cheatcode, are left out, and so are
-    NodeCheck's forks of the node a check reads, and script/: a script and the checks of its deploy and batch meet
-    the chain's head, or a capture's block, by the cheatcode. Returns one block listing each line, or [] when every
-    fork in the test directory goes through BaoForkTest."""
+def fork_cheatcode_problems(repo_root: Path) -> list[str]:
+    """Forks taken by a cheatcode in the test directory forge resolves: `vm.createSelectFork`, `vm.createFork` and
+    `vm.rollFork`, `_vm.` included. A fork in test code goes through ForkBlockRegistry's createFork or
+    createSelectFork, which take it at a block or transaction the repo's fork-block registry holds and refuse any
+    other; the cheatcode takes it at any block, registered or not. script/ is not read: the registry's wrappers end in
+    the cheatcode there, and a script and the checks of its deploy and batch, NodeCheck's forks of the node among
+    them, meet the chain's head, or a capture's block, by the cheatcode. Returns one block listing each line, or []
+    when every fork in the test directory goes through the registry."""
     found: list[str] = []
-    for path in _test_files(repo_root, bao_base_root):
+    directory = repo_root / forge_config(repo_root)["test"]
+    for path in sorted(directory.rglob("*.sol")):
         shown = path.relative_to(repo_root).as_posix()
         for number, line in enumerate(path.read_text().splitlines(), 1):
             for matched in _FORK_CHEATCODE.finditer(line):
@@ -1008,7 +999,7 @@ def fork_cheatcode_problems(repo_root: Path, bao_base_root: Path | None) -> list
     lines = ["These tests fork by a cheatcode, at a block the fork-block registry need not hold:"]
     lines.extend(f"  {entry}" for entry in found)
     lines.append(
-        "  Repair: take the fork through BaoForkTest's createFork or createSelectFork, at a registered block or "
+        "  Repair: take the fork through ForkBlockRegistry's createFork or createSelectFork, at a registered block or "
         "transaction; in place of rollFork, a second fork at a registered block."
     )
     return ["\n".join(lines)]
@@ -1797,13 +1788,14 @@ def build_checks(
         ),
         Check(
             "every fork in test code is at a block the registry holds",
-            "a fork in test code goes through BaoForkTest, which takes it only at a block or transaction the repo's "
-            "fork-block registry holds. A cheatcode fork is taken at any block, and the registry does not see it: "
+            "a fork in test code goes through ForkBlockRegistry's createFork or createSelectFork, which take it only "
+            "at a block or transaction the repo's fork-block registry holds. A cheatcode fork is taken at any block, "
+            "and the registry does not see it: "
             "each block is a cache of its own, fetched from the provider on every machine's first run and a burst "
             "of requests from every suite forking at it",
             "the fork's block is not counted by the registry, and at the chain's head is fetched from the provider "
             "on every run, on every machine",
-            fork_cheatcode_problems(repo_root, bao_base_root),
+            fork_cheatcode_problems(repo_root),
         ),
         Check(
             "the repo adds few blocks to the fork-block registry",

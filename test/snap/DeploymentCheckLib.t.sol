@@ -6,7 +6,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
-import {DeploymentCheckLib} from "@bao-test/snap/DeploymentCheckLib.sol";
+import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
 
 /// A pool a check reads: values its views and its storage both show, one view that reverts when it is empty, and one
 /// that answers the block's time.

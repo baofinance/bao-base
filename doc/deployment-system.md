@@ -121,7 +121,7 @@ forge's results and the checks' readings go in one folder, `--out <folder>`, by 
 The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
-`<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`test/snap/NodeCheck.sol`). Its
+`<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
 test calls `checkTheDeploy(check, referenceBlock)`, which reads the node at its head, or `checkTheBatch(check,
 referenceBlock)`, which reads it at the batch's block. Each reads mainnet at the reference block, a block of the
 fork-block registry before the activity began, and compares the two (`DeploymentCheckLib.checkAt`):
@@ -201,7 +201,8 @@ the call silently succeed.
   `test/deployment/DeploymentState.t.sol` (bao-base), plus the factory's own suite in `bao-factory`.
 - Test-side helpers: `test/BaoFactoryTestLib.sol` (`ensureBaoFactory()` — deploys/upgrades the singleton
   factory on a fresh chain or fork and registers the **caller** as operator, so composable deploy
-  harnesses self-register).
+  harnesses self-register). It registers through `script/deployment/BaoFactoryForkLib.sol`
+  (`registerOperator(factory, operator)`), which a check calls to register the deploy run it holds.
 - Consuming repos compose per-run harness instances (their own `FactoryDeployer` state, prefix set once by
   their deploy) to mirror production's separate deploy runs; see harbor-yield's
   `test/deployment/ComposedScenario.sol`.

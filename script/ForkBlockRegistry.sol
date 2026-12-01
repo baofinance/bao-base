@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {CommonBase} from "forge-std/Base.sol";
 import {LibString} from "@solady/utils/LibString.sol";
 
 /// @notice A block or a transaction a fork is taken at, under its name: `number` for the state after a block,
@@ -12,17 +13,25 @@ struct ForkBlock {
 }
 
 /// @title ForkBlockRegistry
-/// @notice Every block and transaction a repo's forks are taken at, by name. Each is a cache of its own, fetched from
-///         the provider on every machine's first run, and a burst of requests from every suite that forks at it, so
-///         the registry keeps them few and deliberate. A repo declares its blocks and transactions as constants in its
-///         blocks contract and lists them in `_forkBlocks`: bao-base's `BaoForkBlocks`, then each repo's extending its
-///         parent's. A name means one block across the repos, and redeclaring a constant a contract inherits does not
-///         compile.
+/// @notice Every block and transaction a repo's forks are taken at, by name, and the forks taken at them. Each is a
+///         cache of its own, fetched from the provider on every machine's first run, and a burst of requests from
+///         every suite that forks at it, so the registry keeps them few and deliberate. A repo declares its blocks and
+///         transactions as constants in its blocks contract and lists them in `_forkBlocks`: bao-base's
+///         `BaoForkBlocks`, then each repo's extending its parent's. A name means one block across the repos, and
+///         redeclaring a constant a contract inherits does not compile.
+///         A fork is taken through `createFork`, `createSelectFork` and their `AtTransaction` forms, only at a block or
+///         transaction the registry holds: named by the constant a blocks contract declares, by `LATEST`, or by a
+///         number derived from, say, a capture's manifest.
 /// @dev `_forkBlocks` has no body: a repo's blocks contract implements it, and a contract that reaches the registry
 ///      through more than one path takes that one implementation. So a test base another repo inherits does not
 ///      inherit its own repo's blocks contract: a test inheriting it and its repo's blocks would hold two
 ///      implementations, and fail to compile.
-abstract contract ForkBlockRegistry {
+///      The registry takes `vm` from forge-std's `CommonBase`, which `Test` and `Script` inherit too, so a test, a
+///      check or a script that combines them holds one `vm`.
+///      A fork's endpoint is named by its foundry.toml alias: the fork then takes that entry's retries, which win over
+///      a runner's --fork-retries. One given the URL `vm.rpcUrl` returns takes them only when every entry at that URL
+///      agrees.
+abstract contract ForkBlockRegistry is CommonBase {
     /// @notice The highest block the registry holds. A fork for recent state is taken at it, and moves forward when a
     ///         newer block is registered.
     uint256 internal constant LATEST = type(uint256).max;
@@ -71,6 +80,29 @@ abstract contract ForkBlockRegistry {
                 LibString.toHexString(uint256(transaction), 32)
             )
         );
+    }
+
+    /// @notice Create a fork of `endpoint` at `blockNumber`, without selecting it.
+    function createFork(string memory endpoint, uint256 blockNumber) internal returns (uint256 forkId) {
+        return vm.createFork(endpoint, _registeredBlock(blockNumber));
+    }
+
+    /// @notice Create a fork of `endpoint` holding the state before `transaction` ran, without selecting it.
+    function createForkAtTransaction(string memory endpoint, bytes32 transaction) internal returns (uint256 forkId) {
+        return vm.createFork(endpoint, _registeredTransaction(transaction));
+    }
+
+    /// @notice Create and select a fork of `endpoint` at `blockNumber`.
+    function createSelectFork(string memory endpoint, uint256 blockNumber) internal returns (uint256 forkId) {
+        return vm.createSelectFork(endpoint, _registeredBlock(blockNumber));
+    }
+
+    /// @notice Create and select a fork of `endpoint` holding the state before `transaction` ran.
+    function createSelectForkAtTransaction(
+        string memory endpoint,
+        bytes32 transaction
+    ) internal returns (uint256 forkId) {
+        return vm.createSelectFork(endpoint, _registeredTransaction(transaction));
     }
 
     /// @notice The registry, refused when an entry holds neither a block nor a transaction, or both, when a name

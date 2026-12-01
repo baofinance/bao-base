@@ -3,7 +3,7 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Test} from "forge-std/Test.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import {DeployedCodeLib} from "@bao-test/snap/DeployedCodeLib.sol";
+import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 import {CoverageSkipLib} from "@bao-test/snap/fixtures/CoverageSkipLib.sol";
 import {DeployedCodeFixture} from "@bao-test/snap/fixtures/DeployedCodeFixture.sol";
 import {DeployedCodeTwinFixture} from "@bao-test/snap/fixtures/DeployedCodeTwinFixture.sol";

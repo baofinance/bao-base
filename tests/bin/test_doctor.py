@@ -1915,23 +1915,23 @@ def test_fork_endpoints_count_an_entry_in_table_form_whose_url_is_an_unset_varia
 
 
 def test_fork_endpoints_include_the_helpers_a_projects_tests_inherit(tmp_path):
-    # BaoForkTest.forkMainnetWithBaoFactory and NodeCheck's reference block name their endpoint in bao-base's test
+    # BaoForkTest.forkMainnetWithBaoFactory and NodeCheck's reference block name their endpoint in bao-base's fork
     # helpers, which a project's tests and checks compile, so a project forking nowhere in its own sources still needs
     # that entry
     repo = _with_rpc_endpoints(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), "")
     problems = doctor.fork_endpoint_problems(repo, _BAO_BASE)
     assert len(problems) == 1
-    assert "BaoForkTest.sol:" in problems[0], problems[0]
-    assert "test/snap/NodeCheck.sol:" in problems[0], problems[0]
+    assert "test/BaoForkTest.sol:" in problems[0], problems[0]
+    assert "script/snap/NodeCheck.sol:" in problems[0], problems[0]
     assert '"mainnet"' in problems[0], problems[0]
     assert doctor.fork_endpoint_problems(_with_rpc_endpoints(repo, 'mainnet = "http://127.0.0.1:1"\n'), _BAO_BASE) == []
 
 
 # ── every fork in test code is at a registered block ───────────────────────────────────────────────────
-# BaoForkTest takes a fork only at a block or transaction the repo's fork-block registry holds, and a cheatcode fork in
-# the test directory bypasses the registry. A repo adds an entry with each ForkBlock("<name>", ...) its blocks contract
-# writes under the script directory. Each test builds a project in tmp_path and is given no bao-base, and so no
-# inherited helpers, unless it is about them.
+# ForkBlockRegistry's createFork and createSelectFork take a fork only at a block or transaction the repo's fork-block
+# registry holds, and a cheatcode fork in the test directory bypasses the registry. A repo adds an entry with each
+# ForkBlock("<name>", ...) its blocks contract writes under the script directory. Each test builds a project in
+# tmp_path.
 _A_TEST_FORKING_THROUGH_BAOTEST = {
     "test/B.t.sol": 'contract BTest { function setUp() public { createSelectForkAtTransaction("mainnet", h); } }\n'
 }
@@ -1995,7 +1995,7 @@ def test_fork_blocks_count_leaves_out_comment_lines_and_files_outside_the_script
 
 def test_fork_cheatcodes_clean_when_every_fork_goes_through_baotest(tmp_path):
     repo = _forge_project(tmp_path / "host", _used_by_a_test_and_a_script() | _A_TEST_FORKING_THROUGH_BAOTEST)
-    assert doctor.fork_cheatcode_problems(repo, None) == []
+    assert doctor.fork_cheatcode_problems(repo) == []
 
 
 def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_path):
@@ -2014,27 +2014,15 @@ def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_pa
             "script/verify/C.t.sol": 'contract C { function setUp() public { vm.createSelectFork("mainnet"); } }\n',
         },
     )
-    problems = doctor.fork_cheatcode_problems(repo, None)
+    problems = doctor.fork_cheatcode_problems(repo)
     assert len(problems) == 1
     assert "test/B.t.sol:4  vm.createSelectFork" in problems[0], problems[0]
     assert "test/B.t.sol:5  _vm.createFork" in problems[0], problems[0]
     assert "test/B.t.sol:6  vm.rollFork" in problems[0], problems[0]
     assert "script/" not in problems[0], problems[0]
-    assert "Repair: take the fork through BaoForkTest's createFork or createSelectFork" in problems[0], problems[0]
-
-
-def test_fork_cheatcodes_except_the_helpers_a_projects_tests_inherit(tmp_path):
-    # BaoForkTest's wrappers end in the cheatcode, and NodeCheck forks the node a check reads, at a block no registry
-    # holds; both sit in the test directory when bao-base is the project
-    repo = _forge_project(
-        tmp_path / "host",
-        _used_by_a_test_and_a_script()
-        | {
-            "test/BaoForkTest.sol": 'contract BaoForkTest { function f() internal { vm.createFork("mainnet"); } }\n',
-            "test/snap/NodeCheck.sol": "contract NodeCheck { function f() internal { vm.createFork(_node(), n); } }\n",
-        },
-    )
-    assert doctor.fork_cheatcode_problems(repo, repo) == []
+    assert "Repair: take the fork through ForkBlockRegistry's createFork or createSelectFork" in problems[0], problems[
+        0
+    ]
 
 
 # ── ruff's settings extend bao-base's ──────────────────────────────────────────────────────────────────

@@ -2,8 +2,8 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
-import {DeploymentCheckLib} from "@bao-test/snap/DeploymentCheckLib.sol";
-import {NodeCheck} from "@bao-test/snap/NodeCheck.sol";
+import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
+import {NodeCheck} from "@bao-script/snap/NodeCheck.sol";
 import {CoverageSkipLib} from "@bao-test/snap/fixtures/CoverageSkipLib.sol";
 import {DeployedCodeFixture} from "@bao-test/snap/fixtures/DeployedCodeFixture.sol";
 import {
