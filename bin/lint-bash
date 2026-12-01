@@ -229,7 +229,10 @@ else
   if [[ ! -x "${SHFMT_BIN}" ]]; then
     log "Installing shfmt for ${BAO_BASE_OS}..."
     mkdir -p "${HOME}/.local/bin"
-    curl -sS -L "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_${SHFMT_DOWNLOAD_VARIANT}" -o "${SHFMT_BIN}"
+    # --fail: an HTTP error status stops the script with curl's error and writes no file, so nothing
+    # is left at SHFMT_BIN to pass the -x check above as if it were shfmt.
+    # --retry: curl tries again on a timeout and on 408, 429, 500, 502, 503 and 504.
+    curl -sS -L --fail --retry 3 "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_${SHFMT_DOWNLOAD_VARIANT}" -o "${SHFMT_BIN}"
     chmod +x "${SHFMT_BIN}"
   fi
 
