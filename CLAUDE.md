@@ -253,12 +253,16 @@ directly misses them. To reproduce CI, use the script CI uses.
 ### Dependencies are git submodules, managed with plain git
 Every dependency in `lib/` is a submodule, checked out at every depth, managed with git's own commands as
 the cookbook `doc/dependencies.md` gives them, never with forge's `install`, `update` or `remove`.
-- After a clone, pull, merge or branch switch: `git submodule update --init --recursive`.
+- After a clone, pull, merge or branch switch: `git dep update` (the cookbook's `git submodule update
+  --init --recursive`).
 - Work on a dependency in its folder under `lib/`, on a branch.
 - `submodule.recurse` is set to no value, `false` included: `true` loses edits on a branch switch, and
   `false` can switch off the push check.
 - `git dep help` lists the cookbook's procedures; `yarn setup` once per clone; `yarn doctor` reports a
   folder that differs from what the repository points to.
+- **Propose the `git dep` procedure, never plain git with a commit hash**: `git dep upgrade <name>
+  [<version>]` moves a dependency and stages it, `git dep update` puts every folder at the commit recorded
+  for it, `git dep status` reports. The cookbook's raw commands only where no procedure covers the task.
 
 ### Bash: know what `set -e` misses
 Use `set -o pipefail` with `set -e`. Even so, bash does not stop when the failing command is tested (an
