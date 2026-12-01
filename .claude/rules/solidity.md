@@ -9,6 +9,11 @@ paths:
   `"test/..."` in any Solidity file. Use the prefix of the repo the file lives in: `@harbor/`,
   `@harbor-script/`, `@harbor-test/`; `@bao/`, `@bao-script/`, `@bao-test/`. A bare path creates a
   duplicate type identity when another repo compiles the file, which breaks compilation.
+- **Imports run one way: `test/` imports `script/` and `src/`, and `script/` imports `src/`.** `script/` is
+  to `test/` what `src/` is. It holds the deploy code and the code that checks a deploy, and the tests in
+  `test/` import both and test them. Nothing in `src/` or `script/` imports from a `test/` folder, its own
+  repo's or another's. A check in `script/verify/`, which forge runs as a test, takes forge-std's `Test` as
+  its base, never a base from a `test/` folder (`BaoTest`, `BaoForkTest`).
 - **Declare errors and events on the interface**, their one home, shared by the implementation, any
   library that reverts with or emits them, and tests. A library that imports only the interface writes
   `IFoo.X`.

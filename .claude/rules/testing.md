@@ -17,7 +17,8 @@ Red-green and the batch's test scope are in CLAUDE.md, "A batch runs its own tes
   `<Script>_Batch`), run by hand on the node they ran on, and retired to `deprecated/script/verify/` once
   performed. Run them through `lib/bao-base/run verify-script` and `verify-batch`: a plain
   `forge test --match-path` there runs nothing and exits 0.
-- A test that imports check code lives with the check, and retires with it.
+- A test imports `script/` as it imports `src/`, check code included (solidity.md). It retires when what
+  it tests has shipped (below), never because of what it imports.
 
 Upgrade testing has two halves:
 - **`test/` proves the MECHANICS**: the proxy accepts the new implementation, ownership survives, the
@@ -33,12 +34,13 @@ Upgrade testing has two halves:
 ## A batch is checked wherever it runs
 - **The script builds the batch and holds no logic.** The `.s.sol` names its inputs and calls a builder
   in `script/src/`. Tests call the same builder.
-- **The end state is asserted once, in `test/harness/`**, reached through one virtual seam (harbor's
-  `_afterTheBatch`, `_upgraded`): in `test/` by executing the batch on a fork at a pinned block; in the
-  check by selecting the block the batch ran in. A check of what the batch is built from (a refusal, a
-  derived amount) reads the state before it, in a contract of its own.
+- **The end state is asserted once, with the batch's checks in `script/verify/`**, reached through one
+  virtual seam (harbor's `_afterTheBatch`, `_upgraded`). The check selects the block the batch ran in. The
+  test in `test/` imports the same assertions and executes the batch on a fork at a pinned block. A check
+  of what the batch is built from (a refusal, a derived amount) reads the state before it, in a contract
+  of its own.
 - **A check reads, and runs nothing**: it never deploys, builds, executes or replays the action.
-  `NodeCheck` (bao-base `test/snap/`) compares the node with mainnet at the activity's registered
+  bao-base's `NodeCheck` compares the node with mainnet at the activity's registered
   reference block. `DeploymentCheckLib.checkAt` reads the proxies under a prefix at both blocks, views and
   storage by layout, and fails on a change no claim covers, a claim that covers nothing or whose value the
   change does not end with, an unexpected transfer (of the execution, of our tokens, into or out of our
