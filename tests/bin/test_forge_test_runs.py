@@ -820,7 +820,10 @@ def test_verify_writes_the_approved_file_from_the_before_state_and_fails_until_a
     assert received.read_text() == (
         "names\nstate\nGOLD::pool\tcount()\t7\nGOLD::pool\tupdatedAt\t<block time>\nexecution\n"
     )
-    assert any(str(approved.relative_to(seen["work"])) in line for line in seen["stderr"].splitlines()), seen["stderr"]
+    lines = seen["stderr"].splitlines()
+    shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
+    assert "+GOLD::pool\tcount()\t7" in lines, seen["stderr"]
+    assert f"  review: git difftool --no-index --no-prompt {shown[0]} {shown[1]}" in lines, seen["stderr"]
 
 
 # An approved file holding the received text, notes aside, passes.

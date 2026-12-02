@@ -5,20 +5,17 @@ and an address a line; `state`, a contract, a reading and its value a line; `exe
 or an ether movement a line. Every address in the state and the execution is written as its name. `#` starts a note,
 on a line of its own or after a line's last field (a tab, then `#`); notes take no part in the comparison.
 
-ApprovalTests compares the received text with the approved file (`Options.with_comparator`) and, on a difference,
-leaves the received file beside it and reports through its reporter.
+On a difference the received text is left beside the approved file, `<name>.received.<extension>` beside
+`<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool.
 """
 
+from __future__ import annotations
+
+import difflib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-
-from approvaltests import verify
-from approvaltests.core.comparator import Comparator
-from approvaltests.core.namer import Namer
-from approvaltests.core.options import Options
-from approvaltests.core.reporter import Reporter
 
 SECTIONS = ("names", "state", "execution")
 
@@ -204,33 +201,6 @@ def problems(approved: str) -> list[str]:
     return found
 
 
-class NotesIgnored(Comparator):
-    """The received and the approved files hold the same lines once notes and blank lines are left out."""
-
-    def compare(self, received_path: str, approved_path: str) -> bool:
-        received, approved = Path(received_path), Path(approved_path)
-        if not (received.is_file() and approved.is_file()):
-            return False
-        lines = [[line.content for line in _parse(path.read_text())[0]] for path in (received, approved)]
-        return lines[0] == lines[1]
-
-
-class _Beside(Namer):
-    """The approved file, `<name>.approved.<extension>`, and the received file beside it,
-    `<name>.received.<extension>`."""
-
-    def __init__(self, approved: Path) -> None:
-        if ".approved." not in approved.name:
-            raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
-        self.approved = approved
-
-    def get_approved_file(self, extension_with_dot: str) -> str:
-        return str(self.approved)
-
-    def get_received_file(self, extension_with_dot: str) -> str:
-        return str(self.approved.with_name(self.approved.name.replace(".approved.", ".received.", 1)))
-
-
 class ApprovedFileRefused(Exception):
     """An approved file `problems` finds fault with."""
 
@@ -240,16 +210,32 @@ class ApprovedFileRefused(Exception):
         self.found = found
 
 
-def verify_check(text: str, approved: Path, seed: str, reporter: Reporter | None = None) -> None:
-    """Compare the received `text` with `approved`, notes ignored, first writing `seed` there when it does not exist.
-    Raises ApprovedFileRefused when `approved` has a problem, and ApprovalTests' ApprovalException on a difference,
-    leaving the received file beside it."""
+class NotApproved(Exception):
+    """A received text that differs from its approved file: the received file left beside it, and the unified diff of
+    the approved file and the received text."""
+
+    def __init__(self, received: Path, diff: str) -> None:
+        super().__init__(f"{received}: not as approved")
+        self.received = received
+        self.diff = diff
+
+
+def verify_check(text: str, approved: Path, seed: str) -> None:
+    """Compare the received `text` with `approved`, notes and blank lines ignored, first writing `seed` there when it
+    does not exist. Raises ApprovedFileRefused when `approved` has a problem, and NotApproved on a difference, the
+    received file then left beside it; on a match, a received file an earlier run left is removed."""
+    if ".approved." not in approved.name:
+        raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
     if not approved.exists():
         approved.write_text(seed)
-    found = problems(approved.read_text())
+    held = approved.read_text()
+    found = problems(held)
     if found:
         raise ApprovedFileRefused(approved, found)
-    options = Options().with_comparator(NotesIgnored()).with_namer(_Beside(approved))
-    if reporter is not None:
-        options = options.with_reporter(reporter)
-    verify(text, options=options)
+    received = approved.with_name(approved.name.replace(".approved.", ".received.", 1))
+    if [line.content for line in _parse(held)[0]] == [line.content for line in _parse(text)[0]]:
+        received.unlink(missing_ok=True)
+        return
+    received.write_text(text)
+    lines = (held.splitlines(keepends=True), text.splitlines(keepends=True))
+    raise NotApproved(received, "".join(difflib.unified_diff(*lines, str(approved), str(received))))

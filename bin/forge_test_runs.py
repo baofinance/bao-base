@@ -148,11 +148,6 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from approvaltests.approval_exception import ApprovalException
-from approvaltests.reporters.environment_variable_reporter import EnvironmentVariableReporter
-from approvaltests.reporters.first_working_reporter import FirstWorkingReporter
-from approvaltests.reporters.python_native_reporter import PythonNativeReporter
-
 import batch_execution
 import check_approval
 import deployment_snap
@@ -472,10 +467,10 @@ def _approve(contract: str, folder: Path, results: Path, execution: Mapping[str,
     """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.tsv` beside
     the check's source (which forge's `results` name), first written from the folder's before state when there is none:
     the after state, and each line of `execution`'s files, its kind first. Every address is named as the approved file
-    names it, or as the listing does; the block checked is a placeholder. The reporter is the one
-    `APPROVAL_TESTS_USE_REPORTER` names, otherwise the diff on the console. A failure when a folder is not as approved
-    or an approved file has a problem."""
-    suites = [key for key in json.loads(results.read_text()) if key.endswith(f":{contract}")] if results.is_file() else []
+    names it, or as the listing does; the block checked is a placeholder. A folder not as approved is reported with
+    the unified diff of the two. A failure when a folder is not as approved or an approved file has a problem."""
+    ran = json.loads(results.read_text()) if results.is_file() else {}
+    suites = [key for key in ran if key.endswith(f":{contract}")]
     if not suites:
         print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
         return 1
@@ -490,7 +485,6 @@ def _approve(contract: str, folder: Path, results: Path, execution: Mapping[str,
     executed = [
         f"{kind}\t{line}" for kind, file in execution.items() for line in file.read_text().splitlines() if line
     ]
-    reporter = FirstWorkingReporter(EnvironmentVariableReporter(), PythonNativeReporter())
     status = 0
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
         block = check / "after-block.tsv"
@@ -509,13 +503,15 @@ def _approve(contract: str, folder: Path, results: Path, execution: Mapping[str,
             {number: "<block>", time: "<block time>"},
         )
         try:
-            check_approval.verify_check(text, approved, seed, reporter)
+            check_approval.verify_check(text, approved, seed)
         except check_approval.ApprovedFileRefused as refused:
             print(f"❌ {refused}", file=sys.stderr)
             status = 1
-        except ApprovalException:
-            received = approved.with_name(approved.name.replace(".approved.", ".received.", 1))
-            print(f"❌ {check}: not as {approved} approves; this run's is {received}", file=sys.stderr)
+        except check_approval.NotApproved as differs:
+            print(f"❌ {check}: not as {approved} approves; this run's is {differs.received}", file=sys.stderr)
+            print(differs.diff, end="", file=sys.stderr)
+            # the reviewer's own diff tool, as git is set to open it, on the files themselves
+            print(f"  review: git difftool --no-index --no-prompt {differs.received} {approved}", file=sys.stderr)
             status = 1
         else:
             print(f"  approved:   {approved}", file=sys.stderr)

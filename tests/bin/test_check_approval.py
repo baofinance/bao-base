@@ -1,11 +1,9 @@
 """Tests for bin/check_approval.py: a check's state after a batch, written for approval with every address named, and
-compared by ApprovalTests with the file a reviewer approved, notes ignored."""
+compared with the file a reviewer approved, notes ignored."""
 
 from pathlib import Path
 
 import pytest
-from approvaltests.approval_exception import ApprovalException
-from approvaltests.reporters.report_quietly import ReportQuietly
 
 import check_approval
 from check_approval import Readings
@@ -142,14 +140,14 @@ def test_a_changed_line_whose_value_the_config_names_gets_that_note():
 
 # Notes, on their own line or after a line's last field, take no part in the comparison; nor do blank lines.
 def test_notes_on_their_own_line_or_after_a_line_are_ignored(tmp_path: Path):
-    received = tmp_path / "check.received.tsv"
     approved = tmp_path / "check.approved.tsv"
-    received.write_text("names\nstate\nminter\tfee\t4\nexecution\n")
+    text = "names\nstate\nminter\tfee\t4\nexecution\n"
     approved.write_text("# a note\nnames\n\nstate\n# why\nminter\tfee\t4\t# = ConfigX.fee()\nexecution\n")
 
-    assert check_approval.NotesIgnored().compare(str(received), str(approved))
+    check_approval.verify_check(text, approved, seed="")
     approved.write_text("names\nstate\nminter\tfee\t5\t# = ConfigX.fee()\nexecution\n")
-    assert not check_approval.NotesIgnored().compare(str(received), str(approved))
+    with pytest.raises(check_approval.NotApproved):
+        check_approval.verify_check(text, approved, seed="")
 
 
 # An approved file that holds an address outside its names is refused before any comparison, naming the line.
@@ -178,23 +176,30 @@ def test_with_no_approved_file_one_is_written_from_the_before_state(tmp_path: Pa
     before = check_approval.render(_readings([f"{MINTER}\tpeggedTokenBalance()\t5"]), proposals={MINTER: "minter"})
     after = check_approval.render(_readings([f"{MINTER}\tpeggedTokenBalance()\t0"]), proposals={MINTER: "minter"})
 
-    with pytest.raises(ApprovalException):
-        check_approval.verify_check(after, approved, seed=before, reporter=ReportQuietly())
+    with pytest.raises(check_approval.NotApproved):
+        check_approval.verify_check(after, approved, seed=before)
 
     assert approved.read_text() == before
     assert (tmp_path / "check.received.tsv").read_text() == after
 
 
-# A difference from the approved file fails, leaving the received file beside it for the reviewer.
+# A difference from the approved file fails, leaving the received file beside it for the reviewer, and giving the
+# unified diff of the approved file and the received text.
 def test_verify_fails_on_a_difference_leaving_the_received_file(tmp_path: Path):
     approved = tmp_path / "check.approved.tsv"
     approved.write_text(APPROVED)
     text = check_approval.render(_readings([f"{MINTER}\tpeggedTokenBalance()\t3"]), approved=APPROVED)
 
-    with pytest.raises(ApprovalException):
-        check_approval.verify_check(text, approved, seed="", reporter=ReportQuietly())
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(text, approved, seed="")
 
-    assert (tmp_path / "check.received.tsv").read_text() == text
+    received = tmp_path / "check.received.tsv"
+    assert differs.value.received == received
+    assert received.read_text() == text
+    diff = differs.value.diff.splitlines()
+    assert diff[:2] == [f"--- {approved}", f"+++ {received}"]
+    assert "-minter\tpeggedTokenBalance()\t0\t# all redeemed" in diff
+    assert "+minter\tpeggedTokenBalance()\t3\t# all redeemed" in diff
 
 
 # An approved file holding the received lines passes whatever its notes, and the received file a failed run left is
@@ -206,6 +211,6 @@ def test_verify_passes_once_approved_whatever_the_notes(tmp_path: Path):
     received = tmp_path / "check.received.tsv"
     received.write_text(text)
 
-    check_approval.verify_check(text, approved, seed="", reporter=ReportQuietly())
+    check_approval.verify_check(text, approved, seed="")
 
     assert not received.exists()
