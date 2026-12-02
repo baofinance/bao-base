@@ -137,7 +137,8 @@ Park or delete is the user's call: propose, do not act.
 ### Generated files are changed only by their generator
 A file a tool writes (deployed.json, a state file, a regression file) changes only by a run of that tool,
 never by hand. In the user's repositories the user runs the generator: test it in its report mode or on a
-scratch copy, then give the command.
+scratch copy, then give the command. A lock file is the exception: a change to `pyproject.toml` or
+`package.json` is tested by the normal run, which updates its lock.
 
 ### A backfill is a normal run, never a one-off
 A backfill or a format change is a normal, repeatable run of the tool that owns the data: it finds what
