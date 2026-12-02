@@ -4,6 +4,7 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
+import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 import {NodeCheck} from "@bao-script/snap/NodeCheck.sol";
@@ -120,7 +121,10 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     function test_installedCodeFailures_noneWhenTheBatchInstallsNothing() public {
         string[] memory calls = new string[](1);
         calls[0] = BatchFileTextLib.call(address(0xA0), abi.encodeWithSignature("pause()"));
-        assertEq(installedCodeFailures("", BatchFileTextLib.batch(calls), _codeHere), "");
+        assertEq(
+            installedCodeFailures("", BatchFileTextLib.batch(calls), new DeployedCodeLib.Upgrade[](0), _codeHere),
+            ""
+        );
     }
 
     /// An implementation the batch installs that is the build's code of the type the listing names it by fails
@@ -134,9 +138,64 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
             installedCodeFailures(
                 _implementationLine(fixture, "DeployedCodeFixture"),
                 BatchFileTextLib.batch(calls),
+                new DeployedCodeLib.Upgrade[](0),
                 _codeHere
             ),
             ""
+        );
+    }
+
+    /// An implementation the batch installs only into proxies that each ran it earlier is not compared with the
+    /// build, though it is not the build's code: it restores code its proxy ran. Each proxy is found in `earlier`
+    /// whatever their order.
+    function test_installedCodeFailures_noneForAnImplementationEachProxyRanEarlier() public {
+        CoverageSkipLib.skipUnderCoverage();
+        address mistyped = address(new DeployedCodeLinkingFixture());
+        string[] memory calls = new string[](2);
+        calls[0] = BatchFileTextLib.upgrade(address(0xA0), mistyped);
+        calls[1] = BatchFileTextLib.upgrade(address(0xA1), mistyped);
+        DeployedCodeLib.Upgrade[] memory earlier = new DeployedCodeLib.Upgrade[](2);
+        earlier[0] = DeployedCodeLib.Upgrade(address(0xA1), mistyped);
+        earlier[1] = DeployedCodeLib.Upgrade(address(0xA0), mistyped);
+        assertEq(
+            installedCodeFailures(
+                _implementationLine(mistyped, "DeployedCodeFixture"),
+                BatchFileTextLib.batch(calls),
+                earlier,
+                _codeHere
+            ),
+            ""
+        );
+    }
+
+    /// An implementation the batch installs into a proxy that did not run it earlier is compared with the build, though
+    /// another proxy it goes into ran it: an old implementation passes only into a proxy that ran it. It is compared
+    /// once.
+    function test_installedCodeFailures_anImplementationAProxyDidNotRunIsCompared() public {
+        CoverageSkipLib.skipUnderCoverage();
+        address fixture = address(new DeployedCodeFixture(7));
+        address mistyped = address(new DeployedCodeLinkingFixture());
+        string[] memory calls = new string[](2);
+        calls[0] = BatchFileTextLib.upgrade(address(0xA0), mistyped);
+        calls[1] = BatchFileTextLib.upgrade(address(0xA1), mistyped);
+        DeployedCodeLib.Upgrade[] memory earlier = new DeployedCodeLib.Upgrade[](1);
+        earlier[0] = DeployedCodeLib.Upgrade(address(0xA0), mistyped);
+        assertEq(
+            installedCodeFailures(
+                _implementationLine(mistyped, "DeployedCodeFixture"),
+                BatchFileTextLib.batch(calls),
+                earlier,
+                _codeHere
+            ),
+            string.concat(
+                "the code at ",
+                vm.toString(mistyped),
+                " is ",
+                vm.toString(mistyped.code.length),
+                " bytes, and DeployedCodeFixture's in the build ",
+                vm.toString(fixture.code.length),
+                "; the artifact nearest it is DeployedCodeLinkingFixture.sol/DeployedCodeLinkingFixture.json"
+            )
         );
     }
 
@@ -156,7 +215,7 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         calls[1] = BatchFileTextLib.upgrade(address(0xA1), unlisted);
         calls[2] = BatchFileTextLib.upgrade(address(0xA2), mistyped);
         assertEq(
-            installedCodeFailures(listing, BatchFileTextLib.batch(calls), _codeHere),
+            installedCodeFailures(listing, BatchFileTextLib.batch(calls), new DeployedCodeLib.Upgrade[](0), _codeHere),
             string.concat(
                 "the listing names no implementation at ",
                 vm.toString(unlisted),

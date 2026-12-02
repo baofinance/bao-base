@@ -126,7 +126,8 @@ Their checks read, and run nothing: the deploy and the batch are on the node alr
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
 test calls `checkTheDeploy(check, referenceBlock)`, which reads the node at its head, or `checkTheBatch(check,
 referenceBlock)`, which reads it at the batch's block. Each reads mainnet at the reference block, a block of the
-fork-block registry before the activity began (`DeploymentCheckLib.checkAt`):
+fork-block registry before the activity began (`DeploymentCheckLib.checkAt`). A third argument, a block of the
+registry, is where the code check reads the implementation each proxy ran; without it, the reference block:
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the execution's
@@ -154,7 +155,10 @@ fork-block registry before the activity began (`DeploymentCheckLib.checkAt`):
   library links; each place that holds a library's address holds the same one. Every code is asked of the node
   (`eth_getCode`): before any test runs, forge places the build's copy of each library at the address its
   deterministic deployer gives it, the address the deploy places the library at, and a fork holds that copy
-  there, whatever the node holds. A library the deploy did not place fails the check.
+  there, whatever the node holds. A library the deploy did not place fails the check. An implementation the batch
+  installs only into proxies that each ran it at the implementations block, read on mainnet, is not compared: it
+  restores code its proxy ran, whatever today's build makes of its source. One that goes into any other proxy is
+  compared.
 
 The readings at both blocks and the block checked are written to the check's folder, and the check ends on the
 block it checked, for the test to read more there. A test that reads the node itself selects the block first:

@@ -47,7 +47,8 @@ Upgrade testing has two halves:
   runner compares the state after, with the execution's transfers, role updates and ether, every address
   named, with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the check
   (`bin/check_approval.py`): no expected value is computed in code. Both checks compare each implementation
-  installed and each library linked with the build's (`DeployedCodeLib`).
+  installed and each library linked with the build's (`DeployedCodeLib`), except an implementation that restores
+  what each proxy it goes into ran at the check's implementations block.
 - **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's
   `script/verify/README.md` gives the steps): `run-script ... --broadcast` deploys and saves the batch,
   executing nothing; `verify-script` checks the deploy at the head; the signers execute the batch
