@@ -39,8 +39,9 @@ Upgrade testing has two halves:
   test in `test/` imports the same assertions and executes the batch on a fork at a pinned block. A check
   of what the batch is built from (a refusal, a derived amount) reads the state before it, in a contract
   of its own.
-- **A check reads, and runs nothing**: it never deploys, builds, executes or replays the action.
-  bao-base's `NodeCheck` compares the node with mainnet at the activity's registered
+- **A check reads, and runs nothing**: it never deploys, builds or executes the action. It replays the mined
+  transactions only to discover the storage slots they changed, to map each to an expected change; a write that
+  maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` compares the node with mainnet at the activity's registered
   reference block. `DeploymentCheckLib.checkAt` reads the proxies under a prefix at both blocks, views and
   storage by layout, and fails on a change no claim covers, a claim that covers nothing or whose value the
   change does not end with, an unexpected transfer (of the execution, of our tokens, into or out of our

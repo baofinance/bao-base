@@ -782,6 +782,25 @@ def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(
     assert ["rpc", "eth_getBlockByNumber", "0x65", "true", "--rpc-url", "local"] in seen["casts"]
 
 
+# verify-batch gives the check the execution's transactions, a hash a line in their order, so it can replay them to
+# find the slots they wrote.
+def test_verify_batch_gives_the_check_the_executions_transactions(tmp_path):
+    batch, node = _local_execution()
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    folder = f"tmp/verify/{_SCRIPT}_Batch"
+    assert call["env"]["BAO_CHECK_TRANSACTIONS"] == f"{folder}/transactions.tsv"
+    assert (seen["work"] / folder / "transactions.tsv").read_text() == f"{'0x' + 'a' * 64}\n{'0x' + 'b' * 64}\n"
+
+
 def test_verify_batch_stops_before_forge_when_the_block_holds_no_execution_of_the_batch(tmp_path):
     batch, node = _local_execution(differing=True)
     file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"

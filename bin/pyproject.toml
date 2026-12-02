@@ -2,7 +2,7 @@
 name = "bao-base_bin"
 version = "0.1.0"
 description = "Bao Finance base utilities"
-requires-python = ">=3.9,<3.14"
+requires-python = ">=3.11,<3.14"
 
 dependencies = [
   # Core data utilities
@@ -23,9 +23,11 @@ dependencies = [
   # testpaths = ["tests"]
   # python_files = "test_*.py"
   # Testing frameworks
-  "pytest~=7.4.0",
+  "pytest~=8.4.0",
   "pytest-cov~=4.1.0",
   "pytest-xdist~=3.5.0",
+  # Approval testing: a check's received output compared with the file a reviewer approved
+  "approvaltests~=21.1",
   # Additional test dependencies
   "coverage~=7.3.2",
   # JSONC parsing (doctor reads .vscode/settings.json)

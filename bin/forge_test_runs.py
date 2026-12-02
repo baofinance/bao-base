@@ -170,7 +170,7 @@ CHECKS = Path("script/verify")
 
 # what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
 # check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer and the
-# RolesUpdated logs of its execution there
+# RolesUpdated logs of its execution there, and the execution's transactions
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
 NODE_VARIABLE = "BAO_CHECK_NODE"
@@ -178,6 +178,7 @@ BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
 BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
 TRANSFERS_VARIABLE = "BAO_CHECK_TRANSFERS"
 ROLE_UPDATES_VARIABLE = "BAO_CHECK_ROLE_UPDATES"
+TRANSACTIONS_VARIABLE = "BAO_CHECK_TRANSACTIONS"
 
 
 def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
@@ -521,6 +522,8 @@ def verify_batch(argv: Sequence[str]) -> int:
     print(f"  execution:  {', '.join(executed)}", file=sys.stderr, flush=True)
     folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
     folder.mkdir(parents=True, exist_ok=True)
+    transactions = folder / "transactions.tsv"
+    transactions.write_text("".join(f"{transaction}\n" for transaction in executed))
     transfers = folder / "transfers.tsv"
     lines = batch_execution.transfers(receipts)
     transfers.write_text("".join(f"{line}\n" for line in lines))
@@ -537,5 +540,6 @@ def verify_batch(argv: Sequence[str]) -> int:
         BATCH_FILE_VARIABLE: str(file),
         TRANSFERS_VARIABLE: str(transfers),
         ROLE_UPDATES_VARIABLE: str(role_updates),
+        TRANSACTIONS_VARIABLE: str(transactions),
     }
     return _verify(contract, environ, folder, state_files, arguments)
