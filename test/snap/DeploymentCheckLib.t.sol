@@ -7,6 +7,7 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// A pool a check reads: values its views and its storage both show, one view that reverts when it is empty, and one
 /// that answers the block's time.
@@ -124,11 +125,12 @@ contract CheckHarness {
         uint256 checked,
         DeploymentCheckLib.Transfer[] memory found
     ) external {
-        DeploymentCheckLib.Logged memory logged = DeploymentCheckLib.Logged(
+        DeploymentCheckLib.Execution memory execution = DeploymentCheckLib.Execution(
             found,
-            new DeploymentCheckLib.RoleUpdate[](0)
+            new DeploymentCheckLib.RoleUpdate[](0),
+            new DeploymentSnapLib.Slot[](0)
         );
-        DeploymentCheckLib.checkAt(check, referencePoint, checked, logged, _revertTo, _slotAt);
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, execution, _revertTo, _slotAt);
     }
 
     /// The check at two points, the points snapshots of the test's state, the execution having logged
@@ -139,11 +141,28 @@ contract CheckHarness {
         uint256 checked,
         DeploymentCheckLib.RoleUpdate[] memory roleUpdatesFound
     ) external {
-        DeploymentCheckLib.Logged memory logged = DeploymentCheckLib.Logged(
+        DeploymentCheckLib.Execution memory execution = DeploymentCheckLib.Execution(
             new DeploymentCheckLib.Transfer[](0),
-            roleUpdatesFound
+            roleUpdatesFound,
+            new DeploymentSnapLib.Slot[](0)
         );
-        DeploymentCheckLib.checkAt(check, referencePoint, checked, logged, _revertTo, _slotAt);
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, execution, _revertTo, _slotAt);
+    }
+
+    /// The check at two points, the points snapshots of the test's state, the execution having written `written` and
+    /// logged nothing.
+    function checkAtWritten(
+        DeploymentCheckLib.PointCheck memory check,
+        uint256 referencePoint,
+        uint256 checked,
+        DeploymentSnapLib.Slot[] memory written
+    ) external {
+        DeploymentCheckLib.Execution memory execution = DeploymentCheckLib.Execution(
+            new DeploymentCheckLib.Transfer[](0),
+            new DeploymentCheckLib.RoleUpdate[](0),
+            written
+        );
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, execution, _revertTo, _slotAt);
     }
 
     function _revertTo(uint256 point) internal {
@@ -563,6 +582,58 @@ contract DeploymentCheckLibTest is Test {
         for (uint256 i = 0; i < names.length; ++i) {
             assertFalse(vm.contains(vm.readFile(string.concat(folder, "/", names[i])), "marker"), names[i]);
         }
+    }
+
+    function test_checkAt_readsAWrittenSlotNoLayoutNamesAtBothPoints() public {
+        // A slot the execution wrote that no layout names is read at both points by its slot, its change claimed like
+        // any other's.
+        string memory folder = "tmp/check/at/written-slot";
+        vm.createDir(folder, true);
+        vm.writeFile(string.concat(folder, "/before.tsv"), "marker");
+        vm.writeFile(string.concat(folder, "/after.tsv"), "marker");
+        bytes32 unnamed = bytes32(uint256(99));
+        vm.store(pool, unnamed, bytes32(uint256(1)));
+        uint256 referencePoint = vm.snapshotState();
+        vm.store(pool, unnamed, bytes32(uint256(2)));
+        uint256 checked = vm.snapshotState();
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](1);
+        written[0] = DeploymentSnapLib.Slot(pool, unnamed);
+        string memory label = string.concat("slot ", vm.toString(unnamed));
+        DeploymentCheckLib.Claim[] memory claims = new DeploymentCheckLib.Claim[](1);
+        claims[0] = DeploymentCheckLib.becomes("GOLD::pool", label, vm.toString(bytes32(uint256(2))));
+
+        CheckHarness(harness).checkAtWritten(
+            _pointCheck(_listing(true), claims, _noTransfers(), "written-slot"),
+            referencePoint,
+            checked,
+            written
+        );
+
+        string memory line = string.concat("GOLD::pool\t", label, "\t");
+        string memory before = vm.readFile(string.concat(folder, "/before.tsv"));
+        string memory afterwards = vm.readFile(string.concat(folder, "/after.tsv"));
+        assertTrue(vm.contains(before, string.concat(line, vm.toString(bytes32(uint256(1))))));
+        assertTrue(vm.contains(afterwards, string.concat(line, vm.toString(bytes32(uint256(2))))));
+    }
+
+    function test_checkAt_writesTheBlockChecked() public {
+        // The block checked, its number and its time, is written beside the readings.
+        string memory folder = "tmp/check/at/block-checked";
+        vm.createDir(folder, true);
+        vm.writeFile(string.concat(folder, "/after-block.tsv"), "marker");
+        uint256 referencePoint = vm.snapshotState();
+        vm.roll(4321);
+        vm.warp(8765);
+        uint256 checked = vm.snapshotState();
+
+        CheckHarness(harness).checkAt(
+            _pointCheck(_listing(true), _none(), _noTransfers(), "block-checked"),
+            referencePoint,
+            checked,
+            _noTransfers()
+        );
+
+        assertEq(vm.readFile(string.concat(folder, "/after-block.tsv")), "4321\t8765\n");
     }
 
     // ── the claim forms ───────────────────────────────────────────────────────────────────────────

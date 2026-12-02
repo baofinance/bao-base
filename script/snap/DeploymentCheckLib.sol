@@ -57,10 +57,12 @@ library DeploymentCheckLib {
         uint256 roles;
     }
 
-    /// What the execution of the action checked logged: its transfers and its role updates, each in the order logged.
-    struct Logged {
+    /// What the execution of the action checked did: the transfers and the role updates it logged, each in the order
+    /// logged, and the storage slots it wrote.
+    struct Execution {
         Transfer[] transfers;
         RoleUpdate[] roleUpdates;
+        DeploymentSnapLib.Slot[] written;
     }
 
     /// A check of the state at a point against the state at a reference point: the listing, the prefix of the proxies
@@ -176,17 +178,18 @@ library DeploymentCheckLib {
     /// Checks the state at the point `checked` against the state at `referencePoint`, each moved to by `select`, a
     /// paused proxy's earlier implementation found in the history `slotAt` gives. The proxies under the prefix are read
     /// at both points, views and storage, at the check's addresses, those the proxies' views return at either point,
-    /// the parties of the transfers `logged` and the holders of its role updates. Every reading that differs is
-    /// claimed, a view's aside, and every claim claims a change: a view also reads the block's time and other contracts,
-    /// which move between two points with nothing written. Every transfer logged of a token that is a proxy under the
-    /// prefix, or whose sender or receiver is one or is one of the check's accounts, is one the check expects, and every
-    /// one it expects is logged; so is every role update a proxy under the prefix logged. The readings at both points and
-    /// the changes are written to the check's folder either way; it ends at the point checked.
+    /// the parties of the transfers `execution` logged and the holders of its role updates; so is each slot it wrote on
+    /// one of them that no layout names. Every reading that differs is claimed, a view's aside, and every claim claims
+    /// a change: a view also reads the block's time and other contracts, which move between two points with nothing
+    /// written. Every transfer logged of a token that is a proxy under the prefix, or whose sender or receiver is one
+    /// or is one of the check's accounts, is one the check expects, and every one it expects is logged; so is every
+    /// role update a proxy under the prefix logged. The readings at both points, the changes and the block checked are
+    /// written to the check's folder either way; it ends at the point checked.
     function checkAt(
         PointCheck memory check,
         uint256 referencePoint,
         uint256 checked,
-        Logged memory logged,
+        Execution memory execution,
         function(uint256) select,
         function(address, uint256) returns (bytes32) slotAt
     ) internal {
@@ -198,18 +201,35 @@ library DeploymentCheckLib {
         select(checked);
         DeploymentSnapLib.Target[] memory atChecked = DeploymentSnapLib.targets(parsed, check.prefix, slotAt);
         known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atChecked));
-        known = DeploymentSnapLib.union(known, _transferParties(logged.transfers));
-        known = DeploymentSnapLib.union(known, _roleHolders(logged.roleUpdates));
+        known = DeploymentSnapLib.union(known, _transferParties(execution.transfers));
+        known = DeploymentSnapLib.union(known, _roleHolders(execution.roleUpdates));
         uint256 blockTime = block.timestamp;
+        uint256 checkedBlock = block.number;
         Reads memory reads;
-        reads.afterwards = DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference));
+        reads.afterwards = DeploymentSnapLib.readings(
+            parsed,
+            atChecked,
+            known,
+            _layouts(atChecked, atReference),
+            execution.written
+        );
         select(referencePoint);
-        reads.before = DeploymentSnapLib.readings(parsed, atReference, known, _layouts(atReference, atChecked));
+        reads.before = DeploymentSnapLib.readings(
+            parsed,
+            atReference,
+            known,
+            _layouts(atReference, atChecked),
+            execution.written
+        );
         select(checked);
         Judged memory judged = _judge(check.claims, reads, blockTime);
-        _transferMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), logged.transfers, judged);
-        _roleUpdateMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), logged.roleUpdates, judged);
+        _transferMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), execution.transfers, judged);
+        _roleUpdateMismatches(check, DeploymentSnapLib.proxiesOf(atChecked), execution.roleUpdates, judged);
         _write(check.folder, reads, judged);
+        vm.writeFile(
+            string.concat(check.folder, "/after-block.tsv"),
+            string.concat(vm.toString(checkedBlock), "\t", vm.toString(blockTime), "\n")
+        );
         if (judged.failureCount > 0) {
             revert ClaimsFailed(_joined(judged.failures, judged.failureCount));
         }
@@ -253,9 +273,9 @@ library DeploymentCheckLib {
         address[] memory ours = DeploymentSnapLib.union(proxies, check.accounts);
         bool[] memory matched = new bool[](check.transfers.length);
         for (uint256 f = 0; f < found.length; ++f) {
-            bool touchesOurs = _includes(proxies, found[f].token) ||
-                _includes(ours, found[f].from) ||
-                _includes(ours, found[f].to);
+            bool touchesOurs = DeploymentSnapLib.includes(proxies, found[f].token) ||
+                DeploymentSnapLib.includes(ours, found[f].from) ||
+                DeploymentSnapLib.includes(ours, found[f].to);
             if (!touchesOurs) {
                 continue;
             }
@@ -315,7 +335,7 @@ library DeploymentCheckLib {
     ) private pure {
         bool[] memory matched = new bool[](check.roleUpdates.length);
         for (uint256 f = 0; f < found.length; ++f) {
-            if (!_includes(proxies, found[f].contractAddress)) {
+            if (!DeploymentSnapLib.includes(proxies, found[f].contractAddress)) {
                 continue;
             }
             bool expected;
@@ -358,15 +378,6 @@ library DeploymentCheckLib {
             one[0] = updates[u].holder;
             holders = DeploymentSnapLib.union(holders, one);
         }
-    }
-
-    function _includes(address[] memory accounts, address account) private pure returns (bool) {
-        for (uint256 i = 0; i < accounts.length; ++i) {
-            if (accounts[i] == account) {
-                return true;
-            }
-        }
-        return false;
     }
 
     // ── judging ───────────────────────────────────────────────────────────────────────────────────

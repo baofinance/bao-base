@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 import {ArtifactCodeLib} from "@bao-script/deployment/ArtifactCodeLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// @title DeployedCodeLib
 /// @notice Which upgrades a Safe batch makes and which implementations it installs, and whether the code at an address
@@ -69,7 +70,7 @@ library DeployedCodeLib {
         Upgrade[] memory made = upgrades(batch);
         implementations = new address[](0);
         for (uint256 i = 0; i < made.length; ++i) {
-            if (!_includes(implementations, made[i].implementation)) {
+            if (!DeploymentSnapLib.includes(implementations, made[i].implementation)) {
                 address[] memory longer = new address[](implementations.length + 1);
                 for (uint256 j = 0; j < implementations.length; ++j) {
                     longer[j] = implementations[j];
@@ -206,14 +207,5 @@ library DeployedCodeLib {
 
     function _transaction(uint256 index) private pure returns (string memory) {
         return string.concat(".transactions[", vm.toString(index), "]");
-    }
-
-    function _includes(address[] memory accounts, address account) private pure returns (bool) {
-        for (uint256 i = 0; i < accounts.length; ++i) {
-            if (accounts[i] == account) {
-                return true;
-            }
-        }
-        return false;
     }
 }

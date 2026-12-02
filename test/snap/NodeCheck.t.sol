@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {Vm} from "forge-std/Vm.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
 import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
+import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 import {NodeCheck} from "@bao-script/snap/NodeCheck.sol";
 import {CoverageSkipLib} from "@bao-test/snap/fixtures/CoverageSkipLib.sol";
 import {DeployedCodeFixture} from "@bao-test/snap/fixtures/DeployedCodeFixture.sol";
@@ -12,12 +15,62 @@ import {
 } from "@bao-test/snap/fixtures/DeployedCodeLinkingFixture.sol";
 import {BatchFileTextLib} from "@bao-test/snap/fixtures/BatchFileTextLib.sol";
 
+/// Writes a slot, and writes one then reverts: the writes a replay records.
+contract SlotWriter {
+    function write(uint256 slot, uint256 value) external {
+        assembly {
+            sstore(slot, value)
+        }
+    }
+
+    function writeThenRevert(uint256 slot, uint256 value) external {
+        assembly {
+            sstore(slot, value)
+        }
+        revert("refused");
+    }
+}
+
+/// Takes ether, or refuses it.
+contract EtherTaker {
+    bool public refuses;
+
+    function setRefuses(bool refuses_) external {
+        refuses = refuses_;
+    }
+
+    receive() external payable {
+        require(!refuses, "refused");
+    }
+}
+
 /// NodeCheck's reads of what the verify commands give it: the transfers and role updates files, the code the node
-/// holds, and the code of the implementations a batch file installs. Its checks fork the node, and are run where a
-/// node is (harbor's rehearsals).
+/// holds, the code of the implementations a batch file installs, and the replay of a batch's execution. Its checks
+/// fork the node, and are run where a node is (harbor's rehearsals).
 contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     /// WETH on mainnet: a contract forge does not place in a test's environment.
     address private constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+
+    /// A mined Safe execution, the one the Python tests measure (tests/bin/test_batch_execution.py): BTC::stETH's 1.3
+    /// upgrade, the 142nd transaction of its block, which executes the batch file below.
+    bytes32 private constant SAFE_EXECUTION = 0xd8e34b0a1d0678cfceff19187e37cd430c51173f18ed9bd251b851f443c11a56;
+    uint256 private constant SAFE_EXECUTION_BLOCK = 26_427_184;
+    string private constant SAFE_BATCH =
+        "tests/bin/fixtures/safe-execution/Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json";
+
+    /// The replay's node, block and transactions: the Safe execution's, on mainnet.
+    function _node() internal pure override returns (string memory) {
+        return "mainnet";
+    }
+
+    function _batchBlock() internal pure override returns (uint256) {
+        return SAFE_EXECUTION_BLOCK;
+    }
+
+    function _transactions() internal pure override returns (bytes32[] memory hashes) {
+        hashes = new bytes32[](1);
+        hashes[0] = SAFE_EXECUTION;
+    }
 
     /// `transfersOf`, called externally, for a test that expects it to revert.
     function transfersOfText(string memory text) external pure returns (DeploymentCheckLib.Transfer[] memory) {
@@ -204,5 +257,99 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 "; the artifact nearest it is DeployedCodeLinkingFixture.sol/DeployedCodeLinkingFixture.json"
             )
         );
+    }
+
+    // ── the replay ────────────────────────────────────────────────────────────────────────────────
+
+    /// The slots a recorded execution wrote on the accounts watched: each once, with the value written last; a
+    /// reverted write, and a write to an account not watched, left out.
+    function test_writtenOf_eachSlotOnceWithItsLastValue() public {
+        SlotWriter watched = new SlotWriter();
+        SlotWriter other = new SlotWriter();
+        vm.startStateDiffRecording();
+        watched.write(1, 5);
+        watched.write(1, 6);
+        watched.write(2, 7);
+        try watched.writeThenRevert(3, 9) {} catch {} // solhint-disable-line no-empty-blocks
+        other.write(4, 1);
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        address[] memory on = new address[](1);
+        on[0] = address(watched);
+
+        (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values) = writtenOf(accesses, on);
+
+        assertEq(written.length, 2, "two slots written");
+        assertEq(written[0].account, address(watched));
+        assertEq(written[0].slot, bytes32(uint256(1)));
+        assertEq(values[0], bytes32(uint256(6)));
+        assertEq(written[1].account, address(watched));
+        assertEq(written[1].slot, bytes32(uint256(2)));
+        assertEq(values[1], bytes32(uint256(7)));
+    }
+
+    /// The ether a recorded execution moved: each call that carried value and was not reverted, from the caller to the
+    /// account called.
+    function test_etherOf_eachValueMovedByACallNotReverted() public {
+        EtherTaker taker = new EtherTaker();
+        EtherTaker refuser = new EtherTaker();
+        refuser.setRefuses(true);
+        vm.deal(address(this), 10);
+        vm.startStateDiffRecording();
+        (bool sent, ) = payable(address(taker)).call{value: 3}("");
+        (bool refused, ) = payable(address(refuser)).call{value: 4}("");
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        assertTrue(sent && !refused, "the taker took, the refuser refused");
+
+        EtherMoved[] memory moved = etherOf(accesses);
+
+        assertEq(moved.length, 1, "one movement");
+        assertEq(moved[0].from, address(this));
+        assertEq(moved[0].to, address(taker));
+        assertEq(moved[0].amount, 3);
+    }
+
+    /// Each slot that holds other than what the replay left in it is reported with both values; one that holds it is
+    /// not.
+    function test_replayFailures_reportEachSlotHoldingOtherThanTheReplayLeft() public {
+        SlotWriter account = new SlotWriter();
+        account.write(1, 5);
+        account.write(2, 8);
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](2);
+        written[0] = DeploymentSnapLib.Slot(address(account), bytes32(uint256(1)));
+        written[1] = DeploymentSnapLib.Slot(address(account), bytes32(uint256(2)));
+        bytes32[] memory values = new bytes32[](2);
+        values[0] = bytes32(uint256(5));
+        values[1] = bytes32(uint256(9));
+
+        assertEq(
+            replayFailures(written, values),
+            string.concat(
+                "slot ",
+                vm.toString(bytes32(uint256(2))),
+                " of ",
+                vm.toString(address(account)),
+                ": the replay left ",
+                vm.toString(bytes32(uint256(9))),
+                ", the chain holds ",
+                vm.toString(bytes32(uint256(8)))
+            )
+        );
+    }
+
+    /// A mined Safe execution, replayed at the block before its own, leaves in each slot it wrote what the chain holds
+    /// after its block; among them, the implementation slot of the contract its first call upgrades.
+    function test_replay_ofAMinedSafeExecutionLeavesWhatTheChainHolds() public {
+        address[] memory on = new address[](1);
+        on[0] = vm.parseJsonAddress(vm.readFile(SAFE_BATCH), ".transactions[0].to");
+        selectTheBatchBlock();
+
+        (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, ) = _replay(on);
+
+        bool upgraded;
+        for (uint256 i = 0; i < written.length; ++i) {
+            upgraded = upgraded || written[i].slot == ERC1967Utils.IMPLEMENTATION_SLOT;
+        }
+        assertTrue(upgraded, "the replay wrote the upgraded contract's implementation slot");
+        assertEq(replayFailures(written, values), "");
     }
 }

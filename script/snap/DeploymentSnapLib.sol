@@ -119,6 +119,12 @@ library DeploymentSnapLib {
         uint256 length;
     }
 
+    /// A storage slot of an account.
+    struct Slot {
+        address account;
+        bytes32 slot;
+    }
+
     /// A paused proxy's implementation before the pause, and the block the pause was made at.
     struct Pause {
         address proxy;
@@ -251,16 +257,18 @@ library DeploymentSnapLib {
         string memory prefix,
         address[] memory extraKnown
     ) internal returns (Reading[] memory) {
-        return read(listing, prefix, extraKnown, implementationSlotOnChainAt);
+        return read(listing, prefix, extraKnown, implementationSlotOnChainAt, new Slot[](0));
     }
 
     /// The readings of every proxy under `prefix`, storage included, a paused proxy's earlier implementation found in
-    /// the history of its implementation slot that `slotAt` gives: the slot's value at a block.
+    /// the history of its implementation slot that `slotAt` gives: the slot's value at a block; and each slot of
+    /// `written` on one of them that no layout names, by its slot.
     function read(
         string memory listing,
         string memory prefix,
         address[] memory extraKnown,
-        function(address, uint256) returns (bytes32) slotAt
+        function(address, uint256) returns (bytes32) slotAt,
+        Slot[] memory written
     ) internal returns (Reading[] memory) {
         Listing memory parsed = parse(listing);
         Target[] memory found = targets(parsed, prefix, slotAt);
@@ -271,7 +279,7 @@ library DeploymentSnapLib {
             layouts[i] = new string[](1);
             layouts[i][0] = found[i].contractType;
         }
-        return readings(parsed, found, known, layouts);
+        return readings(parsed, found, known, layouts, written);
     }
 
     /// Every proxy under `prefix`, in the listing's order, with the implementation each is read as: a paused proxy's
@@ -414,12 +422,15 @@ library DeploymentSnapLib {
     /// The readings of the targets: their account facts and implementations, their views at the known addresses, and
     /// their storage by the layout of each type `layouts` names for them, at the same index. A check reads a proxy whose
     /// type changes between two points by both types' layouts at both. A label the layouts define alike is read once;
-    /// one they define differently is read by each, its type after it in brackets.
+    /// one they define differently is read by each, its type after it in brackets. Each slot of `written` on a target
+    /// that none of its layouts names at a known address, nor is its implementation slot, is read as its word, labelled
+    /// `slot <slot>`.
     function readings(
         Listing memory parsed,
         Target[] memory found,
         address[] memory known,
-        string[][] memory layouts
+        string[][] memory layouts,
+        Slot[] memory written
     ) internal returns (Reading[] memory) {
         Readings memory read_ = Readings(new Reading[](64), 0);
         for (uint256 i = 0; i < found.length; ++i) {
@@ -437,6 +448,7 @@ library DeploymentSnapLib {
         _restore(found);
         for (uint256 i = 0; i < found.length; ++i) {
             _storageReadings(parsed, found[i].proxy, layouts[i], known, read_);
+            _writtenReadings(parsed, found[i].proxy, layouts[i], known, written, read_);
         }
         Reading[] memory items = read_.items;
         uint256 length = read_.length;
@@ -514,6 +526,57 @@ library DeploymentSnapLib {
                 _readEntry(proxy, entry, definedOtherwise ? string.concat(" (", types[t], ")") : "", known, read_);
             }
         }
+    }
+
+    /// Each slot of `written` on `proxy` that is not its implementation slot and that no field or entry of `types`'
+    /// layouts names at a known address: read as its word, labelled `slot <slot>`.
+    function _writtenReadings(
+        Listing memory parsed,
+        Proxy memory proxy,
+        string[] memory types,
+        address[] memory known,
+        Slot[] memory written,
+        Readings memory read_
+    ) private view {
+        for (uint256 w = 0; w < written.length; ++w) {
+            bytes32 slot = written[w].slot;
+            if (written[w].account != proxy.proxy || slot == ERC1967Utils.IMPLEMENTATION_SLOT) {
+                continue;
+            }
+            if (_named(parsed, types, known, uint256(slot))) {
+                continue;
+            }
+            string memory label = string.concat("slot ", vm.toString(slot));
+            _add(read_, proxy.key, label, vm.toString(vm.load(proxy.proxy, slot)), false);
+        }
+    }
+
+    /// Whether a field of `types`' layouts, or an entry of them at one of `known`, is at `slot`.
+    function _named(
+        Listing memory parsed,
+        string[] memory types,
+        address[] memory known,
+        uint256 slot
+    ) private pure returns (bool) {
+        (uint256[][] memory fieldsOf, uint256[][] memory entriesOf) = _ofEachType(parsed, types);
+        for (uint256 t = 0; t < fieldsOf.length; ++t) {
+            for (uint256 j = 0; j < fieldsOf[t].length; ++j) {
+                if (parsed.fields[fieldsOf[t][j]].slot == slot) {
+                    return true;
+                }
+            }
+        }
+        for (uint256 t = 0; t < entriesOf.length; ++t) {
+            for (uint256 j = 0; j < entriesOf[t].length; ++j) {
+                Entry memory entry = parsed.entries[entriesOf[t][j]];
+                for (uint256 k = 0; k < known.length; ++k) {
+                    if (uint256(keccak256(abi.encode(known[k], entry.mappingSlot))) + entry.slots[0] == slot) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /// For each of `types`, the indices of its fields among the listing's, and of its entries keyed by one address.
@@ -918,6 +981,16 @@ library DeploymentSnapLib {
         for (uint256 i = 0; i < found.length; ++i) {
             proxies[i] = found[i].proxy.proxy;
         }
+    }
+
+    /// Whether `addresses` holds `wanted`.
+    function includes(address[] memory addresses, address wanted) internal pure returns (bool) {
+        for (uint256 i = 0; i < addresses.length; ++i) {
+            if (addresses[i] == wanted) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// The addresses of `first`, then each of `second` not among them, each once.

@@ -782,6 +782,81 @@ def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(
     assert ["rpc", "eth_getBlockByNumber", "0x65", "true", "--rpc-url", "local"] in seen["casts"]
 
 
+# verify-batch gives the check the file to write the ether the execution moved to, empty until the check writes it.
+def test_verify_batch_gives_the_check_the_file_for_the_ether_the_execution_moved(tmp_path):
+    batch, node = _local_execution()
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    (call,) = seen["calls"]
+    folder = f"tmp/verify/{_SCRIPT}_Batch"
+    assert call["env"]["BAO_CHECK_ETHER"] == f"{folder}/ether.tsv"
+    assert (seen["work"] / folder / "ether.tsv").read_text() == ""
+
+
+_APPROVED_FOLDER = "script/verify/emptying"
+_GOLD_READINGS = {
+    "before.tsv": ["GOLD::pool\tcount()\t5"],
+    "after.tsv": ["GOLD::pool\tcount()\t7", "GOLD::pool\tupdatedAt\t200"],
+    "after-block.tsv": ["100\t200"],
+}
+
+
+# With no approved file beside the check's source, verify writes one from the check folder's before state and fails,
+# leaving the received text beside it: the after state, the block's time as its placeholder.
+def test_verify_writes_the_approved_file_from_the_before_state_and_fails_until_approved(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
+
+    approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
+    assert seen["status"] == 1
+    assert approved.read_text() == "names\nstate\nGOLD::pool\tcount()\t5\nexecution\n"
+    assert received.read_text() == (
+        "names\nstate\nGOLD::pool\tcount()\t7\nGOLD::pool\tupdatedAt\t<block time>\nexecution\n"
+    )
+    assert any(str(approved.relative_to(seen["work"])) in line for line in seen["stderr"].splitlines()), seen["stderr"]
+
+
+# An approved file holding the received text, notes aside, passes.
+def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
+    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
+    approved.parent.mkdir(parents=True)
+    approved.write_text(
+        "names\nstate\nGOLD::pool\tcount()\t7\t# the batch's count\nGOLD::pool\tupdatedAt\t<block time>\nexecution\n"
+    )
+
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
+
+    assert seen["status"] == 0, seen["stderr"]
+    assert not approved.with_name(f"{_SCRIPT}_Deploy.gold.received.tsv").exists()
+
+
+# A batch's received text holds its execution: each transfer and role update it logged, every address named.
+def test_verify_batch_approves_the_executions_transfers_and_role_updates(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    batch, node = _local_execution()
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+        readings=_GOLD_READINGS,
+    )
+
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Batch.gold.received.tsv"
+    lines = received.read_text().splitlines()
+    execution = lines[lines.index("execution") + 1 :]
+    assert [line.split("\t")[0] for line in execution] == ["transfer", "transfer", "roles"]
+    assert all("0x" not in line for line in execution), execution
+
+
 # verify-batch gives the check the execution's transactions, a hash a line in their order, so it can replay them to
 # find the slots they wrote.
 def test_verify_batch_gives_the_check_the_executions_transactions(tmp_path):

@@ -106,7 +106,16 @@ contract SnapHarness {
         string memory prefix,
         address[] memory extraKnown
     ) external returns (DeploymentSnapLib.Reading[] memory) {
-        return DeploymentSnapLib.read(listing, prefix, extraKnown, _slotAt);
+        return DeploymentSnapLib.read(listing, prefix, extraKnown, _slotAt, new DeploymentSnapLib.Slot[](0));
+    }
+
+    function readWritten(
+        string memory listing,
+        string memory prefix,
+        address[] memory extraKnown,
+        DeploymentSnapLib.Slot[] memory written
+    ) external returns (DeploymentSnapLib.Reading[] memory) {
+        return DeploymentSnapLib.read(listing, prefix, extraKnown, _slotAt, written);
     }
 
     function implementationBeforePause(address proxy) external returns (address before, uint256 pausedAt) {
@@ -511,6 +520,44 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", string.concat("balances[", vm.toString(pool), "]")), "0");
         // at the two proxies, alice, and the two addresses the views return
         assertEq(_labelsStartingWith(readings, "GOLD::pool", "balances["), 5);
+    }
+
+    function test_aWrittenSlotNoLayoutNamesIsReadByItsSlot() public {
+        // A slot the execution wrote that no field or entry of the layout names is read as its word, labelled by it.
+        bytes32 unnamed = bytes32(uint256(99));
+        bytes32 word = bytes32(uint256(0xbeef));
+        vm.store(pool, unnamed, word);
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](1);
+        written[0] = DeploymentSnapLib.Slot(pool, unnamed);
+
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readWritten(
+            _listing(),
+            "GOLD::",
+            _none(),
+            written
+        );
+
+        assertEq(_value(readings, "GOLD::pool", string.concat("slot ", vm.toString(unnamed))), vm.toString(word));
+    }
+
+    function test_aWrittenSlotALayoutNamesIsNotReadAgain() public {
+        // A written slot that a field names, that an entry names at a known address, or that is the implementation
+        // slot, is read by its name only.
+        address[] memory one = new address[](1);
+        one[0] = alice;
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](3);
+        written[0] = DeploymentSnapLib.Slot(pool, bytes32(uint256(0)));
+        written[1] = DeploymentSnapLib.Slot(pool, keccak256(abi.encode(alice, BALANCES_SLOT)));
+        written[2] = DeploymentSnapLib.Slot(pool, ERC1967Utils.IMPLEMENTATION_SLOT);
+
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readWritten(
+            _listing(),
+            "GOLD::",
+            one,
+            written
+        );
+
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "slot "), 0);
     }
 
     function test_fieldValue_isTheFieldsReading() public {

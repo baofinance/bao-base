@@ -148,7 +148,13 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from approvaltests.approval_exception import ApprovalException
+from approvaltests.reporters.environment_variable_reporter import EnvironmentVariableReporter
+from approvaltests.reporters.first_working_reporter import FirstWorkingReporter
+from approvaltests.reporters.python_native_reporter import PythonNativeReporter
+
 import batch_execution
+import check_approval
 import deployment_snap
 from provider_failures import reads_as_the_providers
 
@@ -170,7 +176,8 @@ CHECKS = Path("script/verify")
 
 # what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
 # check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer and the
-# RolesUpdated logs of its execution there, and the execution's transactions
+# RolesUpdated logs of its execution there, the execution's transactions, and the file the check writes the ether the
+# execution moved to
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
 NODE_VARIABLE = "BAO_CHECK_NODE"
@@ -179,6 +186,7 @@ BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
 TRANSFERS_VARIABLE = "BAO_CHECK_TRANSFERS"
 ROLE_UPDATES_VARIABLE = "BAO_CHECK_ROLE_UPDATES"
 TRANSACTIONS_VARIABLE = "BAO_CHECK_TRANSACTIONS"
+ETHER_VARIABLE = "BAO_CHECK_ETHER"
 
 
 def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
@@ -426,11 +434,17 @@ def _node_state(network: str, local: bool, salt: str) -> tuple[str, Path, list[P
 
 
 def _verify(
-    contract: str, environ: Mapping[str, str], folder: Path, state_files: Sequence[Path], arguments: Sequence[str]
+    contract: str,
+    environ: Mapping[str, str],
+    folder: Path,
+    state_files: Sequence[Path],
+    arguments: Sequence[str],
+    execution: Mapping[str, Path],
 ) -> int:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
-    files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. The run's exit
-    status, a failure when no test ran."""
+    files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
+    each check folder forge wrote, its after state and the lines of `execution` (a kind to its file, as forge leaves
+    it). The run's exit status, a failure when no test ran or a check folder is not as approved."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -445,11 +459,66 @@ def _verify(
     forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
     _sort_readings(checks)
+    approval = _approve(contract, folder, results, execution) if checks.is_dir() else 0
     if status != 0:
         return status
     if _tests_ran(results) == 0:
         print(f"❌ forge ran no test of {contract} in {CHECKS}/: nothing was checked", file=sys.stderr, flush=True)
         return 1
+    return approval
+
+
+def _approve(contract: str, folder: Path, results: Path, execution: Mapping[str, Path]) -> int:
+    """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.tsv` beside
+    the check's source (which forge's `results` name), first written from the folder's before state when there is none:
+    the after state, and each line of `execution`'s files, its kind first. Every address is named as the approved file
+    names it, or as the listing does; the block checked is a placeholder. The reporter is the one
+    `APPROVAL_TESTS_USE_REPORTER` names, otherwise the diff on the console. A failure when a folder is not as approved
+    or an approved file has a problem."""
+    suites = [key for key in json.loads(results.read_text()) if key.endswith(f":{contract}")] if results.is_file() else []
+    if not suites:
+        print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
+        return 1
+    source = Path(suites[0].rsplit(":", 1)[0])
+    proposals = {}
+    for line in (folder / "listing.tsv").read_text().splitlines():
+        fields = line.split("\t")
+        if fields[0] == "proxy":
+            proposals[fields[2]] = fields[1]
+        elif fields[0] == "implementation":
+            proposals[fields[1]] = fields[2]
+    executed = [
+        f"{kind}\t{line}" for kind, file in execution.items() for line in file.read_text().splitlines() if line
+    ]
+    reporter = FirstWorkingReporter(EnvironmentVariableReporter(), PythonNativeReporter())
+    status = 0
+    for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
+        block = check / "after-block.tsv"
+        if not block.is_file():
+            print(f"❌ {check}: no after-block.tsv, which a check writes beside its readings", file=sys.stderr)
+            status = 1
+            continue
+        number, time = block.read_text().split()
+        before, after = ((check / name).read_text().splitlines() for name in ("before.tsv", "after.tsv"))
+        approved = source.parent / f"{contract}.{check.name}.approved.tsv"
+        seed = check_approval.render(check_approval.Readings(before, []), proposals=proposals)
+        text = check_approval.render(
+            check_approval.Readings(after, executed),
+            approved.read_text() if approved.is_file() else seed,
+            proposals,
+            {number: "<block>", time: "<block time>"},
+        )
+        try:
+            check_approval.verify_check(text, approved, seed, reporter)
+        except check_approval.ApprovedFileRefused as refused:
+            print(f"❌ {refused}", file=sys.stderr)
+            status = 1
+        except ApprovalException:
+            received = approved.with_name(approved.name.replace(".approved.", ".received.", 1))
+            print(f"❌ {check}: not as {approved} approves; this run's is {received}", file=sys.stderr)
+            status = 1
+        else:
+            print(f"  approved:   {approved}", file=sys.stderr)
     return status
 
 
@@ -477,7 +546,7 @@ def verify_script(argv: Sequence[str]) -> int:
     else:
         print(f"  batch file: none in {state_folder / 'batch'}", file=sys.stderr, flush=True)
     folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
-    return _verify(contract, environ, folder, state_files, arguments)
+    return _verify(contract, environ, folder, state_files, arguments, {})
 
 
 def verify_batch(argv: Sequence[str]) -> int:
@@ -532,6 +601,8 @@ def verify_batch(argv: Sequence[str]) -> int:
     updates = batch_execution.role_updates(receipts)
     role_updates.write_text("".join(f"{line}\n" for line in updates))
     print(f"  role updates: {role_updates}, {_some(len(updates), 'role update')}", file=sys.stderr, flush=True)
+    ether = folder / "ether.tsv"
+    ether.write_text("")
     environ = {
         **os.environ,
         **invariant_settings(os.environ),
@@ -541,5 +612,7 @@ def verify_batch(argv: Sequence[str]) -> int:
         TRANSFERS_VARIABLE: str(transfers),
         ROLE_UPDATES_VARIABLE: str(role_updates),
         TRANSACTIONS_VARIABLE: str(transactions),
+        ETHER_VARIABLE: str(ether),
     }
-    return _verify(contract, environ, folder, state_files, arguments)
+    execution = {"transfer": transfers, "roles": role_updates, "ether": ether}
+    return _verify(contract, environ, folder, state_files, arguments, execution)
