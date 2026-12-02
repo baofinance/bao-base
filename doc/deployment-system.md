@@ -116,33 +116,37 @@ none ran. They name for the check, in the environment, the node, the listing of 
 batch file: for verify-script the newest the script saved, for verify-batch the one given. verify-batch first
 finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
-It names the block, and the `Transfer` logs of that execution, which it writes to `transfers.tsv`. The listing,
-forge's results and the checks' readings go in one folder, `--out <folder>`, by default `tmp/verify/<check>/`.
+It names the block; writes the `Transfer` and `RolesUpdated` logs of that execution to `transfers.tsv` and
+`role-updates.tsv`; and names their parties (`parties.tsv`) and the execution's transactions (`transactions.tsv`),
+which the check replays. The listing, forge's results and the checks' readings go in one folder, `--out <folder>`,
+by default `tmp/verify/<check>/`.
 The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
 test calls `checkTheDeploy(check, referenceBlock)`, which reads the node at its head, or `checkTheBatch(check,
 referenceBlock)`, which reads it at the batch's block. Each reads mainnet at the reference block, a block of the
-fork-block registry before the activity began, and compares the two (`DeploymentCheckLib.checkAt`):
+fork-block registry before the activity began (`DeploymentCheckLib.checkAt`):
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
-  at the check's addresses, those the proxies' views return at either block, and the parties of the transfers
-  logged. A proxy on a pauser is read on the implementation it ran before its pause. A proxy whose type differs
-  between the blocks is read by both types' layouts at both: a field only one layout has reads the same at both
-  while nothing writes its slot. A label both define alike is read once; one they define differently is read by
-  each, its type after it in brackets. An entry of a mapping at an address no reading names is not seen.
+  at the check's addresses, those the proxies' views return at either block, and the parties of the execution's
+  transfers and role updates. A proxy whose type differs between the blocks is read by both types' layouts at
+  both: a field only one layout has reads the same at both while nothing writes its slot. A label both define
+  alike is read once; one they define differently is read by each, its type after it in brackets. A type the build
+  lacks (a pauser no longer in the source) has no view and no layout: its proxy is read for its account facts and
+  implementation, and by the other block's layout. Each slot the execution wrote that no layout names is read by
+  its slot, so an entry of a mapping at an address no reading names is seen when the execution writes it.
   `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a file.
-- **What it requires.** Each storage value and account fact that differs is claimed: a value it ends with, the
-  block time, an increase, a revert, or a change with its reason. Every other is the same at both blocks. A view's
-  answer may differ unclaimed: it also reads the block's time and other contracts, such as an oracle, which move
-  between two blocks with nothing written. A claim on a view is checked as any other: its value, and that it
-  changed. A claim that covers nothing fails. Each transfer logged of a token under the prefix, or into or out of
-  a proxy under it or one of the check's accounts, is one the check expects; each one it expects is logged.
-- **The roles.** A holder's roles are kept where no storage layout names them (BaoRoles' assembly), so they are
-  read only by a view. Their every change is checked by its log instead: each `RolesUpdated` a proxy under the
-  prefix logged in the execution, the contract, the holder and the roles it has after it, is one the check
-  expects, and each one it expects is logged. This sees a grant to any address, named by the check or not.
+- **The replay.** verify-batch's check replays the execution's transactions on the node from the block before the
+  batch's, recording the slots they wrote and the ether they moved; each slot must hold at the batch's block what
+  the replay left in it, or the check stops.
+- **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the state
+  after, with the execution's transfers, role updates and ether, every address written as its name, and compares
+  it with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A
+  difference fails the command, prints the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the
+  approved file for the reviewer's diff tool. With no approved file, one is first written from the state before,
+  so the first diff is the batch's changes. A role update is seen by its `RolesUpdated` log: a holder's roles are
+  kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
   code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check. Each
@@ -152,9 +156,9 @@ fork-block registry before the activity began, and compares the two (`Deployment
   deterministic deployer gives it, the address the deploy places the library at, and a fork holds that copy
   there, whatever the node holds. A library the deploy did not place fails the check.
 
-The readings at both blocks and the changes are written to the check's folder either way, a view's unclaimed
-change marked "unclaimed view", and the check ends on the block it checked, for the test to read more there. A
-test that reads the node itself selects the block first: `selectTheNodeHead()` or `selectTheBatchBlock()`.
+The readings at both blocks and the block checked are written to the check's folder, and the check ends on the
+block it checked, for the test to read more there. A test that reads the node itself selects the block first:
+`selectTheNodeHead()` or `selectTheBatchBlock()`.
 
 ## Context Gates: Production vs Test
 

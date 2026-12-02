@@ -3,7 +3,6 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 
 /// @title DeploymentSnapLib
 /// @notice The readings of a deployment's contracts at the block the active fork is on: for a person to read, and for
@@ -17,12 +16,8 @@ import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 ///   the proxies read, then each extra one not among them, then each address a view with no argument returns.
 /// - each storage value of the type at a fixed slot, labelled by its field, and each value of a mapping keyed by an
 ///   address, at each known address.
-/// A proxy on a pauser (HarborPauser_v1, BaoPauser_v1) answers no view. It is also read for `ERC-1967 implementation
-/// before the pause`: the implementation its slot held before it took the pauser. The pause is found on the slot's
-/// history: first at each block a pause was already found at, then by bisection.
-/// Every paused proxy read is put back on that implementation in the fork before any view is read, so a view that calls
-/// another paused proxy answers, and each slot is restored after the views. Its storage is read as that
-/// implementation's.
+/// A type the build lacks (a pauser no longer in the source) has no view and no layout in the listing: its proxy is
+/// read for its account facts and its implementation only.
 /// A value is decoded by its kind: an address checksummed, a bool, a number in decimal, fixed bytes in hex, a string
 /// quoted with its quotes and control characters escaped, several outputs in brackets. A raw value is its bytes in hex,
 /// and so is an answer too short for its outputs, marked. A view that reverts is read as `reverted` and its revert
@@ -34,9 +29,6 @@ library DeploymentSnapLib {
 
     /// The gas each view is called with: a block's worth.
     uint256 internal constant VIEW_GAS = 30_000_000;
-
-    /// A pauser that is deployed, and no longer in the source.
-    string internal constant BAO_PAUSER = "BaoPauser_v1";
 
     string private constant NOT_ITS_OUTPUTS = " (not its declared outputs)";
 
@@ -125,31 +117,16 @@ library DeploymentSnapLib {
         bytes32 slot;
     }
 
-    /// A paused proxy's implementation before the pause, and the block the pause was made at.
-    struct Pause {
-        address proxy;
-        address before;
-        uint256 pausedAt;
-    }
-
-    /// A proxy being read: the value its implementation slot holds and that implementation's type, and the
-    /// implementation its views and storage are read as, which for a paused proxy is the one before the pause.
+    /// A proxy being read: the implementation its slot holds, and that implementation's type.
     struct Target {
         Proxy proxy;
-        bytes32 held;
-        string heldType;
-        address readAs;
+        address implementation;
         string contractType;
-        bool paused;
-        Pause pause;
     }
 
     error NoProxyUnderThePrefix(string prefix);
     error ImplementationInNoStateFile(string contractKey, address implementation);
-    error TypeNotInTheBuild(string contractKey, string contractType);
     error ListingLineNotRead(string line);
-    error SlotHistoryDisagrees(address proxy, uint256 blockNumber, bytes32 onChain, bytes32 onTheFork);
-    error AnswerNotASlot(address proxy, uint256 blockNumber, bytes answer);
     error FieldNotListed(string contractType, string label);
 
     // ── the listing ───────────────────────────────────────────────────────────────────────────────
@@ -251,27 +228,25 @@ library DeploymentSnapLib {
 
     // ── the read ──────────────────────────────────────────────────────────────────────────────────
 
-    /// The readings of every proxy under `prefix`, a paused proxy's earlier implementation found on the chain.
+    /// The readings of every proxy under `prefix`.
     function read(
         string memory listing,
         string memory prefix,
         address[] memory extraKnown
-    ) internal returns (Reading[] memory) {
-        return read(listing, prefix, extraKnown, implementationSlotOnChainAt, new Slot[](0));
+    ) internal view returns (Reading[] memory) {
+        return read(listing, prefix, extraKnown, new Slot[](0));
     }
 
-    /// The readings of every proxy under `prefix`, storage included, a paused proxy's earlier implementation found in
-    /// the history of its implementation slot that `slotAt` gives: the slot's value at a block; and each slot of
-    /// `written` on one of them that no layout names, by its slot.
+    /// The readings of every proxy under `prefix`, storage included, and each slot of `written` on one of them that no
+    /// layout names, by its slot.
     function read(
         string memory listing,
         string memory prefix,
         address[] memory extraKnown,
-        function(address, uint256) returns (bytes32) slotAt,
         Slot[] memory written
-    ) internal returns (Reading[] memory) {
+    ) internal view returns (Reading[] memory) {
         Listing memory parsed = parse(listing);
-        Target[] memory found = targets(parsed, prefix, slotAt);
+        Target[] memory found = targets(parsed, prefix);
         address[] memory known = union(proxiesOf(found), extraKnown);
         known = union(known, returnedAddresses(parsed, found));
         string[][] memory layouts = new string[][](found.length);
@@ -282,34 +257,17 @@ library DeploymentSnapLib {
         return readings(parsed, found, known, layouts, written);
     }
 
-    /// Every proxy under `prefix`, in the listing's order, with the implementation each is read as: a paused proxy's
-    /// is the one before its pause, found on its slot's history.
-    function targets(
-        Listing memory parsed,
-        string memory prefix,
-        function(address, uint256) returns (bytes32) slotAt
-    ) internal returns (Target[] memory found) {
+    /// Every proxy under `prefix`, in the listing's order, with the implementation its slot holds.
+    function targets(Listing memory parsed, string memory prefix) internal view returns (Target[] memory found) {
         found = new Target[](parsed.proxies.length);
-        Pause[] memory pauses = new Pause[](parsed.proxies.length);
-        uint256 pauseCount;
         uint256 count;
         for (uint256 i = 0; i < parsed.proxies.length; ++i) {
-            if (!startsWith(parsed.proxies[i].key, prefix)) {
+            Proxy memory proxy = parsed.proxies[i];
+            if (!startsWith(proxy.key, prefix)) {
                 continue;
             }
-            Target memory target = _target(parsed, parsed.proxies[i]);
-            if (target.paused) {
-                target.pause = _findPause(target.proxy.proxy, target.held, pauses, pauseCount, slotAt);
-                pauses[pauseCount++] = target.pause;
-                target.readAs = target.pause.before;
-                target.contractType = _typeOf(parsed, target.proxy.key, target.pause.before);
-            }
-            for (uint256 j = 0; j < parsed.absent.length; ++j) {
-                if (same(parsed.absent[j], target.contractType)) {
-                    revert TypeNotInTheBuild(target.proxy.key, target.contractType);
-                }
-            }
-            found[count++] = target;
+            address implementation = address(uint160(uint256(vm.load(proxy.proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
+            found[count++] = Target(proxy, implementation, _typeOf(parsed, proxy.key, implementation));
         }
         if (count == 0) {
             revert NoProxyUnderThePrefix(prefix);
@@ -319,61 +277,14 @@ library DeploymentSnapLib {
         }
     }
 
-    /// A proxy's implementation, and whether it is a pauser.
-    function _target(Listing memory parsed, Proxy memory proxy) private view returns (Target memory target) {
-        target.proxy = proxy;
-        target.held = vm.load(proxy.proxy, ERC1967Utils.IMPLEMENTATION_SLOT);
-        target.readAs = address(uint160(uint256(target.held)));
-        target.heldType = _typeOf(parsed, proxy.key, target.readAs);
-        target.contractType = target.heldType;
-        target.paused = isPauser(target.heldType);
-    }
-
-    /// The pause of a proxy that holds `held`: at a block one of the first `count` pauses was made at, when two reads
-    /// confirm the slot took its value there, and otherwise by bisection.
-    function _findPause(
-        address proxy,
-        bytes32 held,
-        Pause[] memory pauses,
-        uint256 count,
-        function(address, uint256) returns (bytes32) slotAt
-    ) private returns (Pause memory) {
-        for (uint256 i = 0; i < count; ++i) {
-            uint256 at = pauses[i].pausedAt;
-            if (at == 0 || _triedBefore(pauses, i, at)) {
-                continue;
-            }
-            if (slotAt(proxy, at) != held) {
-                continue;
-            }
-            bytes32 before = slotAt(proxy, at - 1);
-            if (before != held) {
-                return Pause(proxy, address(uint160(uint256(before))), at);
-            }
-        }
-        (address earlier, uint256 pausedAt) = implementationBeforePause(proxy, slotAt);
-        return Pause(proxy, earlier, pausedAt);
-    }
-
-    /// Whether a pause before the `index`th was made at the same block, so it was tried already.
-    function _triedBefore(Pause[] memory pauses, uint256 index, uint256 at) private pure returns (bool) {
-        for (uint256 i = 0; i < index; ++i) {
-            if (pauses[i].pausedAt == at) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /// Every distinct address other than zero that a view with no argument of the targets returns, at an output
     /// declared an address.
     function returnedAddresses(
         Listing memory parsed,
         Target[] memory found
-    ) internal returns (address[] memory addresses) {
+    ) internal view returns (address[] memory addresses) {
         addresses = new address[](parsed.views.length * 4);
         uint256 count;
-        _putBack(found);
         for (uint256 i = 0; i < found.length; ++i) {
             for (uint256 j = 0; j < parsed.views.length; ++j) {
                 View memory view_ = parsed.views[j];
@@ -383,7 +294,6 @@ library DeploymentSnapLib {
                 (addresses, count) = _addReturned(found[i].proxy.proxy, view_, addresses, count);
             }
         }
-        _restore(found);
         assembly ("memory-safe") {
             mstore(addresses, count)
         }
@@ -431,13 +341,11 @@ library DeploymentSnapLib {
         address[] memory known,
         string[][] memory layouts,
         Slot[] memory written
-    ) internal returns (Reading[] memory) {
+    ) internal view returns (Reading[] memory) {
         Readings memory read_ = Readings(new Reading[](64), 0);
         for (uint256 i = 0; i < found.length; ++i) {
             _accountReadings(found[i], read_);
         }
-        // Every paused proxy is put back before any view is read, so a view that calls another paused proxy answers.
-        _putBack(found);
         for (uint256 i = 0; i < found.length; ++i) {
             for (uint256 j = 0; j < parsed.views.length; ++j) {
                 if (same(parsed.views[j].contractType, found[i].contractType)) {
@@ -445,7 +353,6 @@ library DeploymentSnapLib {
                 }
             }
         }
-        _restore(found);
         for (uint256 i = 0; i < found.length; ++i) {
             _storageReadings(parsed, found[i].proxy, layouts[i], known, read_);
             _writtenReadings(parsed, found[i].proxy, layouts[i], known, written, read_);
@@ -460,19 +367,10 @@ library DeploymentSnapLib {
 
     function _accountReadings(Target memory target, Readings memory read_) private view {
         Proxy memory proxy = target.proxy;
-        address held = address(uint160(uint256(target.held)));
         _add(read_, proxy.key, "account balance", vm.toString(proxy.proxy.balance), false);
         _add(read_, proxy.key, "account nonce", vm.toString(vm.getNonce(proxy.proxy)), false);
         _add(read_, proxy.key, "account code hash", vm.toString(proxy.proxy.codehash), false);
-        _add(read_, proxy.key, "ERC-1967 implementation", named(held, target.heldType), false);
-        if (target.paused) {
-            string memory before = string.concat(
-                named(target.readAs, target.contractType),
-                ", paused at block ",
-                vm.toString(target.pause.pausedAt)
-            );
-            _add(read_, proxy.key, "ERC-1967 implementation before the pause", before, false);
-        }
+        _add(read_, proxy.key, "ERC-1967 implementation", named(target.implementation, target.contractType), false);
     }
 
     /// The value of the field `label` of `contractType`'s layout at `proxy`, on the active fork, written as a reading
@@ -669,25 +567,6 @@ library DeploymentSnapLib {
         }
     }
 
-    /// Each put back on the implementation it is read as, when paused.
-    function _putBack(Target[] memory found) private {
-        for (uint256 i = 0; i < found.length; ++i) {
-            if (found[i].paused) {
-                bytes32 readAs = bytes32(uint256(uint160(found[i].readAs)));
-                vm.store(found[i].proxy.proxy, ERC1967Utils.IMPLEMENTATION_SLOT, readAs);
-            }
-        }
-    }
-
-    /// Each left holding what its slot held, when paused.
-    function _restore(Target[] memory found) private {
-        for (uint256 i = 0; i < found.length; ++i) {
-            if (found[i].paused) {
-                vm.store(found[i].proxy.proxy, ERC1967Utils.IMPLEMENTATION_SLOT, found[i].held);
-            }
-        }
-    }
-
     /// The readings of one view: once, or at each known address for one that takes an address.
     function _readView(
         Proxy memory proxy,
@@ -728,54 +607,6 @@ library DeploymentSnapLib {
             bytes32 word = vm.load(proxy.proxy, bytes32(slot));
             _add(read_, proxy.key, label, valueAt(word, entry.offset, entry.size, entry.kind), false);
         }
-    }
-
-    /// The implementation slot's history: the block it took the value it holds at the fork's block, and the value it
-    /// held before. It is found by bisection over [0, the fork's block], the slot being empty at block 0, and assumes the
-    /// slot has held its value since that block. The chain's value at the fork's block must be the fork's.
-    function implementationBeforePause(
-        address proxy,
-        function(address, uint256) returns (bytes32) slotAt
-    ) internal returns (address before, uint256 pausedAt) {
-        bytes32 held = vm.load(proxy, ERC1967Utils.IMPLEMENTATION_SLOT);
-        uint256 high = block.number;
-        bytes32 onChain = slotAt(proxy, high);
-        if (onChain != held) {
-            revert SlotHistoryDisagrees(proxy, high, onChain, held);
-        }
-        uint256 low;
-        bytes32 atLow;
-        while (high - low > 1) {
-            uint256 middle = (low + high) / 2;
-            bytes32 atMiddle = slotAt(proxy, middle);
-            if (atMiddle == held) {
-                high = middle;
-            } else {
-                (low, atLow) = (middle, atMiddle);
-            }
-        }
-        if (low == 0) {
-            atLow = slotAt(proxy, 0);
-        }
-        (before, pausedAt) = (address(uint160(uint256(atLow))), high);
-    }
-
-    /// The chain's value of a proxy's implementation slot at a block, asked of the active fork's node.
-    function implementationSlotOnChainAt(address proxy, uint256 blockNumber) internal returns (bytes32) {
-        string memory parameters = string.concat(
-            '["',
-            vm.toString(proxy),
-            '","',
-            vm.toString(ERC1967Utils.IMPLEMENTATION_SLOT),
-            '","',
-            _quantity(blockNumber),
-            '"]'
-        );
-        bytes memory answer = vm.rpc("eth_getStorageAt", parameters);
-        if (answer.length != 32) {
-            revert AnswerNotASlot(proxy, blockNumber, answer);
-        }
-        return bytes32(answer);
     }
 
     /// The chain's code at `account` at a block, asked of the active fork's node. Before any test runs, forge places its
@@ -963,11 +794,6 @@ library DeploymentSnapLib {
         if (!found) {
             revert ImplementationInNoStateFile(contractKey, implementation);
         }
-    }
-
-    /// Whether a type is one of the pausers, which answer no view.
-    function isPauser(string memory contractType) internal pure returns (bool) {
-        return same(contractType, type(HarborPauser_v1).name) || same(contractType, BAO_PAUSER);
     }
 
     /// An implementation by its address and type.

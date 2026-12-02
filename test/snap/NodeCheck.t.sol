@@ -67,19 +67,9 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         return SAFE_EXECUTION_BLOCK;
     }
 
-    function _transactions() internal pure override returns (bytes32[] memory hashes) {
+    function _executionTransactions() internal pure override returns (bytes32[] memory hashes) {
         hashes = new bytes32[](1);
         hashes[0] = SAFE_EXECUTION;
-    }
-
-    /// `transfersOf`, called externally, for a test that expects it to revert.
-    function transfersOfText(string memory text) external pure returns (DeploymentCheckLib.Transfer[] memory) {
-        return transfersOf(text);
-    }
-
-    /// `roleUpdatesOf`, called externally, for a test that expects it to revert.
-    function roleUpdatesOfText(string memory text) external pure returns (DeploymentCheckLib.RoleUpdate[] memory) {
-        return roleUpdatesOf(text);
     }
 
     /// An `implementation` line of a listing.
@@ -95,98 +85,20 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         return account.code;
     }
 
-    function _assertTransfer(
-        DeploymentCheckLib.Transfer memory transfer,
-        address token,
-        address from,
-        address to,
-        uint256 amount
-    ) private pure {
-        assertEq(transfer.token, token);
-        assertEq(transfer.from, from);
-        assertEq(transfer.to, to);
-        assertEq(transfer.amount, amount);
-    }
+    // ── the files verify-batch writes ─────────────────────────────────────────────────────────────
 
-    function _assertRoleUpdate(
-        DeploymentCheckLib.RoleUpdate memory update,
-        address contractAddress,
-        address holder,
-        uint256 roles
-    ) private pure {
-        assertEq(update.contractAddress, contractAddress);
-        assertEq(update.holder, holder);
-        assertEq(update.roles, roles);
-    }
-
-    // ── transfersOf ───────────────────────────────────────────────────────────────────────────────
-
-    /// A file of no line holds no transfer.
-    function test_transfersOf_anEmptyFileHoldsNone() public pure {
-        assertEq(transfersOf("").length, 0);
-    }
-
-    /// A line is a transfer: the token, the sender, the receiver and the amount, as verify-batch writes them.
-    function test_transfersOf_oneLine() public pure {
-        DeploymentCheckLib.Transfer[] memory transfers = transfersOf(
-            "0x00000000000000000000000000000000000000aa\t0x00000000000000000000000000000000000000bb\t"
-            "0x00000000000000000000000000000000000000cc\t1000000000000000000\n"
-        );
-        assertEq(transfers.length, 1);
-        _assertTransfer(transfers[0], address(0xAA), address(0xBB), address(0xCC), 1 ether);
-    }
-
-    /// Several lines are several transfers, in the file's order.
-    function test_transfersOf_severalLinesInOrder() public pure {
-        DeploymentCheckLib.Transfer[] memory transfers = transfersOf(
-            "0x00000000000000000000000000000000000000aa\t0x00000000000000000000000000000000000000bb\t"
-            "0x00000000000000000000000000000000000000cc\t1\n"
-            "0x00000000000000000000000000000000000000dd\t0x00000000000000000000000000000000000000cc\t"
-            "0x0000000000000000000000000000000000000000\t2\n"
-        );
-        assertEq(transfers.length, 2);
-        _assertTransfer(transfers[0], address(0xAA), address(0xBB), address(0xCC), 1);
-        _assertTransfer(transfers[1], address(0xDD), address(0xCC), address(0), 2);
-    }
-
-    /// A line of other fields stops the read, naming the line.
-    function test_transfersOf_aLineOfOtherFieldsStops() public {
-        vm.expectRevert(abi.encodeWithSelector(NodeCheck.TransferLineNotRead.selector, "0xaa\t0xbb\t5"));
-        this.transfersOfText("0xaa\t0xbb\t5\n");
-    }
-
-    // ── roleUpdatesOf ─────────────────────────────────────────────────────────────────────────────
-
-    /// A file of no line holds no role update.
-    function test_roleUpdatesOf_anEmptyFileHoldsNone() public pure {
-        assertEq(roleUpdatesOf("").length, 0);
-    }
-
-    /// A line is a role update: the contract, the holder and the roles it has after the update, as verify-batch
-    /// writes them.
-    function test_roleUpdatesOf_oneLine() public pure {
-        DeploymentCheckLib.RoleUpdate[] memory updates = roleUpdatesOf(
-            "0x00000000000000000000000000000000000000aa\t0x00000000000000000000000000000000000000bb\t3\n"
-        );
-        assertEq(updates.length, 1);
-        _assertRoleUpdate(updates[0], address(0xAA), address(0xBB), 3);
-    }
-
-    /// Several lines are several role updates, in the file's order.
-    function test_roleUpdatesOf_severalLinesInOrder() public pure {
-        DeploymentCheckLib.RoleUpdate[] memory updates = roleUpdatesOf(
-            "0x00000000000000000000000000000000000000aa\t0x00000000000000000000000000000000000000bb\t3\n"
-            "0x00000000000000000000000000000000000000cc\t0x00000000000000000000000000000000000000bb\t0\n"
-        );
-        assertEq(updates.length, 2);
-        _assertRoleUpdate(updates[0], address(0xAA), address(0xBB), 3);
-        _assertRoleUpdate(updates[1], address(0xCC), address(0xBB), 0);
-    }
-
-    /// A line of other fields stops the read, naming the line.
-    function test_roleUpdatesOf_aLineOfOtherFieldsStops() public {
-        vm.expectRevert(abi.encodeWithSelector(NodeCheck.RoleUpdateLineNotRead.selector, "0xaa\t0xbb\t3\t4"));
-        this.roleUpdatesOfText("0xaa\t0xbb\t3\t4\n");
+    /// A file verify-batch writes holds a value a line: its lines are those values, in order, the empty ones (the end
+    /// of the last line, and a file of none) left out. Exercised with none, one and several.
+    function test_linesOf_eachLineNotEmptyInOrder() public pure {
+        assertEq(linesOf("").length, 0, "none");
+        string[] memory one = linesOf("0xaa\n");
+        assertEq(one.length, 1, "one");
+        assertEq(one[0], "0xaa");
+        string[] memory several = linesOf("0xaa\n\n0xbb\n0xcc\n");
+        assertEq(several.length, 3, "several");
+        assertEq(several[0], "0xaa");
+        assertEq(several[1], "0xbb");
+        assertEq(several[2], "0xcc");
     }
 
     // ── the code on the node ──────────────────────────────────────────────────────────────────────

@@ -129,6 +129,8 @@ def format_check_with_stub_curl(tmp_path, env):
         env={
             **os.environ,
             **env,
+            # shfmt's version is logged at the default verbosity; a quiet run of the suite exports a lower one
+            "BAO_BASE_VERBOSITY": "0",
             "HOME": str(home),
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
         },

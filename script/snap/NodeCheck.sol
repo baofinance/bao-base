@@ -10,29 +10,26 @@ import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 
 /// @title NodeCheck
 /// @notice The check of a deploy, or of a Safe batch, read on the node it ran on: the state at one block of the node
-///         against the state at a reference block of the fork-block registry, read on mainnet. A check deploys, builds
-///         and executes nothing.
+///         and the state at a reference block of the fork-block registry, read on mainnet, written for the runner to
+///         compare with the file a reviewer approved. A check deploys, builds and executes nothing.
 /// @dev verify-script runs a script's `<Script>_Deploy`, and verify-batch a batch's `<Script>_Batch`
 ///      (bin/forge_test_runs.py), each in `script/verify/`, each naming in the environment what the check reads. A
 ///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`
-///      or `checkTheBatch` with the readings it expects to differ (DeploymentCheckLib's claims). The check ends on the
-///      block it checked, for the test to read more there. A test that reads the node itself selects that block first:
+///      or `checkTheBatch` with what to read (DeploymentCheckLib's `PointCheck`). The check ends on the block it
+///      checked, for the test to read more there. A test that reads the node itself selects that block first:
 ///      `selectTheNodeHead` for a deploy, `selectTheBatchBlock` for a batch.
 ///      The node's fork is at a block no registry holds, so it is taken by the cheatcode. Each code a check compares
 ///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
 ///      deterministic address, whatever the node holds there.
 abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
-    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block a batch ran in; and the
-    /// files of the `Transfer` and the `RolesUpdated` logs of its execution there.
+    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block a batch ran in; the
+    /// parties of its execution there, an address a line; its transactions, a hash a line in the block's order, which
+    /// the check replays; and the file the check writes the ether the replay moved to.
     string internal constant NODE = "BAO_CHECK_NODE";
     string internal constant BATCH_FILE = "BAO_CHECK_BATCH_FILE";
     string internal constant BLOCK = "BAO_CHECK_BLOCK";
-    string internal constant TRANSFERS = "BAO_CHECK_TRANSFERS";
-    string internal constant ROLE_UPDATES = "BAO_CHECK_ROLE_UPDATES";
-
-    /// The execution's transactions, a hash a line in the block's order, which the check replays; and the file it
-    /// writes the ether the replay moved to.
+    string internal constant PARTIES = "BAO_CHECK_PARTIES";
     string internal constant TRANSACTIONS = "BAO_CHECK_TRANSACTIONS";
     string internal constant ETHER = "BAO_CHECK_ETHER";
 
@@ -44,9 +41,6 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     }
 
     error ReplayNotTheChain(string report);
-
-    error TransferLineNotRead(string line);
-    error RoleUpdateLineNotRead(string line);
     error CodeNotTheBuilds(string report);
 
     // ── the inputs ────────────────────────────────────────────────────────────────────────────────
@@ -76,28 +70,35 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return vm.envUint(BLOCK);
     }
 
-    /// The transfers the batch's execution logged.
-    function _transfersLogged() internal view virtual returns (DeploymentCheckLib.Transfer[] memory) {
-        return transfersOf(vm.readFile(vm.envString(TRANSFERS)));
-    }
-
-    /// The role updates the batch's execution logged.
-    function _roleUpdatesLogged() internal view virtual returns (DeploymentCheckLib.RoleUpdate[] memory) {
-        return roleUpdatesOf(vm.readFile(vm.envString(ROLE_UPDATES)));
+    /// The accounts the batch's execution moved tokens between and whose roles it updated.
+    function _parties() internal view virtual returns (address[] memory parties) {
+        string[] memory lines = linesOf(vm.readFile(vm.envString(PARTIES)));
+        parties = new address[](lines.length);
+        for (uint256 i = 0; i < lines.length; ++i) {
+            parties[i] = vm.parseAddress(lines[i]);
+        }
     }
 
     /// The transactions of the batch's execution, in the block's order.
-    function _transactions() internal view virtual returns (bytes32[] memory hashes) {
-        string[] memory lines = vm.split(vm.readFile(vm.envString(TRANSACTIONS)), "\n");
+    function _executionTransactions() internal view virtual returns (bytes32[] memory hashes) {
+        string[] memory lines = linesOf(vm.readFile(vm.envString(TRANSACTIONS)));
         hashes = new bytes32[](lines.length);
+        for (uint256 i = 0; i < lines.length; ++i) {
+            hashes[i] = vm.parseBytes32(lines[i]);
+        }
+    }
+
+    /// The lines of `text`, a file verify-batch writes a value a line to, in order, the empty ones left out.
+    function linesOf(string memory text) internal pure returns (string[] memory lines) {
+        lines = vm.split(text, "\n");
         uint256 count;
         for (uint256 i = 0; i < lines.length; ++i) {
             if (bytes(lines[i]).length != 0) {
-                hashes[count++] = vm.parseBytes32(lines[i]);
+                lines[count++] = lines[i];
             }
         }
         assembly ("memory-safe") {
-            mstore(hashes, count)
+            mstore(lines, count)
         }
     }
 
@@ -166,7 +167,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         returns (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, EtherMoved[] memory moved)
     {
         uint256 back = vm.activeFork();
-        bytes32[] memory hashes = _transactions();
+        bytes32[] memory hashes = _executionTransactions();
         vm.createSelectFork(_node(), _batchBlock() - 1);
         vm.startStateDiffRecording();
         for (uint256 i = 0; i < hashes.length; ++i) {
@@ -218,34 +219,24 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     // ── the checks ────────────────────────────────────────────────────────────────────────────────
 
     /// Checks the deploy at the node's head against `referenceBlock`: each implementation the batch file installs is
-    /// the build's code of the type the listing names it by, read on the node, and every reading `check` makes that
-    /// differs is claimed. A deploy is expected to log no transfer and no role update. The code is checked first, and
-    /// a failure of it stops the check.
+    /// the build's code of the type the listing names it by, read on the node; then `check` reads both blocks. The
+    /// code is checked first, and a failure of it stops the check.
     function checkTheDeploy(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
         uint256 head = selectTheNodeHead();
         _requireTheBuildsCode(check.listing);
         uint256 referencePoint = _reference(referenceBlock);
         DeploymentCheckLib.Execution memory none = DeploymentCheckLib.Execution(
-            new DeploymentCheckLib.Transfer[](0),
-            new DeploymentCheckLib.RoleUpdate[](0),
+            new address[](0),
             new DeploymentSnapLib.Slot[](0)
         );
-        DeploymentCheckLib.checkAt(
-            check,
-            referencePoint,
-            head,
-            none,
-            _selectFork,
-            DeploymentSnapLib.implementationSlotOnChainAt
-        );
+        DeploymentCheckLib.checkAt(check, referencePoint, head, none, _selectFork);
     }
 
     /// Checks the batch at the block it ran in against `referenceBlock`: each implementation the batch file installs is
     /// the build's code, read on the node, as the deploy check finds it; the execution, replayed, leaves in each slot
     /// of a listed proxy it wrote what the node holds there, and the ether it moved is written to `BAO_CHECK_ETHER`;
-    /// every reading `check` makes that differs is claimed, the slots the execution wrote among them; and each transfer
-    /// and role update the execution logged that `check` covers is one it expects. The code is checked first, then the
-    /// replay, and a failure of either stops the check.
+    /// then `check` reads both blocks, at the execution's parties too, and the slots it wrote. The code is checked
+    /// first, then the replay, and a failure of either stops the check.
     function checkTheBatch(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
         uint256 checked = selectTheBatchBlock();
         _requireTheBuildsCode(check.listing);
@@ -255,8 +246,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
             on[i] = listed[i].proxy;
         }
         DeploymentCheckLib.Execution memory execution = DeploymentCheckLib.Execution(
-            _transfersLogged(),
-            _roleUpdatesLogged(),
+            _parties(),
             new DeploymentSnapLib.Slot[](0)
         );
         bytes32[] memory values;
@@ -272,14 +262,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
             string memory parties = string.concat(vm.toString(moved[i].from), "\t", vm.toString(moved[i].to));
             vm.writeLine(etherFile, string.concat(parties, "\t", vm.toString(moved[i].amount)));
         }
-        DeploymentCheckLib.checkAt(
-            check,
-            _reference(referenceBlock),
-            checked,
-            execution,
-            _selectFork,
-            DeploymentSnapLib.implementationSlotOnChainAt
-        );
+        DeploymentCheckLib.checkAt(check, _reference(referenceBlock), checked, execution, _selectFork);
     }
 
     /// What is wrong with each implementation the batch `batch` installs, as the build's code of the type `listing`
@@ -302,57 +285,6 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
             }
         }
         return failures;
-    }
-
-    /// The transfers of a transfers file, verify-batch's: a line each, the token, the sender, the receiver and the
-    /// amount, tab-separated. A line of other fields stops it.
-    function transfersOf(string memory text) internal pure returns (DeploymentCheckLib.Transfer[] memory transfers) {
-        string[] memory lines = vm.split(text, "\n");
-        transfers = new DeploymentCheckLib.Transfer[](lines.length);
-        uint256 count;
-        for (uint256 i = 0; i < lines.length; ++i) {
-            if (bytes(lines[i]).length == 0) {
-                continue;
-            }
-            string[] memory fields = vm.split(lines[i], "\t");
-            if (fields.length != 4) {
-                revert TransferLineNotRead(lines[i]);
-            }
-            transfers[count++] = DeploymentCheckLib.Transfer(
-                vm.parseAddress(fields[0]),
-                vm.parseAddress(fields[1]),
-                vm.parseAddress(fields[2]),
-                vm.parseUint(fields[3])
-            );
-        }
-        assembly ("memory-safe") {
-            mstore(transfers, count)
-        }
-    }
-
-    /// The role updates of a role updates file, verify-batch's: a line each, the contract, the holder and the roles it
-    /// has after the update, tab-separated. A line of other fields stops it.
-    function roleUpdatesOf(string memory text) internal pure returns (DeploymentCheckLib.RoleUpdate[] memory updates) {
-        string[] memory lines = vm.split(text, "\n");
-        updates = new DeploymentCheckLib.RoleUpdate[](lines.length);
-        uint256 count;
-        for (uint256 i = 0; i < lines.length; ++i) {
-            if (bytes(lines[i]).length == 0) {
-                continue;
-            }
-            string[] memory fields = vm.split(lines[i], "\t");
-            if (fields.length != 3) {
-                revert RoleUpdateLineNotRead(lines[i]);
-            }
-            updates[count++] = DeploymentCheckLib.RoleUpdate(
-                vm.parseAddress(fields[0]),
-                vm.parseAddress(fields[1]),
-                vm.parseUint(fields[2])
-            );
-        }
-        assembly ("memory-safe") {
-            mstore(updates, count)
-        }
     }
 
     /// The code at `account` on the node, at the block selected, asked of the node itself: the fork holds forge's own

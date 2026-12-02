@@ -41,14 +41,13 @@ Upgrade testing has two halves:
   of its own.
 - **A check reads, and runs nothing**: it never deploys, builds or executes the action. It replays the mined
   transactions only to discover the storage slots they changed, to map each to an expected change; a write that
-  maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` compares the node with mainnet at the activity's registered
-  reference block. `DeploymentCheckLib.checkAt` reads the proxies under a prefix at both blocks, views and
-  storage by layout, and fails on a change no claim covers, a claim that covers nothing or whose value the
-  change does not end with, an unexpected transfer (of the execution, of our tokens, into or out of our
-  contracts and the multisig) and an unexpected role update. A view's change needs no claim. A claim
-  states the value a change ends with; `changes` with a reason only where it cannot be known. Both checks
-  compare each implementation installed and each library linked with the build's (`DeployedCodeLib`).
-  A batch's claims live with its checks in `script/verify/`.
+  maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` reads
+  the node and mainnet at the activity's registered reference block. `DeploymentCheckLib.checkAt` reads the
+  proxies under a prefix at both blocks, views and storage by layout, and each slot the execution wrote. The
+  runner compares the state after, with the execution's transfers, role updates and ether, every address
+  named, with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the check
+  (`bin/check_approval.py`): no expected value is computed in code. Both checks compare each implementation
+  installed and each library linked with the build's (`DeployedCodeLib`).
 - **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's
   `script/verify/README.md` gives the steps): `run-script ... --broadcast` deploys and saves the batch,
   executing nothing; `verify-script` checks the deploy at the head; the signers execute the batch

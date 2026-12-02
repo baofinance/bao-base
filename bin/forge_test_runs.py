@@ -129,9 +129,10 @@ report would be partial.
   first, so the readings in it are this run's, and sorts after forge, for a person to compare; the batch file
   is BAO_CHECK_BATCH_FILE, for verify-script the newest the script saved in the node's batch folder, none when
   it saved none. verify-batch first finds the batch's execution in the block (bin/batch_execution.py),
-  stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK,
-  the Transfer logs of the execution, written to transfers.tsv, BAO_CHECK_TRANSFERS, and its RolesUpdated logs,
-  written to role-updates.tsv, BAO_CHECK_ROLE_UPDATES. Each run prints what it names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
+  stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK;
+  writes the Transfer logs of the execution to transfers.tsv and its RolesUpdated logs to role-updates.tsv; and
+  names their parties, parties.tsv, BAO_CHECK_PARTIES, for the check to read their entries. Each run prints what it
+  names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
   test's result there (results.json), and a failure the provider caused is re-run once, as the test run's are.
 """
 
@@ -178,8 +179,7 @@ FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
 NODE_VARIABLE = "BAO_CHECK_NODE"
 BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
 BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
-TRANSFERS_VARIABLE = "BAO_CHECK_TRANSFERS"
-ROLE_UPDATES_VARIABLE = "BAO_CHECK_ROLE_UPDATES"
+PARTIES_VARIABLE = "BAO_CHECK_PARTIES"
 TRANSACTIONS_VARIABLE = "BAO_CHECK_TRANSACTIONS"
 ETHER_VARIABLE = "BAO_CHECK_ETHER"
 
@@ -597,6 +597,11 @@ def verify_batch(argv: Sequence[str]) -> int:
     updates = batch_execution.role_updates(receipts)
     role_updates.write_text("".join(f"{line}\n" for line in updates))
     print(f"  role updates: {role_updates}, {_some(len(updates), 'role update')}", file=sys.stderr, flush=True)
+    parties = folder / "parties.tsv"
+    logged = [party for line in lines for party in line.split("\t")[1:3]] + [line.split("\t")[1] for line in updates]
+    # the zero address a mint comes from or a burn goes to holds no entry worth reading
+    named = [party for party in dict.fromkeys(logged) if int(party, 16) != 0]
+    parties.write_text("".join(f"{party}\n" for party in named))
     ether = folder / "ether.tsv"
     ether.write_text("")
     environ = {
@@ -605,8 +610,7 @@ def verify_batch(argv: Sequence[str]) -> int:
         NODE_VARIABLE: node,
         BLOCK_VARIABLE: str(block),
         BATCH_FILE_VARIABLE: str(file),
-        TRANSFERS_VARIABLE: str(transfers),
-        ROLE_UPDATES_VARIABLE: str(role_updates),
+        PARTIES_VARIABLE: str(parties),
         TRANSACTIONS_VARIABLE: str(transactions),
         ETHER_VARIABLE: str(ether),
     }

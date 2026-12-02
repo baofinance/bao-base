@@ -769,11 +769,9 @@ def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(
     assert call["argv"][-2:] == ["--match-contract", f"^{_SCRIPT}_Batch$"]
     assert (call["env"]["BAO_CHECK_NODE"], call["env"]["BAO_CHECK_BLOCK"]) == ("local", "101")
     assert call["env"]["BAO_CHECK_BATCH_FILE"] == file
-    assert call["env"]["BAO_CHECK_TRANSFERS"] == f"{folder}/transfers.tsv"
     assert (seen["work"] / folder / "transfers.tsv").read_text() == (
         f"{_TOKEN}\t{_TARGET_A}\t{_SIGNER}\t7\n{_TOKEN}\t{_SIGNER}\t{_TARGET_B}\t5\n"
     )
-    assert call["env"]["BAO_CHECK_ROLE_UPDATES"] == f"{folder}/role-updates.tsv"
     assert (seen["work"] / folder / "role-updates.tsv").read_text() == f"{_TARGET_A}\t{_SIGNER}\t3\n"
     lines = seen["stderr"].splitlines()
     assert f"  execution:  {'0x' + 'a' * 64}, {'0x' + 'b' * 64}" in lines, lines
@@ -797,6 +795,28 @@ def test_verify_batch_gives_the_check_the_file_for_the_ether_the_execution_moved
     folder = f"tmp/verify/{_SCRIPT}_Batch"
     assert call["env"]["BAO_CHECK_ETHER"] == f"{folder}/ether.tsv"
     assert (seen["work"] / folder / "ether.tsv").read_text() == ""
+
+
+# verify-batch gives the check the parties of the execution, so it reads their entries: each transfer's sender and
+# receiver and each role update's holder, once each, in the order logged, transfers first. The zero address a mint
+# comes from or a burn goes to is no party.
+def test_verify_batch_gives_the_check_the_parties_of_the_executions_transfers_and_role_updates(tmp_path):
+    batch, node = _local_execution()
+    node["receipts"]["0x" + "b" * 64]["logs"].append(_transfer_log(_SIGNER, "0x" + "00" * 20, 1))
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    folder = f"tmp/verify/{_SCRIPT}_Batch"
+    assert call["env"]["BAO_CHECK_PARTIES"] == f"{folder}/parties.tsv"
+    assert (seen["work"] / folder / "parties.tsv").read_text() == f"{_TARGET_A}\n{_SIGNER}\n{_TARGET_B}\n"
+    assert {"BAO_CHECK_TRANSFERS", "BAO_CHECK_ROLE_UPDATES"}.isdisjoint(call["env"])
 
 
 _APPROVED_FOLDER = "script/verify/emptying"

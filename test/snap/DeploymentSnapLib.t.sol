@@ -85,28 +85,14 @@ contract SnapTarget {
     }
 }
 
-/// Calls the library externally, so a test can expect its reverts, and answers the history of each proxy's
-/// implementation slot in place of the chain: one value before a block, another from it on.
+/// Calls the library externally, so a test can expect its reverts.
 contract SnapHarness {
-    struct Change {
-        bytes32 before;
-        bytes32 afterwards;
-        uint256 changedAt;
-    }
-
-    mapping(address => Change) private _history;
-    uint256 public historyReads;
-
-    function setHistory(address proxy, address before, address afterwards, uint256 changedAt) external {
-        _history[proxy] = Change(bytes32(uint256(uint160(before))), bytes32(uint256(uint160(afterwards))), changedAt);
-    }
-
     function read(
         string memory listing,
         string memory prefix,
         address[] memory extraKnown
-    ) external returns (DeploymentSnapLib.Reading[] memory) {
-        return DeploymentSnapLib.read(listing, prefix, extraKnown, _slotAt, new DeploymentSnapLib.Slot[](0));
+    ) external view returns (DeploymentSnapLib.Reading[] memory) {
+        return DeploymentSnapLib.read(listing, prefix, extraKnown);
     }
 
     function readWritten(
@@ -114,12 +100,8 @@ contract SnapHarness {
         string memory prefix,
         address[] memory extraKnown,
         DeploymentSnapLib.Slot[] memory written
-    ) external returns (DeploymentSnapLib.Reading[] memory) {
-        return DeploymentSnapLib.read(listing, prefix, extraKnown, _slotAt, written);
-    }
-
-    function implementationBeforePause(address proxy) external returns (address before, uint256 pausedAt) {
-        (before, pausedAt) = DeploymentSnapLib.implementationBeforePause(proxy, _slotAt);
+    ) external view returns (DeploymentSnapLib.Reading[] memory) {
+        return DeploymentSnapLib.read(listing, prefix, extraKnown, written);
     }
 
     function fieldValue(
@@ -130,17 +112,10 @@ contract SnapHarness {
     ) external view returns (string memory) {
         return DeploymentSnapLib.fieldValue(DeploymentSnapLib.parse(listing), proxy, contractType, label);
     }
-
-    function _slotAt(address proxy, uint256 blockNumber) internal returns (bytes32) {
-        ++historyReads;
-        Change memory change = _history[proxy];
-        return blockNumber < change.changedAt ? change.before : change.afterwards;
-    }
 }
 
 contract DeploymentSnapLibTest is Test {
     uint256 private constant FORK_BLOCK = 5_000;
-    uint256 private constant PAUSED_AT = 1_000;
 
     address private harness;
     address private target;
@@ -160,7 +135,6 @@ contract DeploymentSnapLibTest is Test {
         paused = address(new BaoERC1967Proxy(target, ""));
         silver = address(new BaoERC1967Proxy(target, ""));
         vm.store(paused, ERC1967Utils.IMPLEMENTATION_SLOT, bytes32(uint256(uint160(pauser))));
-        SnapHarness(harness).setHistory(paused, target, pauser, PAUSED_AT);
     }
 
     // ── the listing a test reads, as bin/snap writes one ──────────────────────────────────────────
@@ -596,112 +570,6 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_labelsStartingWith(readings, "GOLD::pool", "marks["), 0);
     }
 
-    // ── a paused proxy ────────────────────────────────────────────────────────────────────────────
-
-    function test_aPausedProxyIsReadOnItsImplementationBeforeThePause() public {
-        // A proxy on a pauser answers no view. It is read on the implementation its slot held before the pause, in its
-        // own storage, and is left on the pauser.
-        vm.store(paused, bytes32(uint256(5)), bytes32(uint256(77)));
-
-        DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
-
-        assertEq(
-            _value(readings, "GOLD::paused", "ERC-1967 implementation"),
-            string.concat(vm.toString(pauser), " (HarborPauser_v1)")
-        );
-        assertEq(
-            _value(readings, "GOLD::paused", "ERC-1967 implementation before the pause"),
-            string.concat(vm.toString(target), " (SnapTarget), paused at block 1000")
-        );
-        assertEq(_value(readings, "GOLD::paused", "count()"), "42");
-        assertEq(_value(readings, "GOLD::paused", "stored()"), "77");
-        assertEq(vm.load(paused, ERC1967Utils.IMPLEMENTATION_SLOT), bytes32(uint256(uint160(pauser))));
-        // a proxy that is not paused has no implementation before a pause
-        assertEq(_labelsStartingWith(readings, "GOLD::pool", "ERC-1967 implementation before"), 0);
-    }
-
-    function test_pausedProxiesAreReadTogetherOnTheirImplementationsBeforeThePause() public {
-        // A view of one paused proxy that calls another paused proxy answers: every paused proxy read is put back
-        // before any view is read, and each is left on the pauser after.
-        address peer = address(new BaoERC1967Proxy(target, ""));
-        vm.store(peer, ERC1967Utils.IMPLEMENTATION_SLOT, bytes32(uint256(uint160(pauser))));
-        SnapHarness(harness).setHistory(peer, target, pauser, PAUSED_AT);
-        vm.store(paused, bytes32(uint256(6)), bytes32(uint256(uint160(peer))));
-        vm.store(peer, bytes32(uint256(6)), bytes32(uint256(uint160(paused))));
-        string memory listing = string.concat(_listing(), "proxy\tGOLD::peer\t", vm.toString(peer), "\n");
-
-        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).read(listing, "GOLD::", _none());
-
-        assertEq(_value(readings, "GOLD::paused", "peerCount()"), "42");
-        assertEq(_value(readings, "GOLD::peer", "peerCount()"), "42");
-        assertEq(vm.load(paused, ERC1967Utils.IMPLEMENTATION_SLOT), bytes32(uint256(uint160(pauser))));
-        assertEq(vm.load(peer, ERC1967Utils.IMPLEMENTATION_SLOT), bytes32(uint256(uint160(pauser))));
-    }
-
-    function test_theBisectionFindsTheBlockTheSlotTookItsValue() public {
-        // The block the slot took the value it holds at the fork's block, from 1 to the fork's block itself, found in
-        // a number of reads that grows with the logarithm of the block.
-        uint256[3] memory changes = [uint256(1), 2_345, FORK_BLOCK];
-        for (uint256 i = 0; i < changes.length; ++i) {
-            SnapHarness(harness).setHistory(paused, target, pauser, changes[i]);
-            uint256 readsBefore = SnapHarness(harness).historyReads();
-
-            (address before, uint256 pausedAt) = SnapHarness(harness).implementationBeforePause(paused);
-
-            assertEq(before, target);
-            assertEq(pausedAt, changes[i]);
-            // one read at the fork's block, one per halving of [0, 5000], and one at block 0 when the change is at 1
-            assertLe(SnapHarness(harness).historyReads() - readsBefore, 1 + 13 + 1);
-        }
-    }
-
-    function test_aPauseAlreadyFoundIsConfirmedWithoutBisection() public {
-        // A second proxy paused at the block the first was found paused at is confirmed there in two reads: the slot
-        // holds its value at that block and not at the one before. One paused at another block is then bisected.
-        address peer = address(new BaoERC1967Proxy(target, ""));
-        vm.store(peer, ERC1967Utils.IMPLEMENTATION_SLOT, bytes32(uint256(uint160(pauser))));
-        string memory listing = string.concat(_listing(), "proxy\tGOLD::peer\t", vm.toString(peer), "\n");
-
-        uint256 start = SnapHarness(harness).historyReads();
-        SnapHarness(harness).read(_listing(), "GOLD::", _none());
-        uint256 alone = SnapHarness(harness).historyReads() - start;
-
-        SnapHarness(harness).setHistory(peer, target, pauser, PAUSED_AT);
-        start = SnapHarness(harness).historyReads();
-        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).read(listing, "GOLD::", _none());
-        assertEq(SnapHarness(harness).historyReads() - start, alone + 2);
-        assertEq(
-            _value(readings, "GOLD::peer", "ERC-1967 implementation before the pause"),
-            string.concat(vm.toString(target), " (SnapTarget), paused at block 1000")
-        );
-
-        SnapHarness(harness).setHistory(peer, target, pauser, PAUSED_AT + 1_234);
-        start = SnapHarness(harness).historyReads();
-        readings = SnapHarness(harness).read(listing, "GOLD::", _none());
-        // one read at the block found, which the slot does not hold yet, then a bisection of its own
-        assertGt(SnapHarness(harness).historyReads() - start, alone + 2);
-        assertEq(
-            _value(readings, "GOLD::peer", "ERC-1967 implementation before the pause"),
-            string.concat(vm.toString(target), " (SnapTarget), paused at block 2234")
-        );
-    }
-
-    function test_aSlotHistoryThatDisagreesWithTheForkStopsTheRead() public {
-        // The chain's slot at the fork's block must be what the fork holds: otherwise the search would find the
-        // history of another value.
-        SnapHarness(harness).setHistory(paused, target, address(0xBAD), PAUSED_AT);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                DeploymentSnapLib.SlotHistoryDisagrees.selector,
-                paused,
-                FORK_BLOCK,
-                bytes32(uint256(0xBAD)),
-                bytes32(uint256(uint160(pauser)))
-            )
-        );
-        SnapHarness(harness).implementationBeforePause(paused);
-    }
-
     // ── what stops a read ─────────────────────────────────────────────────────────────────────────
 
     function test_anImplementationNoStateFileNamesStopsTheRead() public {
@@ -716,14 +584,18 @@ contract DeploymentSnapLibTest is Test {
         SnapHarness(harness).read(listing, "GOLD::", extraKnown);
     }
 
-    function test_aTypeTheBuildLacksStopsTheRead() public {
+    function test_aTypeTheBuildLacksIsReadForItsAccountFactsAndImplementationOnly() public {
+        // A type the build lacks (a pauser no longer in the source) has no view and no layout in the listing: its
+        // proxy is read for its account facts and the implementation its slot holds, and nothing more.
         string memory listing = string.concat(_proxies(), "absent\tSnapTarget\n");
-        address[] memory extraKnown = _none();
 
-        vm.expectRevert(
-            abi.encodeWithSelector(DeploymentSnapLib.TypeNotInTheBuild.selector, "GOLD::pool", "SnapTarget")
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).read(listing, "GOLD::pool", _none());
+
+        assertEq(readings.length, 4, "the account facts and the implementation");
+        assertEq(
+            _value(readings, "GOLD::pool", "ERC-1967 implementation"),
+            string.concat(vm.toString(target), " (SnapTarget)")
         );
-        SnapHarness(harness).read(listing, "GOLD::", extraKnown);
     }
 
     function test_aListingLineNotUnderstoodStopsTheRead() public {
