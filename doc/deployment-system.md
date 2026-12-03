@@ -156,7 +156,7 @@ registry, is where the code check reads the implementation each proxy ran; witho
   (`eth_getCode`): before any test runs, forge places the build's copy of each library at the address its
   deterministic deployer gives it, the address the deploy places the library at, and a fork holds that copy
   there, whatever the node holds. A library the deploy did not place fails the check. An implementation the batch
-  installs only into proxies that each ran it at the implementations block, read on mainnet, is not compared: it
+  installs only into proxies that each ran it at the reference block, read on mainnet, is not compared: it
   restores code its proxy ran, whatever today's build makes of its source. One that goes into any other proxy is
   compared.
 

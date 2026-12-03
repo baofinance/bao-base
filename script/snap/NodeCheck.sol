@@ -219,23 +219,13 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     // ── the checks ────────────────────────────────────────────────────────────────────────────────
 
-    /// Checks the deploy at the node's head against `referenceBlock`, the implementations each proxy ran read there
-    /// too.
+    /// Checks the deploy at the node's head against `referenceBlock` of mainnet: each implementation the batch file
+    /// installs is the build's code of the type the listing names it by, read on the node, unless each proxy it goes
+    /// into ran it at `referenceBlock`; then `check` reads both blocks. The code is checked first, and a failure of it
+    /// stops the check.
     function checkTheDeploy(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
-        checkTheDeploy(check, referenceBlock, referenceBlock);
-    }
-
-    /// Checks the deploy at the node's head against `referenceBlock`: each implementation the batch file installs is
-    /// the build's code of the type the listing names it by, read on the node, unless each proxy it goes into ran it at
-    /// `implementationsBlock` of mainnet; then `check` reads both blocks. The code is checked first, and a failure of
-    /// it stops the check.
-    function checkTheDeploy(
-        DeploymentCheckLib.PointCheck memory check,
-        uint256 referenceBlock,
-        uint256 implementationsBlock
-    ) internal {
         uint256 head = selectTheNodeHead();
-        _requireTheBuildsCode(check.listing, implementationsBlock);
+        _requireTheBuildsCode(check.listing, referenceBlock);
         uint256 referencePoint = _reference(referenceBlock);
         DeploymentCheckLib.Execution memory none = DeploymentCheckLib.Execution(
             new address[](0),
@@ -244,25 +234,15 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         DeploymentCheckLib.checkAt(check, referencePoint, head, none, _selectFork);
     }
 
-    /// Checks the batch at the block it ran in against `referenceBlock`, the implementations each proxy ran read there
-    /// too.
+    /// Checks the batch at the block it ran in against `referenceBlock` of mainnet: each implementation the batch file
+    /// installs is the build's code, read on the node, as the deploy check finds it, unless each proxy it goes into ran
+    /// it at `referenceBlock`; the execution, replayed, leaves in each slot of a listed proxy it wrote what the node
+    /// holds there, and the ether it moved is written to `BAO_CHECK_ETHER`; then `check` reads both blocks, at the
+    /// execution's parties too, and the slots it wrote. The code is checked first, then the replay, and a failure of
+    /// either stops the check.
     function checkTheBatch(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
-        checkTheBatch(check, referenceBlock, referenceBlock);
-    }
-
-    /// Checks the batch at the block it ran in against `referenceBlock`: each implementation the batch file installs is
-    /// the build's code, read on the node, as the deploy check finds it, unless each proxy it goes into ran it at
-    /// `implementationsBlock` of mainnet; the execution, replayed, leaves in each slot of a listed proxy it wrote what
-    /// the node holds there, and the ether it moved is written to `BAO_CHECK_ETHER`; then `check` reads both blocks, at
-    /// the execution's parties too, and the slots it wrote. The code is checked first, then the replay, and a failure
-    /// of either stops the check.
-    function checkTheBatch(
-        DeploymentCheckLib.PointCheck memory check,
-        uint256 referenceBlock,
-        uint256 implementationsBlock
-    ) internal {
         uint256 checked = selectTheBatchBlock();
-        _requireTheBuildsCode(check.listing, implementationsBlock);
+        _requireTheBuildsCode(check.listing, referenceBlock);
         DeploymentSnapLib.Proxy[] memory listed = DeploymentSnapLib.parse(check.listing).proxies;
         address[] memory on = new address[](listed.length);
         for (uint256 i = 0; i < listed.length; ++i) {
@@ -335,12 +315,12 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     }
 
     /// Stop the check unless each implementation the batch file installs is the build's code, read on the node, or one
-    /// each proxy it goes into ran at `implementationsBlock` of mainnet. Ends on the fork it started on.
-    function _requireTheBuildsCode(string memory listing, uint256 implementationsBlock) private {
+    /// each proxy it goes into ran at `referenceBlock` of mainnet. Ends on the fork it started on.
+    function _requireTheBuildsCode(string memory listing, uint256 referenceBlock) private {
         string memory batch = _batch();
         DeployedCodeLib.Upgrade[] memory made = DeployedCodeLib.upgrades(batch);
         uint256 checked = vm.activeFork();
-        vm.selectFork(createFork("mainnet", implementationsBlock));
+        vm.selectFork(createFork("mainnet", referenceBlock));
         DeployedCodeLib.Upgrade[] memory earlier = new DeployedCodeLib.Upgrade[](made.length);
         for (uint256 i = 0; i < made.length; ++i) {
             bytes32 ran = vm.load(made[i].proxy, ERC1967Utils.IMPLEMENTATION_SLOT);
