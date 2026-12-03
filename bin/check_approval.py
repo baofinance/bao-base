@@ -4,10 +4,10 @@ approved.
 The approved file is tab-separated, in three sections, each opened by its word on a line of its own: `names`, a name
 and an address a line; `state`, a change a line: a contract, a reading, its value at the reference point and its value
 at the point checked, `(absent)` at a point the reading has no value at, a blank line between one contract's changes
-and the next's; `execution`, a transfer, a role update or an ether movement a line. A reading with the same value at
-both points is not written. Every address in the state and the
-execution is written as its name. `#` starts a note, on a line of its own or after a line's last field (a tab, then
-`#`); notes take no part in the comparison.
+and the next's, a view's revert as its error and arguments where the build has the error; `execution`, a transfer, a
+role update or an ether movement a line. A reading with the same value at both points is not written. Every address in
+the state and the execution is written as its name. `#` starts a note, on a line of its own or after a line's last
+field (a tab, then `#`); notes take no part in the comparison.
 
 With no approved file, one is written with its three sections and nothing in them: nothing is approved until a
 reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
@@ -17,11 +17,14 @@ beside `<name>.approved.<extension>`, as approval testing names the two, for a r
 from __future__ import annotations
 
 import difflib
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
+
+from Crypto.Hash import keccak
 
 SECTIONS = ("names", "state", "execution")
 
@@ -35,8 +38,17 @@ ABSENT = "(absent)"
 # An address: 0x and 40 hex digits, no hex digit either side, so a 32-byte word is not read as one
 ADDRESS = re.compile(r"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])")
 
-# The name proposed for the zero address: a burn's receiver, a mint's sender, a field not set
-ZERO = {"0x" + "0" * 40: "zero"}
+# The name proposed for the zero address, Solidity's own: a burn's receiver, a mint's sender, a field not set
+ZERO = {"0x" + "0" * 40: "address(0)"}
+
+# A view's revert as a reading writes it: its selector, then its arguments' words, in hex
+REVERT = re.compile(r"reverted 0x([0-9a-fA-F]{8})([0-9a-fA-F]*)")
+
+# An argument type ABI-encoded in one word in place: an address, a bool, a whole number, signed or not, fixed bytes
+STATIC = re.compile(r"address|bool|u?int\d*|bytes\d+")
+
+# An error of the build, by its selector (`0x` and 8 hex digits): its name and its arguments' types
+Errors = Mapping[str, tuple[str, tuple[str, ...]]]
 
 # Values so many settings share that naming one setting would mislead
 TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
@@ -102,20 +114,76 @@ def _values(readings: list[str]) -> dict[str, str]:
     return {"\t".join(fields[:2]): fields[2] for fields in (line.split("\t", 2) for line in readings)}
 
 
+def _canonical(argument: Mapping) -> str:
+    """An ABI argument's type as a signature writes it: a tuple as its components' types in brackets, its array
+    suffix after."""
+    kind = argument["type"]
+    if kind.startswith("tuple"):
+        return "(" + ",".join(_canonical(component) for component in argument["components"]) + ")" + kind[5:]
+    return kind
+
+
+def build_errors(artifacts: Path) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Each error of the build's artifacts in `artifacts`, forge's out folder (`<source>.sol/<contract>.json`), by its
+    selector: its name and its arguments' types."""
+    errors: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for artifact in sorted(artifacts.glob("*.sol/*.json")):
+        for entry in json.loads(artifact.read_text()).get("abi", []):
+            if entry["type"] == "error":
+                types = tuple(_canonical(argument) for argument in entry["inputs"])
+                signature = f"{entry['name']}({','.join(types)})".encode()
+                errors["0x" + keccak.new(digest_bits=256, data=signature).hexdigest()[:8]] = (entry["name"], types)
+    return errors
+
+
+def _argument(kind: str, word: str) -> str:
+    """The value of the static argument type `kind` that the ABI word `word` (64 hex digits) encodes."""
+    number = int(word, 16)
+    if kind == "address":
+        return "0x" + word[24:]
+    if kind == "bool":
+        return "true" if number else "false"
+    if kind.startswith("int"):
+        return str(number - (1 << 256) if number >> 255 else number)
+    if kind.startswith("bytes"):
+        return "0x" + word[: 2 * int(kind[5:])]
+    return str(number)
+
+
+def _decoded(value: str, errors: Errors) -> str:
+    """`value` with a revert written as the error `errors` has for its selector, each argument decoded, where every
+    argument is static and the data holds a word for each; otherwise as read."""
+    revert = REVERT.fullmatch(value)
+    if revert is None:
+        return value
+    selector, data = revert.groups()
+    error = errors.get("0x" + selector.lower())
+    if error is None:
+        return value
+    name, types = error
+    if len(data) != 64 * len(types) or not all(STATIC.fullmatch(kind) for kind in types):
+        return value
+    arguments = ", ".join(_argument(kind, data[64 * i : 64 * (i + 1)]) for i, kind in enumerate(types))
+    return f"reverted {name}({arguments})"
+
+
 def render(
     readings: Readings,
     approved: str | None = None,
     proposals: Mapping[str, str] | None = None,
     placeholders: Mapping[str, str] | None = None,
     suggestions: Mapping[str, str] | None = None,
+    errors: Errors | None = None,
 ) -> str:
     """The received text of `readings`: the approved file's names, then a proposed name for each address they lack
-    in the changes and the execution (its name in `proposals`, `zero` for the zero address, otherwise `address-` and
-    its first four hex digits; `-2`, `-3` after a name already taken); each reading whose value differs between the two
+    in the changes and the execution (its name in `proposals`, `-2`, `-3` after it while that name is taken;
+    `address(0)` for the zero address; otherwise `address(` and its first four hex digits `)`, a digit more while that
+    name is taken); each reading whose value differs between the two
     points, in the order of its contract and reading as read, and the execution, with every address named, each whole
     number in `placeholders` written as its placeholder in a value at the point checked, in decimal or as a 32-byte
-    word; each line with the notes `approved` holds for it, or, for a change it holds none for, the config's name
-    `suggestions` gives it (keyed by the contract and reading as read)."""
+    word; each revert as the error `errors` has for it (`_decoded`); each line with the notes `approved` holds for it,
+    or, for a change it holds none for, the config's name `suggestions` gives it (keyed by the contract and reading as
+    read)."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
     names = [line for line in approved_lines if line.section == "names" and line.content != "names"]
@@ -125,7 +193,7 @@ def render(
 
     was, now = _values(readings.before), _values(readings.after)
     changes = [
-        (key, was.get(key, ABSENT), now.get(key, ABSENT))
+        (key, _decoded(was.get(key, ABSENT), errors or {}), _decoded(now.get(key, ABSENT), errors or {}))
         for key in sorted(was.keys() | now.keys())
         if was.get(key) != now.get(key)
     ]
@@ -135,11 +203,18 @@ def render(
         for address in ADDRESS.findall(line):
             if address.lower() in name_of:
                 continue
-            base = proposed.get(address.lower(), f"address-{address[2:6].lower()}")
-            name, suffix = base, 1
-            while name in used:
-                suffix += 1
-                name = f"{base}-{suffix}"
+            if address.lower() in proposed:
+                base = proposed[address.lower()]
+                name, suffix = base, 1
+                while name in used:
+                    suffix += 1
+                    name = f"{base}-{suffix}"
+            else:
+                name = next(
+                    shortened
+                    for digits in range(4, 41)
+                    if (shortened := f"address({address[2 : 2 + digits].lower()})") not in used
+                )
             name_of[address.lower()] = name
             used.add(name)
             added.append((name, address))
@@ -264,6 +339,7 @@ def verify_check(
     approved: Path,
     proposals: Mapping[str, str] | None = None,
     placeholders: Mapping[str, str] | None = None,
+    errors: Errors | None = None,
 ) -> None:
     """Compare the received text of `readings` (`render`) with `approved`, notes and blank lines ignored, first
     writing `approved` with nothing approved when it does not exist. Raises ApprovedFileRefused when `approved` has a
@@ -277,7 +353,7 @@ def verify_check(
     found = problems(held)
     if found:
         raise ApprovedFileRefused(approved, found)
-    text = render(readings, held, proposals, placeholders)
+    text = render(readings, held, proposals, placeholders, errors=errors)
     received = received_path(approved)
     if [line.content for line in _parse(held)[0]] == [line.content for line in _parse(text)[0]]:
         received.unlink(missing_ok=True)

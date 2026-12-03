@@ -144,11 +144,13 @@ implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlo
   the replay left in it, or the check stops.
 - **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the changes
   between the two points, a line per reading whose value differs, with its value at each (`(absent)` where a point
-  has none), and the execution's transfers, role updates and ether, every address written as its name. An address
-  the approved file does not name is proposed one, marked `# proposed`: a state file's (a proxy's key, an
-  implementation's label), else the check's own (`PointCheck.named`, written to `names.tsv`), `zero` for the zero
-  address, else `address-` and its first four hex digits. It compares the changes with the file a reviewer
-  approved, `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A difference fails the command, prints
+  has none), and the execution's transfers, role updates and ether, every address written as its name. A view that
+  reverts is written as the error of the check's build (`out/_verify`) its selector names, its static arguments
+  decoded; other revert data stays in hex. An address the approved file does not name is proposed one, marked
+  `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own (`PointCheck.named`,
+  written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four hex digits `)`, a
+  digit more while that name is taken. It compares the changes with the file a reviewer approved,
+  `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A difference fails the command, prints
   the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the approved file for the reviewer's diff
   tool; git ignores it, which `yarn doctor` checks. With no approved file, one is first written with nothing
   approved, so the first diff is every change. A role update is seen by its `RolesUpdated` log: a holder's roles

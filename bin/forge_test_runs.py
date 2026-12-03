@@ -158,6 +158,8 @@ from provider_failures import reads_as_the_providers
 # reads each contract's ABI from
 _TEST_RESULTS = "tmp/forge-test-results.json"
 GAS_BUILD = "out/_gas"
+# the build the checks of a deploy and a batch run from, its errors the ones a revert is named by
+VERIFY_BUILD = "out/_verify"
 
 _LIFTED = [
     "--gas-limit",
@@ -202,7 +204,7 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
             "--deny",
             "never",
             "--out",
-            f"out/_{run}",
+            VERIFY_BUILD,
             "--cache-path",
             f"cache/_{run}",
             "--compute-units-per-second",
@@ -471,7 +473,8 @@ def _approve(
     the check's source (which forge's `results` name), written with nothing approved when there is none: the changes
     from the folder's before state to its after state, and each line of `execution`'s files, its kind first. Every
     address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
-    address), else the one the check wrote beside its readings; the block checked is a placeholder. A folder not as
+    address), else the one the check wrote beside its readings; the block checked is a placeholder; a revert is
+    written as its error where the check's build (`VERIFY_BUILD`) has it. A folder not as
     approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
     file has a problem."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
@@ -483,6 +486,7 @@ def _approve(
     executed = [
         f"{kind}\t{line}" for kind, file in execution.items() for line in file.read_text().splitlines() if line
     ]
+    errors = check_approval.build_errors(Path(VERIFY_BUILD))
     status = 0
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
         missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
@@ -504,6 +508,7 @@ def _approve(
                 approved,
                 {**own, **named},
                 {number: "<block>", time: "<block time>"},
+                errors,
             )
         except check_approval.ApprovedFileRefused as refused:
             print(f"❌ {refused}", file=sys.stderr)

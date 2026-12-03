@@ -1,6 +1,7 @@
 """Tests for bin/check_approval.py: the changes a check read between its two points, written for approval with every
 address named, and compared with the file a reviewer approved, notes ignored."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,14 @@ OTHER = "0x" + "66" * 20
 KEEPER = "0x" + "77" * 20
 IMPLEMENTATION = "0x" + "44" * 20
 NEAR_HOLDER = "0x3c3c" + "99" * 18
+
+# bao-base's IPriceOracleErrors.StaleFeedData, its selector as `cast sig` gives it
+STALE_FEED = {"0xe8c6cb67": ("StaleFeedData", ("address", "uint256", "uint256", "uint256"))}
+
+
+def _word(value: int) -> str:
+    """`value` as a 32-byte ABI word, in hex without 0x."""
+    return f"{value:064x}"
 
 APPROVED = (
     "# GOLD's emptying, approved\n"
@@ -131,9 +140,9 @@ def test_the_received_text_names_each_address_the_approved_file_maps():
 
 # An address in a change the approved file does not name gets a proposed name, listed in the names with a note saying
 # so, in the order the addresses first appear in the changes, the value before ahead of the value after, whatever
-# their case: its name in the proposals where they have one, otherwise `address-` and its first four hex digits, so an
-# address is proposed the same name in every file; a name already taken gets `-2`, `-3`. An address only in an
-# unchanged reading gets none.
+# their case: its name in the proposals where they have one, otherwise `address(` and its first four hex digits `)`,
+# so an address is proposed the same name in every file, with a digit more while that name is taken. An address only in
+# an unchanged reading gets none.
 def test_an_address_the_approved_file_lacks_gets_a_proposed_name():
     text = check_approval.render(
         _readings(
@@ -159,28 +168,41 @@ def test_an_address_the_approved_file_lacks_gets_a_proposed_name():
         "names",
         f"minter\t{MINTER}",
         f"anchor\t{TOKEN}",
-        f"address-3c3c\t{HOLDER}\t# proposed",
-        f"address-6666\t{OTHER}\t# proposed",
-        f"address-3c3c-2\t{NEAR_HOLDER}\t# proposed",
+        f"address(3c3c)\t{HOLDER}\t# proposed",
+        f"address(6666)\t{OTHER}\t# proposed",
+        f"address(3c3c9)\t{NEAR_HOLDER}\t# proposed",
         f"Minter_v2(2026-03)\t{IMPLEMENTATION}\t# proposed",
     ]
     assert _state(text) == [
-        "minter\tbalanceOf(address-3c3c)\t1\t0",
-        "minter\tbalanceOf(address-6666)\t(absent)\t1",
-        "minter\tguardian()\t(absent)\taddress-3c3c-2",
+        "minter\tbalanceOf(address(3c3c))\t1\t0",
+        "minter\tbalanceOf(address(6666))\t(absent)\t1",
+        "minter\tguardian()\t(absent)\taddress(3c3c9)",
         "minter\timplementation\tMinter_v2(2026-03) (Minter_v2)\t(absent)",
-        "minter\towner()\t(absent)\taddress-3c3c",
+        "minter\towner()\t(absent)\taddress(3c3c)",
     ]
 
 
-# The zero address is proposed as `zero`, the name a reviewer reads a burn, a mint or an unset field by.
-def test_the_zero_address_is_proposed_as_zero():
+# A proposal whose name the approved file or an earlier proposal already takes gets `-2`, `-3`, so no name maps two
+# addresses.
+def test_a_proposal_whose_name_is_taken_gets_a_suffix():
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\towner()\t{HOLDER}", f"{MINTER}\tpauser()\t{OTHER}"]),
+        approved=NAMES_ONLY,
+        proposals={HOLDER: "minter", OTHER: "minter"},
+    )
+
+    assert _state(text) == ["minter\towner()\t(absent)\tminter-2", "minter\tpauser()\t(absent)\tminter-3"]
+
+
+# The zero address is proposed as `address(0)`, Solidity's own name for it, the one a reviewer reads a burn, a mint or
+# an unset field by.
+def test_the_zero_address_is_proposed_as_address_0():
     text = check_approval.render(
         _readings([f"{MINTER}\towner()\t{TOKEN}"], [f"{MINTER}\towner()\t0x{'0' * 40}"]), approved=NAMES_ONLY
     )
 
-    assert f"zero\t0x{'0' * 40}\t# proposed" in text.splitlines()
-    assert _state(text) == ["minter\towner()\tanchor\tzero"]
+    assert f"address(0)\t0x{'0' * 40}\t# proposed" in text.splitlines()
+    assert _state(text) == ["minter\towner()\tanchor\taddress(0)"]
 
 
 # Each line of the received text carries the notes the approved file holds for it: a change by its contract and
@@ -240,6 +262,92 @@ def test_the_after_blocks_number_and_time_as_32_byte_words_are_written_as_placeh
         f"minter\tslot 0x05\t0x{0:064x}\t<block time>",
         f"minter\tslot 0x06\t0x{0:064x}\t<block>",
     ]
+
+
+# A revert whose selector an error of the build has is written as that error with its arguments decoded: an address,
+# which is then named, and whole numbers, the after block's time then its placeholder.
+def test_a_revert_is_written_as_its_error_with_its_arguments_decoded():
+    data = "0xe8c6cb67" + _word(int(TOKEN, 16)) + _word(1796238635) + _word(1796306286) + _word(3600)
+    text = check_approval.render(
+        _readings([f"{MINTER}\tcollateralRatio()\t7"], [f"{MINTER}\tcollateralRatio()\treverted {data}"]),
+        approved=NAMES_ONLY,
+        placeholders={"1796306286": "<block time>"},
+        errors=STALE_FEED,
+    )
+
+    assert _state(text) == [
+        "minter\tcollateralRatio()\t7\treverted StaleFeedData(anchor, 1796238635, <block time>, 3600)"
+    ]
+
+
+# Each static kind of argument is decoded: a bool, a signed whole number, fixed bytes; an error with no argument is its
+# name and empty brackets.
+def test_an_errors_static_arguments_are_decoded_by_kind():
+    errors = {"0x11111111": ("Refused", ("bool", "int256", "bytes2")), "0x22222222": ("Closed", ())}
+    refused = "0x11111111" + _word(1) + _word(2**256 - 5) + "abcd" + "0" * 60
+    text = check_approval.render(
+        _readings(
+            [f"{MINTER}\tfee\t1", f"{MINTER}\tlimit\t1"],
+            [f"{MINTER}\tfee\treverted {refused}", f"{MINTER}\tlimit\treverted 0x22222222"],
+        ),
+        approved=NAMES_ONLY,
+        errors=errors,
+    )
+
+    assert _state(text) == ["minter\tfee\t1\treverted Refused(true, -5, 0xabcd)", "minter\tlimit\t1\treverted Closed()"]
+
+
+# A revert the build's errors cannot decode is written as read: a selector no error has, an error with a dynamic
+# argument, data of another length than its arguments' words, and no data at all.
+def test_a_revert_the_builds_errors_cannot_decode_is_written_as_read():
+    errors = {"0x33333333": ("Said", ("string",)), "0x44444444": ("Counted", ("uint256",))}
+    reverts = [
+        "reverted 0xdeadbeef",
+        "reverted 0x33333333" + _word(32) + _word(0),
+        "reverted 0x44444444" + _word(1)[:62],
+        "reverted 0x",
+    ]
+    text = check_approval.render(
+        _readings(
+            [f"{MINTER}\tview{index}()\t1" for index in range(len(reverts))],
+            [f"{MINTER}\tview{index}()\t{revert}" for index, revert in enumerate(reverts)],
+        ),
+        approved=NAMES_ONLY,
+        errors=errors,
+    )
+
+    assert _state(text) == [f"minter\tview{index}()\t1\t{revert}" for index, revert in enumerate(reverts)]
+
+
+# Each error of the build's artifacts, `<source>.sol/<contract>.json` in forge's out folder, by its selector: its name
+# and its arguments' types, a tuple's as its components'. Other entries and files take no part. The expected selectors
+# are forge's (`forge inspect Genesis_v1 errors`) and cast's (`cast sig`).
+def test_the_builds_errors_are_keyed_by_their_selectors(tmp_path: Path):
+    for name, abi in {
+        "Genesis_v1": [
+            {"type": "error", "name": "GenesisIsNotEnded", "inputs": []},
+            {"type": "function", "name": "claimable", "inputs": [], "outputs": []},
+        ],
+        "Oracle": [
+            {"type": "error", "name": "StaleFeedData", "inputs": [{"type": t} for t in STALE_FEED["0xe8c6cb67"][1]]},
+            {
+                "type": "error",
+                "name": "Rejected",
+                "inputs": [{"type": "tuple[]", "components": [{"type": "uint256"}, {"type": "address"}]}],
+            },
+        ],
+    }.items():
+        (tmp_path / f"{name}.sol").mkdir()
+        (tmp_path / f"{name}.sol" / f"{name}.json").write_text(json.dumps({"abi": abi}))
+    (tmp_path / "build-info").mkdir()
+    (tmp_path / "build-info" / "0123.json").write_text(json.dumps({"abi": [{"type": "error", "name": "Elsewhere"}]}))
+
+    errors = check_approval.build_errors(tmp_path)
+
+    assert len(errors) == 3
+    assert errors["0xb4309ee2"] == ("GenesisIsNotEnded", ())
+    assert errors["0xe8c6cb67"] == STALE_FEED["0xe8c6cb67"]
+    assert ("Rejected", ("(uint256,address)[]",)) in errors.values()
 
 
 # A change to a value the config names gets that name as a note, unless the approved file holds a note for it; values

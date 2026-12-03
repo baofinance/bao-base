@@ -848,6 +848,19 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
     ), seen["stderr"]
 
 
+# The received text writes a revert as the error the check's build has for it, read from the build's artifacts.
+def test_verify_names_a_revert_by_the_checks_build(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    artifact = tmp_path / "work" / forge_test_runs.VERIFY_BUILD / "Genesis_v1.sol" / "Genesis_v1.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(json.dumps({"abi": [{"type": "error", "name": "GenesisIsNotEnded", "inputs": []}]}))
+    readings = {**_GOLD_READINGS, "after.tsv": ["GOLD::pool\tcount()\treverted 0xb4309ee2"]}
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
+    assert "GOLD::pool\tcount()\t5\treverted GenesisIsNotEnded()" in received.read_text().splitlines(), seen["stderr"]
+
+
 # A check folder without the names its check writes fails the command, naming the file.
 def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
