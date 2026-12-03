@@ -23,6 +23,8 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import anvil_fork
+
 BIN = Path(__file__).resolve().parents[2] / "bin"
 
 FOUND_BLOCK = 26309019
@@ -456,11 +458,21 @@ def test_keep_leaves_the_local_state_folder_as_it_is(tmp_path):
     anvil(commands)
 
 
+# The command names the folder it changed, and the folder it copied, by their full paths, so a node started from
+# another project's folder shows in what it says.
+def test_the_folder_changed_is_named_by_its_full_path(tmp_path):
+    done, local, _ = run(tmp_path, "--network", "mainnet", "--block", "latest", "--state", "copy")
+
+    copied = f"Made {local}/ a copy of {local.parents[1] / 'mainnet'}/'s 1 state files, its batch folder cleared"
+    assert copied in done.stdout.splitlines(), done.stdout
+
+
 def test_without_state_the_question_is_asked_and_nothing_starts_without_an_answer(tmp_path):
     # There is no default answer: only the one starting the node knows what its block holds of the deployments.
+    project = tmp_path / "answered" / "project"
     question = (
-        "deployments/local/mainnet/ must describe the node: empty it, copy deployments/mainnet/'s state files into it, "
-        "or keep it? [empty/copy/keep] "
+        f"{project}/deployments/local/mainnet/ must describe the node: empty it, copy {project}/deployments/mainnet/'s "
+        "state files into it, or keep it? [empty/copy/keep] "
     )
     done, local, commands = run(tmp_path / "answered", "--network", "mainnet", "--block", "latest", answer="copy\n")
 
@@ -484,3 +496,70 @@ def test_without_state_the_question_is_asked_and_nothing_starts_without_an_answe
             "pre1_3.state.json": LOCAL_ONLY_FILE,
         }, answer
         assert commands == [], answer
+
+
+# ── Whether the local state folder describes the node ─────────────────────────────────────────────
+
+ON_MAINNET_PROXY = "0x" + "e1" * 20
+EMPTIER_PROXY = "0x" + "a1" * 20
+EMPTIER = "0x0Dab60d41dB6F37e99f3e1c03a64EE0b76c0AF0C"
+EMPTIER_LIBRARY = "0x" + "1b" * 20
+
+
+def _describes(tmp_path: Path, monkeypatch, held: set[str]) -> tuple[str | None, Path, list[list[str]]]:
+    """`local_state_refusal` run from `tmp_path` on a node holding code at `held`, for a local folder recording what
+    the network's folder records, the proxy SILVER::minter, and a proxy, an implementation and a library of its own;
+    with the local folder, and each command cast was handed."""
+    monkeypatch.chdir(tmp_path)
+    source, local = tmp_path / "deployments" / "mainnet", tmp_path / "deployments" / "local" / "mainnet"
+    on_mainnet = {"proxies": {"SILVER::minter": {"address": ON_MAINNET_PROXY}}, "implementations": {}, "libraries": {}}
+    source.mkdir(parents=True)
+    local.mkdir(parents=True)
+    (source / "harbor_v1.state.json").write_text(json.dumps(on_mainnet))
+    (local / "harbor_v1.state.json").write_text(
+        json.dumps(
+            {
+                "proxies": {**on_mainnet["proxies"], "SILVER::emptier": {"address": EMPTIER_PROXY}},
+                "implementations": {
+                    EMPTIER: {"label": "Minter_v2_Emptier(2026-12)", "contractType": "Minter_v2_Emptier"}
+                },
+                "libraries": {EMPTIER_LIBRARY: {"contractType": "EmptierLib"}},
+            }
+        )
+    )
+    commands: list[list[str]] = []
+
+    def cast(command: list[str], **_: object) -> subprocess.CompletedProcess:
+        commands.append(command)
+        code = "0x6080" if command[2].lower() in {address.lower() for address in held} else "0x"
+        return subprocess.CompletedProcess(command, 0, stdout=f"{code}\n", stderr="")
+
+    monkeypatch.setattr(anvil_fork.subprocess, "run", cast)
+    return anvil_fork.local_state_refusal(local, source), local, commands
+
+
+# A local folder describes the node when the node holds code at each contract the folder records and the network's
+# state files do not: those, and only those, are asked about, so a fresh copy costs no request.
+def test_a_local_folder_describes_the_node_that_holds_each_contract_only_it_records(tmp_path, monkeypatch):
+    refusal, _, commands = _describes(tmp_path, monkeypatch, {EMPTIER_PROXY, EMPTIER, EMPTIER_LIBRARY})
+
+    assert refusal is None
+    assert commands == [
+        ["cast", "code", address, "--rpc-url", "local"] for address in (EMPTIER_PROXY, EMPTIER, EMPTIER_LIBRARY)
+    ]
+
+
+# A local folder recording contracts the node holds no code at is refused, naming the folder by its full path, each
+# contract by its file, its kind, its key or label (its type where it has no label) and its address, and how to start
+# a node the folder describes.
+def test_a_local_folder_recording_contracts_the_node_lacks_is_refused_naming_each(tmp_path, monkeypatch):
+    refusal, local, _ = _describes(tmp_path, monkeypatch, set())
+
+    assert refusal == (
+        f"❌ {local}/ does not describe the local node, which holds no code at these contracts it records:\n"
+        f"  harbor_v1.state.json: the proxy SILVER::emptier at {EMPTIER_PROXY}\n"
+        f"  harbor_v1.state.json: the implementation Minter_v2_Emptier(2026-12) at {EMPTIER}\n"
+        f"  harbor_v1.state.json: the library EmptierLib at {EMPTIER_LIBRARY}\n"
+        f"  To start a node this folder describes: from {tmp_path}, bao-base's `run anvil --network mainnet ... "
+        "--state copy`"
+    )

@@ -19,8 +19,10 @@ repo's blocks contract, as bao-base's `ForkBlockListing` prints it. A repo witho
 
 The local state folder, `deployments/local/<network>/`, must describe the node: a state file an earlier node left
 records contracts this node does not hold. `--state` empties it, makes it a copy of `deployments/<network>/`'s state
-files, or keeps it. Without `--state` the question is asked, and it has no default answer. Emptying it and copying into
-it each clear its batch folder too.
+files, or keeps it, the folder of the project the command runs in, which it names by its full path. Without `--state`
+the question is asked, and it has no default answer. Emptying it and copying into it each clear its batch folder too.
+The commands that run on the node (run-script, verify-script, verify-batch and run-batch, each with `--local`) refuse
+a folder that records a contract the node holds no code at (`local_state_refusal`).
 
 A node that mines on a timer is never started: run-batch mines each batch into one block, and refuses one.
 """
@@ -59,6 +61,44 @@ def _cast(arguments: list[str]) -> str:
     if done.returncode != 0:
         sys.exit(f"❌ cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return done.stdout.strip()
+
+
+def _recorded(folder: Path) -> dict[str, tuple[str, str, str]]:
+    """Each contract the state files in `folder` record, by its lowercase address: its file's name, what it is (a
+    proxy by its key; an implementation or a library by its label, else its type) and its address as recorded."""
+    recorded: dict[str, tuple[str, str, str]] = {}
+    for file in sorted(folder.glob("*.json")):
+        state = json.loads(file.read_text())
+        for key, proxy in state.get("proxies", {}).items():
+            recorded[proxy["address"].lower()] = (file.name, f"the proxy {key}", proxy["address"])
+        for section, kind in (("implementations", "implementation"), ("libraries", "library")):
+            for address, entry in state.get(section, {}).items():
+                named = entry.get("label", entry["contractType"])
+                recorded[address.lower()] = (file.name, f"the {kind} {named}", address)
+    return recorded
+
+
+def local_state_refusal(local: Path, source: Path) -> str | None:
+    """What makes the local state folder `local` not describe the local node, foundry.toml's `local`: each contract its
+    state files record, and the network's state files in `source` do not, that the node holds no code at. Only those
+    contracts are asked about: the fork holds the network's. None when the node holds code at each."""
+    known = _recorded(source)
+    missing = [
+        f"  {file}: {what} at {address}"
+        for lowered, (file, what, address) in _recorded(local).items()
+        if lowered not in known and _cast(["code", address, "--rpc-url", "local"]) == "0x"
+    ]
+    if not missing:
+        return None
+    return "\n".join(
+        [
+            f"❌ {local.resolve()}/ does not describe the local node, which holds no code at these contracts it "
+            "records:",
+            *missing,
+            f"  To start a node this folder describes: from {Path.cwd()}, bao-base's `run anvil --network {local.name} "
+            "... --state copy`",
+        ]
+    )
 
 
 def _fork_block_registry() -> tuple[dict[str, int], dict[str, str]]:
@@ -194,8 +234,8 @@ def main(argv: list[str]) -> None:
             fork, point = ["--fork-block-number", str(block)], f"at block {block}{found}"
     print(f"Forking {network} {point}")
 
-    local = Path("deployments") / "local" / network
-    source = Path("deployments") / network
+    local = (Path("deployments") / "local" / network).resolve()
+    source = (Path("deployments") / network).resolve()
     answer = arguments.state
     if answer is None:
         print(

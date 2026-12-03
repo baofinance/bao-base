@@ -460,6 +460,8 @@ if arguments[:2] == ["rpc", "eth_getBlockByNumber"]:
     print(json.dumps(node["blocks"].get(str(int(arguments[2], 16)))))
 elif arguments[:2] == ["rpc", "eth_getTransactionReceipt"]:
     print(json.dumps(node["receipts"][arguments[2]]))
+elif arguments[0] == "code":
+    print(node.get("code", {}).get(arguments[1].lower(), "0x"))
 else:
     sys.exit(f"stub cast: no command {arguments}")
 """
@@ -511,18 +513,23 @@ def _verify_run(
     readings: dict[str, list[str]] | None = None,
     status: int = 0,
     rerun_results: dict | None = None,
+    local_state: dict | None = None,
 ) -> dict:
     """Run bin/<command> with `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
-    its node's state folders, `batches` in the node's batch folder (name to content, saved in the order given), and,
-    with `bao_base_state`, bao-base's state file at lib/bao-base. The stub forge exits with `status` on its first call,
-    writes `results`, by default one test of the command's check passed, and `rerun_results` from its second call on,
-    and, with `readings`, a check's readings, a file each; the stub cast answers from `node`. What forge and cast were
-    called with, and the run's status, output and working directory."""
+    its node's state folders (`local_state` in the node's), `batches` in the node's batch folder (name to content,
+    saved in the order given), and, with `bao_base_state`, bao-base's state file at lib/bao-base. The stub forge exits
+    with `status` on its first call, writes `results`, by default one test of the command's check passed, and
+    `rerun_results` from its second call on, and, with `readings`, a check's readings, a file each; the stub cast
+    answers from `node`, code only at the addresses its `code` holds. What forge and cast were called with, and the
+    run's status, output and working directory."""
     work = tmp_path / "work"
     (work / "script" / "verify").mkdir(parents=True, exist_ok=True)
-    for folder in (work / "deployments" / "mainnet", work / "deployments" / "local" / "mainnet"):
+    for folder, state in (
+        (work / "deployments" / "mainnet", _STATE),
+        (work / "deployments" / "local" / "mainnet", local_state or _STATE),
+    ):
         (folder / "batch").mkdir(parents=True, exist_ok=True)
-        (folder / "harbor_v1.state.json").write_text(json.dumps(_STATE))
+        (folder / "harbor_v1.state.json").write_text(json.dumps(state))
     if bao_base_state:
         (work / "lib" / "bao-base" / "deployments" / "mainnet").mkdir(parents=True)
         bao_base = {"proxies": {"bao::factory": {"address": "0x00000000000000000000000000000000000000B1"}}}
@@ -659,6 +666,22 @@ def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
     lines = seen["stderr"].splitlines()
     assert f"verify-script {_SCRIPT}: {_SCRIPT}_Deploy, read on local" in lines, lines
     assert f"  listing:    {folder}/listing.tsv, from deployments/local/mainnet/harbor_v1.state.json" in lines, lines
+
+
+# A check on a node its state folder does not describe stops before forge runs, naming the contract the folder records
+# and the node holds no code at.
+def test_verify_on_a_node_its_state_folder_does_not_describe_stops_before_forge(tmp_path):
+    emptier = "0x0Dab60d41dB6F37e99f3e1c03a64EE0b76c0AF0C"
+    local_state = {**_STATE, "proxies": {**_STATE["proxies"], "SILVER::emptier": {"address": emptier}}}
+
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], local_state=local_state)
+
+    assert seen["status"] == 1
+    assert f"  harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in seen["stderr"].splitlines(), seen[
+        "stderr"
+    ]
+    assert seen["casts"] == [["code", emptier, "--rpc-url", "local"]]
+    assert seen["calls"] == []
 
 
 def test_verify_script_on_a_network_reads_its_state_folder_and_bao_bases(tmp_path):

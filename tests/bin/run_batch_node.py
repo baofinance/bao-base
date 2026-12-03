@@ -15,6 +15,7 @@ STUB_LOG names. The node is what run-batch reads and changes, with anvil's behav
   it is set: a transaction someone else sent. The rest stay pending.
 - `evm_snapshot` keeps the chain (blocks, receipts, nonces); `evm_revert` restores it and forgets that snapshot and
   every later one. Neither touches the mining mode or what is pending.
+- `cast code` answers the code `code` holds for an address (lowercase), else `0x`, no code.
 """
 
 import copy
@@ -140,6 +141,8 @@ def main(arguments: list[str]) -> None:
         answer = node["owner"]
     elif command == "send":
         answer = _send(node, rest)
+    elif command == "code":
+        answer = node.get("code", {}).get(rest[0].lower(), "0x")
     else:
         raise SystemExit(f"stub cast: no command {arguments}")
     with open(os.environ["STUB_NODE"], "w") as file:

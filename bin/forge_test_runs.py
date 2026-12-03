@@ -149,6 +149,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+import anvil_fork
 import batch_execution
 import check_approval
 import deployment_snap
@@ -420,12 +421,17 @@ def _front_options(
 def _node_state(network: str, local: bool, salt: str) -> tuple[str, Path, list[Path]]:
     """The node a check reads, by its foundry.toml alias; the node's state folder; and the state files a check's listing
     is written from: the node's of the salt, and bao-base's of the network when the project's bao-base has one. A node
-    state file that is not there stops the run."""
+    state file that is not there stops the run, and so does a local state folder that does not describe the local node
+    (`anvil_fork.local_state_refusal`)."""
     node = "local" if local else network
     folder = Path("deployments") / "local" / network if local else Path("deployments") / network
     state = folder / f"{salt}.state.json"
     if not state.is_file():
         sys.exit(f"❌ {state}: no such file")
+    if local:
+        refusal = anvil_fork.local_state_refusal(folder, Path("deployments") / network)
+        if refusal is not None:
+            sys.exit(refusal)
     files = [state]
     bao_base = Path("lib") / "bao-base" / "deployments" / network / "state.json"
     if bao_base.is_file():

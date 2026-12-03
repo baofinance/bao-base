@@ -361,7 +361,8 @@ class _Forge:
     """Stands in for every process `main` starts, and for what forge does to the state file.
 
     `cast chain-id` must answer or the runner aborts before composing anything; on a local node the factory answers
-    `owner()` with NODE_FACTORY_OWNER, each `cast rpc` answers `null` and the owner's balance is 1 ETH. A `cast send`
+    `owner()` with NODE_FACTORY_OWNER, each `cast rpc` answers `null`, the owner's balance is 1 ETH, and `cast code`
+    answers code at every address but those in `without_code` (lowercase). A `cast send`
     with `--value` is a transfer, any other the operator grant: each can be refused on its own. The forge call
     optionally writes the `.pending` file, as the real one does through the Solidity script, so a test can drive
     promote-and-discard through `main` rather than around it, and saves a batch file for each of `batches`, in that
@@ -385,6 +386,7 @@ class _Forge:
         self.recorded = None
         self.linked = ()
         self.git_status = ""
+        self.without_code = set()
 
     def run(self, command, **kwargs):
         self.calls.append(command)
@@ -457,6 +459,8 @@ class _Forge:
             )
         if subcommand == "balance":
             return _Completed("1.000000000000000000\n")
+        if subcommand == "code":
+            return _Completed("0x\n" if command[2].lower() in self.without_code else "0x6080\n")
         return _Completed("null\n")
 
 
@@ -686,6 +690,37 @@ def test_a_local_run_with_an_account_sets_no_operator(project, monkeypatch):
 
     assert _sends(project.calls, "--value", NODE_FACTORY_OWNER) != -1, project.calls
     assert _sends(project.calls, "setOperator(address,uint256)") == -1, project.calls
+
+
+# A local run on a node its state folder does not describe stops before it sends anything or runs forge, naming each
+# contract the folder records that the node holds no code at. A contract the network's own state files record is not
+# asked about: the fork holds it.
+def test_a_local_run_on_a_node_its_state_folder_does_not_describe_stops_before_anything_is_sent(
+    project, tmp_path, monkeypatch
+):
+    minter, emptier = "0x" + "e1" * 20, "0x0Dab60d41dB6F37e99f3e1c03a64EE0b76c0AF0C"
+    proxies = {"SILVER::minter": {"address": minter}}
+    for folder, implementations in (
+        (tmp_path / "deployments" / "mainnet", {}),
+        (tmp_path / "deployments" / "local" / "mainnet", {emptier: {"contractType": "Minter_v2_Emptier"}}),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "harbor_v1.state.json").write_text(
+            json.dumps({"proxies": proxies, "implementations": implementations})
+        )
+    project.without_code = {minter, emptier.lower()}
+
+    with pytest.raises(SystemExit) as stopped:
+        _invoke(monkeypatch, "--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
+
+    assert f"  harbor_v1.state.json: the implementation Minter_v2_Emptier at {emptier}" in str(stopped.value), str(
+        stopped.value
+    )
+    assert [command for command in project.calls if command[:2] == ["cast", "code"]] == [
+        ["cast", "code", emptier, "--rpc-url", "local"]
+    ]
+    assert _position(project.calls, "cast", "send") == -1, project.calls
+    assert _position(project.calls, "forge") == -1, project.calls
 
 
 def test_a_run_on_a_network_leaves_the_node_alone(project, monkeypatch):

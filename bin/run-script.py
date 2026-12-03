@@ -13,8 +13,9 @@ Default entry point: run(string), the salt prefix, which is bao-base's own `Depl
 reads the network from its environment. A script on a signature of its own takes it through `--`,
 which replaces the default --sig.
 
-On a local node the runner prepares the node for the run: it funds BaoFactory's owner by a transfer and, when the
-run sends as anvil's default account, makes that account a BaoFactory operator. A run executes none of
+On a local node the runner first refuses a local state folder that does not describe the node
+(`anvil_fork.local_state_refusal`), then prepares the node for the run: it funds BaoFactory's owner by a transfer and,
+when the run sends as anvil's default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
 forge's record of the run, comma-separated as a check of the deploy takes them.
@@ -42,6 +43,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+import anvil_fork
 from forge_config import forge_config
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
@@ -329,6 +331,9 @@ def main() -> None:
     chain_id = _cast(["chain-id", "--rpc-url", invocation.rpc_url], f"RPC failed: {invocation.rpc_url}")
 
     if invocation.local:
+        refusal = anvil_fork.local_state_refusal(state_dir, Path.cwd() / "deployments" / invocation.network)
+        if refusal is not None:
+            sys.exit(refusal)
         # BaoFactory's owner pays for what is sent as it on the node: the operator grant below, and any
         # batch it signs. It is the owner the node's factory answers. It is funded by a transfer from the
         # node's first account, a transaction in a block of its own: a cheat such as anvil_setBalance

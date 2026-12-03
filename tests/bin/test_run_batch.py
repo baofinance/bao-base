@@ -234,6 +234,26 @@ def test_a_batch_for_another_chain_than_the_nodes_is_refused(tmp_path):
     assert node["block"] == 100
 
 
+# A batch on a node its state folder does not describe is not sent: the folder records a contract the node holds no
+# code at, so the batch it saved can call addresses the node holds nothing at, and such a call succeeds doing nothing.
+def test_a_batch_on_a_node_its_state_folder_does_not_describe_is_not_sent(tmp_path):
+    emptier = "0x0Dab60d41dB6F37e99f3e1c03a64EE0b76c0AF0C"
+    for folder, proxies in (
+        (tmp_path / "deployments" / "mainnet", {}),
+        (tmp_path / "deployments" / "local" / "mainnet", {"SILVER::emptier": {"address": emptier}}),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "harbor_v1.state.json").write_text(json.dumps({"proxies": proxies}))
+    file = batch_file(tmp_path, "a", range(1, 3))
+
+    done, node, commands = run(tmp_path, [file])
+
+    assert done.returncode == 1
+    assert f"  harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in done.stderr.splitlines(), done.stderr
+    assert commands == [["chain-id"], ["code", emptier]]
+    assert node["block"] == 100
+
+
 def test_without_a_network_nothing_runs(tmp_path):
     done, _, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 2))], network=None)
 
