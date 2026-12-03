@@ -124,10 +124,11 @@ The output of each goes to the terminal only, as `run-script`'s and `run-batch`'
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
-test calls `checkTheDeploy(check, referenceBlock)`, which reads the node at its head, or `checkTheBatch(check,
-referenceBlock)`, which reads it at the batch's block. Each reads mainnet at the reference block, a block of the
-fork-block registry before the activity began (`DeploymentCheckLib.checkAt`). A third argument, a block of the
-registry, is where the code check reads the implementation each proxy ran; without it, the reference block:
+test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at its head, or
+`checkTheBatch(check, referenceBlock)`, which reads it at the batch's block. Each reads mainnet at a block of the
+fork-block registry it compares with (`DeploymentCheckLib.checkAt`): the deploy's check at `comparedWith`, the state
+the deploy found; the batch's at `referenceBlock`, the state before the activity began. The code check reads the
+implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlock`.
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the execution's
@@ -147,10 +148,11 @@ registry, is where the code check reads the implementation each proxy ran; witho
   the approved file does not name is proposed one, marked `# proposed`: a state file's (a proxy's key, an
   implementation's label), else the check's own (`PointCheck.named`, written to `names.tsv`), `zero` for the zero
   address, else `address-` and its first four hex digits. It compares the changes with the file a reviewer
-  approved, `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A difference fails the command, prints the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the
-  approved file for the reviewer's diff tool; git ignores it, which `yarn doctor` checks. With no approved file, one
-  is first written with nothing approved, so the first diff is every change. A role update is seen by its
-  `RolesUpdated` log: a holder's roles are kept where no storage layout names them (BaoRoles' assembly).
+  approved, `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A difference fails the command, prints
+  the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the approved file for the reviewer's diff
+  tool; git ignores it, which `yarn doctor` checks. With no approved file, one is first written with nothing
+  approved, so the first diff is every change. A role update is seen by its `RolesUpdated` log: a holder's roles
+  are kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
   code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check. Each
@@ -159,7 +161,7 @@ registry, is where the code check reads the implementation each proxy ran; witho
   (`eth_getCode`): before any test runs, forge places the build's copy of each library at the address its
   deterministic deployer gives it, the address the deploy places the library at, and a fork holds that copy
   there, whatever the node holds. A library the deploy did not place fails the check. An implementation the batch
-  installs only into proxies that each ran it at the reference block, read on mainnet, is not compared: it
+  installs only into proxies that each ran it at the block the code check reads, on mainnet, is not compared: it
   restores code its proxy ran, whatever today's build makes of its source. One that goes into any other proxy is
   compared.
 

@@ -42,13 +42,14 @@ Upgrade testing has two halves:
 - **A check reads, and runs nothing**: it never deploys, builds or executes the action. It replays the mined
   transactions only to discover the storage slots they changed, to map each to an expected change; a write that
   maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` reads
-  the node and mainnet at the activity's registered reference block. `DeploymentCheckLib.checkAt` reads the
+  the node and mainnet at a registered block: the deploy's check at the state the deploy found, the batch's
+  before the activity began. `DeploymentCheckLib.checkAt` reads the
   proxies under a prefix at both blocks, views and storage by layout, and each slot the execution wrote. The
   runner compares the changes between the two blocks, with the execution's transfers, role updates and
   ether, every address named, with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the
   check (`bin/check_approval.py`): no expected value is computed in code. Both checks compare each implementation
   installed and each library linked with the build's (`DeployedCodeLib`), except an implementation that restores
-  what each proxy it goes into ran at the check's reference block.
+  what each proxy it goes into ran at the registered block the check names for a restore.
 - **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's
   `script/verify/README.md` gives the steps): `run-script ... --broadcast` deploys and saves the batch,
   executing nothing; `verify-script` checks the deploy at the head; the signers execute the batch

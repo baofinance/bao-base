@@ -81,7 +81,35 @@ def test_the_changes_are_ordered_by_contract_and_reading():
         approved=NAMES_ONLY,
     )
 
-    assert _state(text) == ["minter\tcount\t(absent)\t1", "minter\tfee\t3\t4", "anchor\ttotalSupply()\t9\t0"]
+    assert [line for line in _state(text) if line] == [
+        "minter\tcount\t(absent)\t1",
+        "minter\tfee\t3\t4",
+        "anchor\ttotalSupply()\t9\t0",
+    ]
+
+
+# A blank line sets each contract's changes apart from the next contract's, before the notes of its first change; the
+# comparison ignores it.
+def test_each_contracts_changes_are_set_apart_by_a_blank_line(tmp_path: Path):
+    readings = _readings(
+        [f"{MINTER}\tfee\t3", f"{MINTER}\tlimit\t2", f"{TOKEN}\ttotalSupply()\t9"],
+        [f"{MINTER}\tfee\t4", f"{MINTER}\tlimit\t7", f"{TOKEN}\ttotalSupply()\t0"],
+    )
+    approved = NAMES_ONLY.replace("execution\n", "# the anchor's supply\nanchor\ttotalSupply()\t9\t0\nexecution\n")
+    approved = approved.replace("state\n", "state\nminter\tfee\t3\t4\nminter\tlimit\t2\t7\n")
+    file = tmp_path / "check.approved.tsv"
+    file.write_text(approved)
+
+    text = check_approval.render(readings, approved)
+    check_approval.verify_check(readings, file)
+
+    assert _state(text) == [
+        "minter\tfee\t3\t4",
+        "minter\tlimit\t2\t7",
+        "",
+        "# the anchor's supply",
+        "anchor\ttotalSupply()\t9\t0",
+    ]
 
 
 # The received text writes each address the approved file's names map as its name, in the changes and the execution,

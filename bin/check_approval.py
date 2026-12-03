@@ -3,8 +3,9 @@ approved.
 
 The approved file is tab-separated, in three sections, each opened by its word on a line of its own: `names`, a name
 and an address a line; `state`, a change a line: a contract, a reading, its value at the reference point and its value
-at the point checked, `(absent)` at a point the reading has no value at; `execution`, a transfer, a role update or an
-ether movement a line. A reading with the same value at both points is not written. Every address in the state and the
+at the point checked, `(absent)` at a point the reading has no value at, a blank line between one contract's changes
+and the next's; `execution`, a transfer, a role update or an ether movement a line. A reading with the same value at
+both points is not written. Every address in the state and the
 execution is written as its name. `#` starts a note, on a line of its own or after a line's last field (a tab, then
 `#`); notes take no part in the comparison.
 
@@ -19,6 +20,7 @@ import difflib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 SECTIONS = ("names", "state", "execution")
@@ -168,12 +170,15 @@ def render(
         emit(_key(line), line.content)
     out.extend(f"{name}\t{address}\t# proposed" for name, address in added)
     emit(("section", "state"), "state")
-    for key, before, after in changes:
-        emit(
-            ("state", named(key)),
-            f"{named(key)}\t{named(before)}\t{placed(named(after))}",
-            (suggestions or {}).get(key, ""),
-        )
+    for index, (_contract, contracts_changes) in enumerate(groupby(changes, lambda change: change[0].split("\t")[0])):
+        if index:
+            out.append("")
+        for key, before, after in contracts_changes:
+            emit(
+                ("state", named(key)),
+                f"{named(key)}\t{named(before)}\t{placed(named(after))}",
+                (suggestions or {}).get(key, ""),
+            )
     emit(("section", "execution"), "execution")
     for line in readings.execution:
         emit(("execution", named(line)), named(line))
