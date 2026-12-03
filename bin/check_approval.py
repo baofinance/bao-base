@@ -1,18 +1,19 @@
 """The changes a check read between its two points, written for approval and compared with the file a reviewer
 approved.
 
-The approved file is tab-separated, in four sections, each opened by its word on a line of its own: `names`, a name
-and an address a line; `rules`, a rule a line: a pattern for a change's contract, reading, value before and value
-after, each a Python regular expression that must match the whole field as the state section writes it, then the
-number of changes the rule takes; `state`, a change a line: a contract, a reading, its value at the reference point and
-its value at the point checked, `(absent)` at a point the reading has no value at, a blank line between one contract's
-changes and the next's, a view's revert as its error and arguments where the build has the error; `execution`, a
-transfer, a role update or an ether movement a line. A reading with the same value at both points is not written. A
-change the first matching rule takes is not written in the state: the rule is written with the number of changes it
-took, so a change more or fewer differs from the approved count, and the changes it took are listed apart. Every
-address in the rules, the state and the execution is written as its name. `#` starts a note, on a line of its own or
-after a line's last field (a tab, then `#`); notes take no part in the comparison. Each section's word is followed by a
-note of what its lines' fields hold, the execution's by the kinds of its lines, written afresh each run.
+The approved file is tab-separated, in four sections, each opened by its word on a line of its own, a blank line before
+each but the first: `names`, a name and an address a line; `rules`, a rule a line: a pattern for a change's contract,
+reading, value before and value after, each a Python regular expression that must match the whole field as the state
+section writes it, then the number of changes the rule takes; `state`, a change a line: a contract, a reading, its
+value at the reference point and its value at the point checked, `(absent)` at a point the reading has no value at, a
+blank line between one contract's changes and the next's, a view's revert as its error and arguments where the build
+has the error; `execution`, a transfer, a role update or an ether movement a line. A reading with the same value at
+both points is not written. A change the first matching rule takes is not written in the state: the rule is written
+with the number of changes it took, so a change more or fewer differs from the approved count, and the changes it took
+are listed apart. Every address in the rules, the state and the execution is written as its name. `#` starts a note,
+on a line of its own or after a line's last field (a tab, then `#`); notes and blank lines take no part in the
+comparison. Each section's word is followed by a note of what its lines' fields hold, the execution's by the kinds of
+its lines, written afresh each run.
 
 With no approved file, one is written with its four sections and nothing in them: nothing is approved until a
 reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
@@ -41,8 +42,8 @@ FIELDS = {
     "state": "contract, reading, value before, value after",
 }
 
-# The approved file of a check nothing is approved for yet: its sections, empty
-EMPTY = "".join(f"{section}\n" for section in SECTIONS)
+# The approved file of a check nothing is approved for yet: its sections, empty, a blank line before each but the first
+EMPTY = "\n\n".join(SECTIONS) + "\n"
 
 # A change's value at a point the reading has no value at: a view a paused proxy does not answer, a field only one
 # point's layout names
@@ -292,6 +293,8 @@ def render(
     described = {**FIELDS, "execution": "; ".join(f"{kind}, {fields}" for kind, fields in readings.kinds.items())}
 
     def heading(word: str) -> None:
+        if word != SECTIONS[0]:
+            out.append("")
         held = notes.get(("section", word))
         out.extend(held.notes if held is not None else [])
         out.append(f"{word}\t# {described[word]}" if described[word] else word)

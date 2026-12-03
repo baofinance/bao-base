@@ -150,9 +150,9 @@ implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlo
   `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own (`PointCheck.named`,
   written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four hex digits `)`, a
   digit more while that name is taken. It compares the changes with the file a reviewer approved,
-  `<Check>.<folder>.approved.tsv` beside the check, notes ignored. Each section's word is followed by a note of
-  what its columns hold, the execution's for each kind of line, written afresh each run. A rule in the approved
-  file's `rules` section
+  `<Check>.<folder>.approved.tsv` beside the check, notes and blank lines ignored. Each section's word is followed
+  by a note of what its columns hold, the execution's for each kind of line, written afresh each run, and set apart
+  from the section before by a blank line. A rule in the approved file's `rules` section
   takes the changes its four patterns match: Python regular expressions for the contract, the reading, the value
   before and the value after, each matching the whole field as written, the first matching rule taking a change. The
   changes a rule takes are left out of the comparison; the rule's count of them is compared in their place, and they

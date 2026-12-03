@@ -874,8 +874,8 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
     assert received.read_text() == (
-        f"{_NAMES_LINE}\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n"
-        f"{_RULES_LINE}\n{_STATE_LINE}\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\nexecution\n"
+        f"{_NAMES_LINE}\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n\n"
+        f"{_RULES_LINE}\n\n{_STATE_LINE}\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\n\nexecution\n"
     ), seen["stderr"]
 
 
@@ -912,10 +912,10 @@ def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_receive
     approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
     assert seen["status"] == 1
-    assert approved.read_text() == "names\nrules\nstate\nexecution\n"
+    assert approved.read_text() == "names\n\nrules\n\nstate\n\nexecution\n"
     assert received.read_text() == (
-        f"{_NAMES_LINE}\n{_RULES_LINE}\n{_STATE_LINE}\n"
-        "GOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
+        f"{_NAMES_LINE}\n\n{_RULES_LINE}\n\n{_STATE_LINE}\n"
+        "GOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\n\nexecution\n"
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]

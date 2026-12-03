@@ -54,10 +54,12 @@ def _readings(before: list[str], after: list[str], execution: tuple[str, ...] = 
 
 
 def _between(text: str, first: str, last: str) -> list[str]:
-    """The lines of `text` after the line opening the section `first`, before the line opening the section `last`."""
+    """The lines of `text` after the line opening the section `first`, before the line opening the section `last`, less
+    the blank line that sets `last` apart."""
     lines = text.splitlines()
     words = [line.partition("\t#")[0] for line in lines]
-    return lines[words.index(first) + 1 : words.index(last)]
+    section = lines[words.index(first) + 1 : words.index(last)]
+    return section[:-1] if section[-1:] == [""] else section
 
 
 def _state(text: str) -> list[str]:
@@ -237,9 +239,23 @@ def test_the_received_text_carries_each_note_to_its_line():
     ).text
 
     expected = APPROVED.replace("\t5\t0\t", "\t5\t3\t")
-    for word, line in (("names", NAMES), ("rules", RULES), ("state", STATE)):
+    headings = (("names", NAMES), ("rules", f"\n{RULES}"), ("state", f"\n{STATE}"), ("execution", "\nexecution"))
+    for word, line in headings:
         expected = expected.replace(f"\n{word}\n", f"\n{line}\n", 1)
     assert text == expected
+
+
+# Each section's word but the first is set apart from the section before by a blank line, above the notes on their
+# own lines before the word; the comparison ignores it.
+def test_each_section_after_the_first_is_set_apart_by_a_blank_line():
+    approved = NAMES_ONLY.replace("state\n", "# what moved\nstate\n")
+
+    text = check_approval.render(_readings([f"{MINTER}\tfee\t3"], [f"{MINTER}\tfee\t4"]), approved=approved).text
+
+    assert text == (
+        f"{NAMES}\nminter\t{MINTER}\nanchor\t{TOKEN}\n\n{RULES}\n\n# what moved\n{STATE}\nminter\tfee\t3\t4\n\n"
+        "execution\n"
+    )
 
 
 # Each section's word is followed by a note of what its lines' fields hold, the execution's by the kinds of its lines,
@@ -641,9 +657,10 @@ def test_a_missing_approved_file_is_written_empty_and_every_change_is_received(t
     with pytest.raises(check_approval.NotApproved) as differs:
         check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv", proposals={MINTER: "minter"})
 
-    assert approved.read_text() == "names\nrules\nstate\nexecution\n"
+    assert approved.read_text() == "names\n\nrules\n\nstate\n\nexecution\n"
     assert differs.value.received.read_text() == (
-        f"{NAMES}\nminter\t{MINTER}\t# proposed\n{RULES}\n{STATE}\nminter\tpeggedTokenBalance()\t5\t0\nexecution\n"
+        f"{NAMES}\nminter\t{MINTER}\t# proposed\n\n{RULES}\n\n{STATE}\nminter\tpeggedTokenBalance()\t5\t0\n\n"
+        "execution\n"
     )
 
 
