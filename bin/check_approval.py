@@ -1,15 +1,19 @@
 """The changes a check read between its two points, written for approval and compared with the file a reviewer
 approved.
 
-The approved file is tab-separated, in three sections, each opened by its word on a line of its own: `names`, a name
-and an address a line; `state`, a change a line: a contract, a reading, its value at the reference point and its value
-at the point checked, `(absent)` at a point the reading has no value at, a blank line between one contract's changes
-and the next's, a view's revert as its error and arguments where the build has the error; `execution`, a transfer, a
-role update or an ether movement a line. A reading with the same value at both points is not written. Every address in
-the state and the execution is written as its name. `#` starts a note, on a line of its own or after a line's last
-field (a tab, then `#`); notes take no part in the comparison.
+The approved file is tab-separated, in four sections, each opened by its word on a line of its own: `names`, a name
+and an address a line; `rules`, a rule a line: a pattern for a change's contract, reading, value before and value
+after, each a Python regular expression that must match the whole field as the state section writes it, then the
+number of changes the rule takes; `state`, a change a line: a contract, a reading, its value at the reference point and
+its value at the point checked, `(absent)` at a point the reading has no value at, a blank line between one contract's
+changes and the next's, a view's revert as its error and arguments where the build has the error; `execution`, a
+transfer, a role update or an ether movement a line. A reading with the same value at both points is not written. A
+change the first matching rule takes is not written in the state: the rule is written with the number of changes it
+took, so a change more or fewer differs from the approved count, and the changes it took are listed apart. Every
+address in the rules, the state and the execution is written as its name. `#` starts a note, on a line of its own or
+after a line's last field (a tab, then `#`); notes take no part in the comparison.
 
-With no approved file, one is written with its three sections and nothing in them: nothing is approved until a
+With no approved file, one is written with its four sections and nothing in them: nothing is approved until a
 reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
 beside `<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool.
 """
@@ -26,7 +30,7 @@ from pathlib import Path
 
 from Crypto.Hash import keccak
 
-SECTIONS = ("names", "state", "execution")
+SECTIONS = ("names", "rules", "state", "execution")
 
 # The approved file of a check nothing is approved for yet: its sections, empty
 EMPTY = "".join(f"{section}\n" for section in SECTIONS)
@@ -66,6 +70,15 @@ class Readings:
     execution: list[str]
 
 
+@dataclass(frozen=True)
+class Received:
+    """What `render` writes of a check's readings: `text`, compared with the approved file, and `ruled`, the changes
+    the approved file's rules took, each rule with its count followed by its changes, a blank line between rules."""
+
+    text: str
+    ruled: str
+
+
 @dataclass
 class _Line:
     """A line of an approved file: its section, its content without its note, the notes on the lines before it and
@@ -98,12 +111,14 @@ def _parse(text: str) -> tuple[list[_Line], list[str]]:
 
 
 def _key(line: _Line) -> tuple[str, str]:
-    """The line a received line takes its notes from: a section's word; a name; a state line's contract and
-    reading; an execution line whole."""
+    """The line a received line takes its notes from: a section's word; a name; a rule's patterns; a state line's
+    contract and reading; an execution line whole."""
     if line.content in SECTIONS:
         return ("section", line.content)
     if line.section == "names":
         return ("names", line.content.split("\t")[0])
+    if line.section == "rules":
+        return ("rules", "\t".join(line.content.split("\t")[:4]))
     if line.section == "state":
         return ("state", "\t".join(line.content.split("\t")[:2]))
     return (line.section or "", line.content)
@@ -174,16 +189,17 @@ def render(
     placeholders: Mapping[str, str] | None = None,
     suggestions: Mapping[str, str] | None = None,
     errors: Errors | None = None,
-) -> str:
+) -> Received:
     """The received text of `readings`: the approved file's names, then a proposed name for each address they lack
     in the changes and the execution (its name in `proposals`, `-2`, `-3` after it while that name is taken;
     `address(0)` for the zero address; otherwise `address(` and its first four hex digits `)`, a digit more while that
-    name is taken); each reading whose value differs between the two
+    name is taken); the approved file's rules; each reading whose value differs between the two
     points, in the order of its contract and reading as read, and the execution, with every address named, each whole
     number in `placeholders` written as its placeholder in a value at the point checked, in decimal or as a 32-byte
     word; each revert as the error `errors` has for it (`_decoded`); each line with the notes `approved` holds for it,
     or, for a change it holds none for, the config's name `suggestions` gives it (keyed by the contract and reading as
-    read)."""
+    read). A change so written is taken by the first rule whose four patterns each match its field in full, and left
+    out of the state; each rule is written with the number of changes it took, which `ruled` lists."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
     names = [line for line in approved_lines if line.section == "names" and line.content != "names"]
@@ -230,6 +246,26 @@ def render(
                 )
         return value
 
+    rules = [line for line in approved_lines if line.section == "rules" and line.content != "rules"]
+    patterns = [[re.compile(pattern) for pattern in line.content.split("\t")[:4]] for line in rules]
+    taken: list[list[str]] = [[] for _ in rules]
+    kept: list[tuple[str, tuple[str, ...]]] = []
+    for key, before, after in changes:
+        fields = (*named(key).split("\t", 1), named(before), placed(named(after)))
+        rule = next(
+            (
+                index
+                for index, matchers in enumerate(patterns)
+                if all(matcher.fullmatch(value) for matcher, value in zip(matchers, fields))
+            ),
+            None,
+        )
+        if rule is None:
+            kept.append((key, fields))
+        else:
+            taken[rule].append("\t".join(fields))
+    counted = ["\t".join([*line.content.split("\t")[:4], str(len(took))]) for line, took in zip(rules, taken)]
+
     out: list[str] = []
 
     def emit(key: tuple[str, str], content: str, suggestion: str = "") -> None:
@@ -244,21 +280,27 @@ def render(
     for line in names:
         emit(_key(line), line.content)
     out.extend(f"{name}\t{address}\t# proposed" for name, address in added)
+    emit(("section", "rules"), "rules")
+    for line, content in zip(rules, counted):
+        emit(_key(line), content)
     emit(("section", "state"), "state")
-    for index, (_contract, contracts_changes) in enumerate(groupby(changes, lambda change: change[0].split("\t")[0])):
+    for index, (_contract, contracts_changes) in enumerate(groupby(kept, lambda change: change[0].split("\t")[0])):
         if index:
             out.append("")
-        for key, before, after in contracts_changes:
-            emit(
-                ("state", named(key)),
-                f"{named(key)}\t{named(before)}\t{placed(named(after))}",
-                (suggestions or {}).get(key, ""),
-            )
+        for key, fields in contracts_changes:
+            emit(("state", "\t".join(fields[:2])), "\t".join(fields), (suggestions or {}).get(key, ""))
     emit(("section", "execution"), "execution")
     for line in readings.execution:
         emit(("execution", named(line)), named(line))
     out.extend(end_notes)
-    return "".join(f"{line}\n" for line in out)
+
+    listing: list[str] = []
+    for index, (content, took) in enumerate(zip(counted, taken)):
+        if index:
+            listing.append("")
+        listing.append(content)
+        listing.extend(took)
+    return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing))
 
 
 def suggestions(before: list[str], after: list[str], config: Mapping[str, str]) -> dict[str, str]:
@@ -276,7 +318,8 @@ def suggestions(before: list[str], after: list[str], config: Mapping[str, str]) 
 
 def problems(approved: str) -> list[str]:
     """What makes `approved` no approved file: a section missing; a names line that is not a name and an address; a
-    name or an address mapped twice; a state line that is not a change; an address in the state or the execution."""
+    name or an address mapped twice; a rule line that is not four patterns and a count, or whose pattern is no regular
+    expression; a state line that is not a change; an address in the rules, the state or the execution."""
     lines, _ = _parse(approved)
     found: list[str] = []
     for section in SECTIONS:
@@ -301,6 +344,19 @@ def problems(approved: str) -> list[str]:
             if first != line.number:
                 found.append(f"line {line.number} maps {address} again, which line {first} maps")
             continue
+        if line.section == "rules":
+            fields = line.content.split("\t")
+            if len(fields) != 5 or not re.fullmatch("[0-9]+", fields[4]):
+                found.append(
+                    f"line {line.number} is not a rule: a pattern for the contract, the reading, the value before and"
+                    " the value after, then a count"
+                )
+            else:
+                for pattern in fields[:4]:
+                    try:
+                        re.compile(pattern)
+                    except re.error as error:
+                        found.append(f"line {line.number}: `{pattern}` is not a regular expression: {error}")
         if line.section == "state" and len(line.content.split("\t")) != 4:
             found.append(f"line {line.number} is not a contract, a reading, its value before and its value after")
         for address in ADDRESS.findall(line.content):
@@ -337,14 +393,15 @@ def received_path(approved: Path) -> Path:
 def verify_check(
     readings: Readings,
     approved: Path,
+    ruled: Path,
     proposals: Mapping[str, str] | None = None,
     placeholders: Mapping[str, str] | None = None,
     errors: Errors | None = None,
 ) -> None:
     """Compare the received text of `readings` (`render`) with `approved`, notes and blank lines ignored, first
-    writing `approved` with nothing approved when it does not exist. Raises ApprovedFileRefused when `approved` has a
-    problem, before its names and notes are read, and NotApproved on a difference, the received file then left beside
-    it; on a match, a received file an earlier run left is removed."""
+    writing `approved` with nothing approved when it does not exist, and writing the changes its rules took to `ruled`.
+    Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are read, and NotApproved on a
+    difference, the received file then left beside it; on a match, a received file an earlier run left is removed."""
     if ".approved." not in approved.name:
         raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
     if not approved.exists():
@@ -353,7 +410,9 @@ def verify_check(
     found = problems(held)
     if found:
         raise ApprovedFileRefused(approved, found)
-    text = render(readings, held, proposals, placeholders, errors=errors)
+    rendered = render(readings, held, proposals, placeholders, errors=errors)
+    ruled.write_text(rendered.ruled)
+    text = rendered.text
     received = received_path(approved)
     if [line.content for line in _parse(held)[0]] == [line.content for line in _parse(text)[0]]:
         received.unlink(missing_ok=True)

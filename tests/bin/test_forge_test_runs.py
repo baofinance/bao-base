@@ -844,7 +844,7 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
     assert received.read_text() == (
         f"names\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n"
-        "state\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\nexecution\n"
+        "rules\nstate\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\nexecution\n"
     ), seen["stderr"]
 
 
@@ -871,7 +871,7 @@ def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
     assert "gold: no names.tsv, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
 
 
-# With no approved file beside the check's source, verify writes it with its three sections and nothing approved, and
+# With no approved file beside the check's source, verify writes it with its four sections and nothing approved, and
 # fails, leaving the received text beside it: the changes from the check folder's before state to its after state,
 # the block's time as its placeholder.
 def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_received(tmp_path):
@@ -881,9 +881,9 @@ def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_receive
     approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
     assert seen["status"] == 1
-    assert approved.read_text() == "names\nstate\nexecution\n"
+    assert approved.read_text() == "names\nrules\nstate\nexecution\n"
     assert received.read_text() == (
-        "names\nstate\nGOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
+        "names\nrules\nstate\nGOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
@@ -896,7 +896,7 @@ def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
     approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
     approved.parent.mkdir(parents=True)
     approved.write_text(
-        "names\nstate\nGOLD::pool\tcount()\t5\t7\t# the batch's count\n"
+        "names\nrules\nstate\nGOLD::pool\tcount()\t5\t7\t# the batch's count\n"
         "GOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
     )
 
@@ -904,6 +904,22 @@ def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
 
     assert seen["status"] == 0, seen["stderr"]
     assert not approved.with_name(f"{_SCRIPT}_Deploy.gold.received.tsv").exists()
+
+
+# verify lists the changes each rule of the approved file took in the check folder's ruled.tsv, and prints its path.
+def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
+    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
+    approved.parent.mkdir(parents=True)
+    approved.write_text("names\nrules\nGOLD::pool\t.*\t.*\t.*\t2\nstate\nexecution\n")
+
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
+
+    assert seen["status"] == 0, seen["stderr"]
+    ruled = f"tmp/verify/{_SCRIPT}_Deploy/checks/gold/ruled.tsv"
+    assert (seen["work"] / ruled).read_text() == (
+        "GOLD::pool\t.*\t.*\t.*\t2\nGOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\n"
+    )
+    assert f"  ruled:      {ruled}" in seen["stderr"].splitlines(), seen["stderr"]
 
 
 # A batch's received text holds its execution: each transfer and role update it logged, every address named.

@@ -474,7 +474,8 @@ def _approve(
     from the folder's before state to its after state, and each line of `execution`'s files, its kind first. Every
     address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
     address), else the one the check wrote beside its readings; the block checked is a placeholder; a revert is
-    written as its error where the check's build (`VERIFY_BUILD`) has it. A folder not as
+    written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
+    are listed in the folder's `ruled.tsv`. A folder not as
     approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
     file has a problem."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
@@ -502,10 +503,12 @@ def _approve(
         )
         own = {address.lower(): name for name, address in (line.split("\t") for line in names if line)}
         approved = source.parent / f"{contract}.{check.name}.approved.tsv"
+        ruled = check / "ruled.tsv"
         try:
             check_approval.verify_check(
                 check_approval.Readings(before, after, executed),
                 approved,
+                ruled,
                 {**own, **named},
                 {number: "<block>", time: "<block time>"},
                 errors,
@@ -513,6 +516,7 @@ def _approve(
         except check_approval.ApprovedFileRefused as refused:
             print(f"❌ {refused}", file=sys.stderr)
             status = 1
+            continue
         except check_approval.NotApproved as differs:
             print(f"❌ {check}: not as {approved} approves; this run's is {differs.received}", file=sys.stderr)
             print(differs.diff, end="", file=sys.stderr)
@@ -521,6 +525,7 @@ def _approve(
             status = 1
         else:
             print(f"  approved:   {approved}", file=sys.stderr)
+        print(f"  ruled:      {ruled}", file=sys.stderr)
     return status
 
 

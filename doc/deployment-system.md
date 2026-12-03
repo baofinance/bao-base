@@ -150,11 +150,15 @@ implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlo
   `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own (`PointCheck.named`,
   written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four hex digits `)`, a
   digit more while that name is taken. It compares the changes with the file a reviewer approved,
-  `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A difference fails the command, prints
-  the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the approved file for the reviewer's diff
-  tool; git ignores it, which `yarn doctor` checks. With no approved file, one is first written with nothing
-  approved, so the first diff is every change. A role update is seen by its `RolesUpdated` log: a holder's roles
-  are kept where no storage layout names them (BaoRoles' assembly).
+  `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A rule in the approved file's `rules` section
+  takes the changes its four patterns match: Python regular expressions for the contract, the reading, the value
+  before and the value after, each matching the whole field as written, the first matching rule taking a change. The
+  changes a rule takes are left out of the comparison; the rule's count of them is compared in their place, and they
+  are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A difference fails the
+  command, prints the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the approved file for the
+  reviewer's diff tool; git ignores it, which `yarn doctor` checks. With no approved file, one is first written with
+  nothing approved, so the first diff is every change. A role update is seen by its `RolesUpdated` log: a holder's
+  roles are kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
   code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check. Each

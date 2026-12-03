@@ -1,5 +1,6 @@
 """Tests for bin/check_approval.py: the changes a check read between its two points, written for approval with every
-address named, and compared with the file a reviewer approved, notes ignored."""
+address named, less those the approved file's rules take, and compared with the file a reviewer approved, notes
+ignored."""
 
 import json
 from pathlib import Path
@@ -30,13 +31,14 @@ APPROVED = (
     "names\n"
     f"minter\t{MINTER}\n"
     f"anchor\t{TOKEN}\n"
+    "rules\n"
     "state\n"
     "# the minter's records\n"
     "minter\tpeggedTokenBalance()\t5\t0\t# all redeemed\n"
     "execution\n"
 )
 
-NAMES_ONLY = f"names\nminter\t{MINTER}\nanchor\t{TOKEN}\nstate\nexecution\n"
+NAMES_ONLY = f"names\nminter\t{MINTER}\nanchor\t{TOKEN}\nrules\nstate\nexecution\n"
 
 
 def _readings(before: list[str], after: list[str], execution: tuple[str, ...] = ()) -> Readings:
@@ -49,12 +51,23 @@ def _state(text: str) -> list[str]:
     return lines[lines.index("state") + 1 : lines.index("execution")]
 
 
+def _rules(text: str) -> list[str]:
+    """The lines of `text`'s rules section."""
+    lines = text.splitlines()
+    return lines[lines.index("rules") + 1 : lines.index("state")]
+
+
+def _with_rules(approved: str, *rules: list[str]) -> str:
+    """`approved` with `rules`, each a rule's fields, in its rules section."""
+    return approved.replace("rules\n", "rules\n" + "".join("\t".join(rule) + "\n" for rule in rules), 1)
+
+
 # A reading whose value differs between the reference point and the point checked is one line: its contract, its
 # reading, its value at the reference point and its value at the point checked.
 def test_a_reading_that_changed_is_one_line_with_both_values():
     text = check_approval.render(
         _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t0"]), approved=NAMES_ONLY
-    )
+    ).text
 
     assert _state(text) == ["minter\tpeggedTokenBalance()\t5\t0"]
 
@@ -64,7 +77,7 @@ def test_a_reading_that_changed_is_one_line_with_both_values():
 def test_a_reading_at_one_point_only_is_absent_at_the_other():
     text = check_approval.render(
         _readings([f"{MINTER}\tcollateralRatio()\t7"], [f"{MINTER}\tPEGGED_TOKEN()\t{TOKEN}"]), approved=NAMES_ONLY
-    )
+    ).text
 
     assert _state(text) == ["minter\tPEGGED_TOKEN()\t(absent)\tanchor", "minter\tcollateralRatio()\t7\t(absent)"]
 
@@ -74,7 +87,7 @@ def test_an_unchanged_reading_is_not_written():
     text = check_approval.render(
         _readings([f"{MINTER}\tfee\t3", f"{MINTER}\tlimit\t2"], [f"{MINTER}\tfee\t3", f"{MINTER}\tlimit\t9"]),
         approved=NAMES_ONLY,
-    )
+    ).text
 
     assert _state(text) == ["minter\tlimit\t2\t9"]
 
@@ -88,7 +101,7 @@ def test_the_changes_are_ordered_by_contract_and_reading():
             [f"{MINTER}\tfee\t4", f"{TOKEN}\ttotalSupply()\t0", f"{MINTER}\tcount\t1"],
         ),
         approved=NAMES_ONLY,
-    )
+    ).text
 
     assert [line for line in _state(text) if line] == [
         "minter\tcount\t(absent)\t1",
@@ -109,8 +122,8 @@ def test_each_contracts_changes_are_set_apart_by_a_blank_line(tmp_path: Path):
     file = tmp_path / "check.approved.tsv"
     file.write_text(approved)
 
-    text = check_approval.render(readings, approved)
-    check_approval.verify_check(readings, file)
+    text = check_approval.render(readings, approved).text
+    check_approval.verify_check(readings, file, tmp_path / "ruled.tsv")
 
     assert _state(text) == [
         "minter\tfee\t3\t4",
@@ -131,7 +144,7 @@ def test_the_received_text_names_each_address_the_approved_file_maps():
             (f"transfer\t{TOKEN}\t{MINTER}\t{TOKEN}\t7",),
         ),
         approved=APPROVED,
-    )
+    ).text
 
     assert "minter\tPEGGED_TOKEN()\t(absent)\tanchor" in text.splitlines()
     assert "transfer\tanchor\tminter\tanchor\t7" in text.splitlines()
@@ -161,10 +174,10 @@ def test_an_address_the_approved_file_lacks_gets_a_proposed_name():
         ),
         approved=NAMES_ONLY,
         proposals={IMPLEMENTATION: "Minter_v2(2026-03)"},
-    )
+    ).text
 
     lines = text.splitlines()
-    assert lines[: lines.index("state")] == [
+    assert lines[: lines.index("rules")] == [
         "names",
         f"minter\t{MINTER}",
         f"anchor\t{TOKEN}",
@@ -189,7 +202,7 @@ def test_a_proposal_whose_name_is_taken_gets_a_suffix():
         _readings([], [f"{MINTER}\towner()\t{HOLDER}", f"{MINTER}\tpauser()\t{OTHER}"]),
         approved=NAMES_ONLY,
         proposals={HOLDER: "minter", OTHER: "minter"},
-    )
+    ).text
 
     assert _state(text) == ["minter\towner()\t(absent)\tminter-2", "minter\tpauser()\t(absent)\tminter-3"]
 
@@ -199,7 +212,7 @@ def test_a_proposal_whose_name_is_taken_gets_a_suffix():
 def test_the_zero_address_is_proposed_as_address_0():
     text = check_approval.render(
         _readings([f"{MINTER}\towner()\t{TOKEN}"], [f"{MINTER}\towner()\t0x{'0' * 40}"]), approved=NAMES_ONLY
-    )
+    ).text
 
     assert f"address(0)\t0x{'0' * 40}\t# proposed" in text.splitlines()
     assert _state(text) == ["minter\towner()\tanchor\taddress(0)"]
@@ -210,7 +223,7 @@ def test_the_zero_address_is_proposed_as_address_0():
 def test_the_received_text_carries_each_note_to_its_line():
     text = check_approval.render(
         _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t3"]), approved=APPROVED
-    )
+    ).text
 
     assert text == APPROVED.replace("\t5\t0\t", "\t5\t3\t")
 
@@ -236,7 +249,7 @@ def test_the_after_blocks_number_and_time_are_written_as_placeholders():
         ),
         approved=NAMES_ONLY,
         placeholders={"26537014": "<block>", "1764700000": "<block time>"},
-    )
+    ).text
 
     assert _state(text) == [
         "minter\tcheckpoint\t26537014\t5",
@@ -256,7 +269,7 @@ def test_the_after_blocks_number_and_time_as_32_byte_words_are_written_as_placeh
         ),
         approved=NAMES_ONLY,
         placeholders={"26537014": "<block>", "1764700000": "<block time>"},
-    )
+    ).text
 
     assert _state(text) == [
         f"minter\tslot 0x05\t0x{0:064x}\t<block time>",
@@ -273,7 +286,7 @@ def test_a_revert_is_written_as_its_error_with_its_arguments_decoded():
         approved=NAMES_ONLY,
         placeholders={"1796306286": "<block time>"},
         errors=STALE_FEED,
-    )
+    ).text
 
     assert _state(text) == [
         "minter\tcollateralRatio()\t7\treverted StaleFeedData(anchor, 1796238635, <block time>, 3600)"
@@ -292,7 +305,7 @@ def test_an_errors_static_arguments_are_decoded_by_kind():
         ),
         approved=NAMES_ONLY,
         errors=errors,
-    )
+    ).text
 
     assert _state(text) == ["minter\tfee\t1\treverted Refused(true, -5, 0xabcd)", "minter\tlimit\t1\treverted Closed()"]
 
@@ -314,7 +327,7 @@ def test_a_revert_the_builds_errors_cannot_decode_is_written_as_read():
         ),
         approved=NAMES_ONLY,
         errors=errors,
-    )
+    ).text
 
     assert _state(text) == [f"minter\tview{index}()\t1\t{revert}" for index, revert in enumerate(reverts)]
 
@@ -350,6 +363,131 @@ def test_the_builds_errors_are_keyed_by_their_selectors(tmp_path: Path):
     assert ("Rejected", ("(uint256,address)[]",)) in errors.values()
 
 
+# A change whose contract, reading, value before and value after each match a rule's pattern is left out of the state;
+# the rule is written with the number of changes it took.
+def test_a_change_a_rule_matches_is_left_out_of_the_state_and_counted():
+    rule = ["minter", r"balanceOf\(.*\)", "[0-9]+", "0"]
+    text = check_approval.render(
+        _readings(
+            [f"{MINTER}\tbalanceOf(a)\t5", f"{MINTER}\tbalanceOf(b)\t3", f"{MINTER}\tfee\t3"],
+            [f"{MINTER}\tbalanceOf(a)\t0", f"{MINTER}\tbalanceOf(b)\t0", f"{MINTER}\tfee\t0"],
+        ),
+        approved=_with_rules(NAMES_ONLY, [*rule, "0"]),
+    ).text
+
+    assert _rules(text) == ["\t".join([*rule, "2"])]
+    assert _state(text) == ["minter\tfee\t3\t0"]
+
+
+# Each pattern must match its whole field: neither `1` nor `0` takes a change to 10, and a rule that takes nothing is
+# written with 0.
+def test_a_rules_patterns_match_each_field_in_full():
+    starts, ends = ["minter", "fee", "3", "1"], ["minter", "fee", "3", "0"]
+    text = check_approval.render(
+        _readings([f"{MINTER}\tfee\t3"], [f"{MINTER}\tfee\t10"]),
+        approved=_with_rules(NAMES_ONLY, [*starts, "1"], [*ends, "1"]),
+    ).text
+
+    assert _rules(text) == ["\t".join([*starts, "0"]), "\t".join([*ends, "0"])]
+    assert _state(text) == ["minter\tfee\t3\t10"]
+
+
+# A rule matches a change as the received text writes it: an address as its name, a revert as its error, the after
+# block's time as its placeholder.
+def test_a_rule_matches_the_change_as_written():
+    rules = [
+        ["minter", r"owner\(\)", "anchor", r"address\(0\)"],
+        ["minter", "ratio", "7", r"reverted Closed\(\)"],
+        ["minter", "updatedAt", "1", "<block time>"],
+    ]
+    text = check_approval.render(
+        _readings(
+            [f"{MINTER}\towner()\t{TOKEN}", f"{MINTER}\tratio\t7", f"{MINTER}\tupdatedAt\t1"],
+            [
+                f"{MINTER}\towner()\t0x{'0' * 40}",
+                f"{MINTER}\tratio\treverted 0x22222222",
+                f"{MINTER}\tupdatedAt\t1764700000",
+            ],
+        ),
+        approved=_with_rules(NAMES_ONLY, *([*rule, "0"] for rule in rules)),
+        placeholders={"1764700000": "<block time>"},
+        errors={"0x22222222": ("Closed", ())},
+    ).text
+
+    assert _rules(text) == ["\t".join([*rule, "1"]) for rule in rules]
+    assert _state(text) == []
+
+
+# Of two rules that match a change, the first in the file takes it.
+def test_the_first_rule_that_matches_takes_a_change():
+    first, second = ["minter", ".*", ".*", "0"], ["minter", "fee", "3", "0"]
+    text = check_approval.render(
+        _readings([f"{MINTER}\tfee\t3"], [f"{MINTER}\tfee\t0"]),
+        approved=_with_rules(NAMES_ONLY, [*first, "1"], [*second, "1"]),
+    ).text
+
+    assert _rules(text) == ["\t".join([*first, "1"]), "\t".join([*second, "0"])]
+
+
+# A rule carries its notes, before its line and after it, whatever its count.
+def test_a_rule_carries_its_notes_whatever_its_count():
+    rule = ["minter", r"balanceOf\(.*\)", ".*", "0"]
+    approved = NAMES_ONLY.replace(
+        "rules\n", "rules\n# each balance emptied\n" + "\t".join([*rule, "1"]) + "\t# test_emptiesEveryBalance\n"
+    )
+    text = check_approval.render(
+        _readings(
+            [f"{MINTER}\tbalanceOf(a)\t5", f"{MINTER}\tbalanceOf(b)\t3"],
+            [f"{MINTER}\tbalanceOf(a)\t0", f"{MINTER}\tbalanceOf(b)\t0"],
+        ),
+        approved=approved,
+    ).text
+
+    assert _rules(text) == ["# each balance emptied", "\t".join([*rule, "2"]) + "\t# test_emptiesEveryBalance"]
+
+
+# A rule that takes a change more or fewer than its approved count fails the comparison, the diff showing the rule.
+def test_a_rules_count_other_than_approved_fails(tmp_path: Path):
+    rule = ["minter", r"balanceOf\(.*\)", ".*", "0"]
+    approved = tmp_path / "check.approved.tsv"
+    approved.write_text(_with_rules(NAMES_ONLY, [*rule, "1"]))
+    readings = _readings(
+        [f"{MINTER}\tbalanceOf(a)\t5", f"{MINTER}\tbalanceOf(b)\t3"],
+        [f"{MINTER}\tbalanceOf(a)\t0", f"{MINTER}\tbalanceOf(b)\t0"],
+    )
+
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+
+    diff = differs.value.diff.splitlines()
+    assert "-" + "\t".join([*rule, "1"]) in diff
+    assert "+" + "\t".join([*rule, "2"]) in diff
+
+
+# The changes each rule took are listed for the reviewer, as the received text writes them: each rule with its count,
+# then its changes, a blank line between rules, a rule that took none alone. The listing is written when the
+# comparison fails too.
+def test_the_changes_each_rule_took_are_listed(tmp_path: Path):
+    emptied, unused = ["minter", r"balanceOf\(.*\)", ".*", "0"], ["anchor", ".*", ".*", ".*"]
+    approved = tmp_path / "check.approved.tsv"
+    approved.write_text(_with_rules(NAMES_ONLY, [*emptied, "2"], [*unused, "0"]))
+    ruled = tmp_path / "ruled.tsv"
+    readings = _readings(
+        [f"{MINTER}\tbalanceOf(a)\t5", f"{MINTER}\tbalanceOf({HOLDER})\t3", f"{MINTER}\tfee\t3"],
+        [f"{MINTER}\tbalanceOf(a)\t0", f"{MINTER}\tbalanceOf({HOLDER})\t0", f"{MINTER}\tfee\t4"],
+    )
+
+    with pytest.raises(check_approval.NotApproved):
+        check_approval.verify_check(readings, approved, ruled)
+
+    assert ruled.read_text() == (
+        "\t".join([*emptied, "2"])
+        + "\nminter\tbalanceOf(address(3c3c))\t3\t0\nminter\tbalanceOf(a)\t5\t0\n\n"
+        + "\t".join([*unused, "0"])
+        + "\n"
+    )
+
+
 # A change to a value the config names gets that name as a note, unless the approved file holds a note for it; values
 # that many settings share (0, 1, true, false, 1e18) get none.
 def test_a_changed_line_whose_value_the_config_names_gets_that_note():
@@ -366,7 +504,7 @@ def test_a_changed_line_whose_value_the_config_names_gets_that_note():
         ),
         approved=APPROVED,
         suggestions={**suggestions, f"{MINTER}\tpeggedTokenBalance()": "ConfigX.limit()"},
-    )
+    ).text
 
     assert suggestions == {f"{MINTER}\tfee": "ConfigX.fee()", f"{MINTER}\tlimit": "ConfigX.limit()"}
     assert _state(text) == [
@@ -381,15 +519,16 @@ def test_a_changed_line_whose_value_the_config_names_gets_that_note():
 # Notes, on their own line or after a line's last field, take no part in the comparison; nor do blank lines.
 def test_notes_on_their_own_line_or_after_a_line_are_ignored(tmp_path: Path):
     approved = tmp_path / "check.approved.tsv"
+    ruled = tmp_path / "ruled.tsv"
     readings = _readings([f"{MINTER}\tfee\t3"], [f"{MINTER}\tfee\t4"])
     approved.write_text(
-        f"# a note\nnames\nminter\t{MINTER}\n\nstate\n# why\nminter\tfee\t3\t4\t# = ConfigX.fee()\nexecution\n"
+        f"# a note\nnames\nminter\t{MINTER}\n\nrules\nstate\n# why\nminter\tfee\t3\t4\t# = ConfigX.fee()\nexecution\n"
     )
 
-    check_approval.verify_check(readings, approved)
-    approved.write_text(f"names\nminter\t{MINTER}\nstate\nminter\tfee\t3\t5\t# = ConfigX.fee()\nexecution\n")
+    check_approval.verify_check(readings, approved, ruled)
+    approved.write_text(f"names\nminter\t{MINTER}\nrules\nstate\nminter\tfee\t3\t5\t# = ConfigX.fee()\nexecution\n")
     with pytest.raises(check_approval.NotApproved):
-        check_approval.verify_check(readings, approved)
+        check_approval.verify_check(readings, approved, ruled)
 
 
 # An approved file that holds an address outside its names is refused before any comparison, naming the line.
@@ -397,13 +536,13 @@ def test_an_approved_file_with_an_address_outside_its_names_is_refused():
     approved = APPROVED + f"transfer\tanchor\t{HOLDER}\tminter\t7\n"
 
     assert check_approval.problems(approved) == [
-        f"line 9 holds the address {HOLDER}: an approved file writes each address as its name"
+        f"line 10 holds the address {HOLDER}: an approved file writes each address as its name"
     ]
 
 
 # An approved file whose names map a name twice, or an address twice, is refused, naming both lines.
 def test_an_approved_file_mapping_a_name_or_an_address_twice_is_refused():
-    approved = APPROVED.replace("state\n", f"minter\t{HOLDER}\nholder\t{TOKEN}\nstate\n", 1)
+    approved = APPROVED.replace("rules\n", f"minter\t{HOLDER}\nholder\t{TOKEN}\nrules\n", 1)
 
     assert check_approval.problems(approved) == [
         "line 5 names minter again, which line 3 names",
@@ -417,7 +556,26 @@ def test_an_approved_state_line_that_is_not_a_change_is_refused():
     approved = APPROVED.replace("minter\tpeggedTokenBalance()\t5\t0", "minter\tpeggedTokenBalance()\t0")
 
     assert check_approval.problems(approved) == [
-        "line 7 is not a contract, a reading, its value before and its value after"
+        "line 8 is not a contract, a reading, its value before and its value after"
+    ]
+
+
+# A rule line that is not four patterns and a count is refused, naming the line.
+def test_an_approved_rule_line_that_is_not_four_patterns_and_a_count_is_refused():
+    approved = _with_rules(APPROVED, ["minter", "fee", "3", "0"], ["minter", "fee", "3", "0", "two"])
+    refusal = (
+        "is not a rule: a pattern for the contract, the reading, the value before and the value after, then a count"
+    )
+
+    assert check_approval.problems(approved) == [f"line 6 {refusal}", f"line 7 {refusal}"]
+
+
+# A rule whose pattern is not a regular expression is refused, naming the line, the pattern and what `re` found.
+def test_an_approved_rules_pattern_that_is_not_a_regular_expression_is_refused():
+    approved = _with_rules(APPROVED, ["minter", "balanceOf(", ".*", "0", "1"])
+
+    assert check_approval.problems(approved) == [
+        "line 6: `balanceOf(` is not a regular expression: missing ), unterminated subpattern at position 9"
     ]
 
 
@@ -428,23 +586,23 @@ def test_an_approved_file_with_a_bad_names_line_is_refused_before_it_is_read(tmp
     approved.write_text(APPROVED.replace(f"anchor\t{TOKEN}\n", "anchor\n"))
 
     with pytest.raises(check_approval.ApprovedFileRefused) as refused:
-        check_approval.verify_check(_readings([], []), approved)
+        check_approval.verify_check(_readings([], []), approved, tmp_path / "ruled.tsv")
 
     assert refused.value.found == ["line 4 is not a name and an address"]
 
 
-# With no approved file, one is written with its three sections and nothing approved; the comparison then fails,
+# With no approved file, one is written with its four sections and nothing approved; the comparison then fails,
 # leaving the received text, every change, beside it, until the reviewer approves it.
 def test_a_missing_approved_file_is_written_empty_and_every_change_is_received(tmp_path: Path):
     approved = tmp_path / "check.approved.tsv"
     readings = _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t0"])
 
     with pytest.raises(check_approval.NotApproved) as differs:
-        check_approval.verify_check(readings, approved, proposals={MINTER: "minter"})
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv", proposals={MINTER: "minter"})
 
-    assert approved.read_text() == "names\nstate\nexecution\n"
+    assert approved.read_text() == "names\nrules\nstate\nexecution\n"
     assert differs.value.received.read_text() == (
-        f"names\nminter\t{MINTER}\t# proposed\nstate\nminter\tpeggedTokenBalance()\t5\t0\nexecution\n"
+        f"names\nminter\t{MINTER}\t# proposed\nrules\nstate\nminter\tpeggedTokenBalance()\t5\t0\nexecution\n"
     )
 
 
@@ -456,11 +614,11 @@ def test_verify_fails_on_a_difference_leaving_the_received_file(tmp_path: Path):
     readings = _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t3"])
 
     with pytest.raises(check_approval.NotApproved) as differs:
-        check_approval.verify_check(readings, approved)
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
 
     received = tmp_path / "check.received.tsv"
     assert differs.value.received == received
-    assert received.read_text() == check_approval.render(readings, APPROVED)
+    assert received.read_text() == check_approval.render(readings, APPROVED).text
     diff = differs.value.diff.splitlines()
     assert diff[:2] == [f"--- {approved}", f"+++ {received}"]
     assert "-minter\tpeggedTokenBalance()\t5\t0\t# all redeemed" in diff
@@ -472,11 +630,11 @@ def test_verify_fails_on_a_difference_leaving_the_received_file(tmp_path: Path):
 def test_verify_passes_once_approved_whatever_the_notes(tmp_path: Path):
     approved = tmp_path / "check.approved.tsv"
     readings = _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t3"])
-    text = check_approval.render(readings, APPROVED)
+    text = check_approval.render(readings, APPROVED).text
     approved.write_text(text.replace("\t3\t# all redeemed", "\t3\t# two redeemed, by design"))
     received = tmp_path / "check.received.tsv"
     received.write_text(text)
 
-    check_approval.verify_check(readings, approved)
+    check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
 
     assert not received.exists()
