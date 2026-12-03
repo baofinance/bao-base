@@ -11,7 +11,8 @@ transfer, a role update or an ether movement a line. A reading with the same val
 change the first matching rule takes is not written in the state: the rule is written with the number of changes it
 took, so a change more or fewer differs from the approved count, and the changes it took are listed apart. Every
 address in the rules, the state and the execution is written as its name. `#` starts a note, on a line of its own or
-after a line's last field (a tab, then `#`); notes take no part in the comparison.
+after a line's last field (a tab, then `#`); notes take no part in the comparison. Each section's word is followed by a
+note of what its lines' fields hold, the execution's by the kinds of its lines, written afresh each run.
 
 With no approved file, one is written with its four sections and nothing in them: nothing is approved until a
 reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
@@ -31,6 +32,14 @@ from pathlib import Path
 from Crypto.Hash import keccak
 
 SECTIONS = ("names", "rules", "state", "execution")
+
+# What the fields of each section's lines hold, written after the section's word; the execution's are its kinds'
+FIELDS = {
+    "names": "name, address",
+    "rules": "contract, reading, value before, value after, each a regular expression matching the whole field; "
+    "changes taken",
+    "state": "contract, reading, value before, value after",
+}
 
 # The approved file of a check nothing is approved for yet: its sections, empty
 EMPTY = "".join(f"{section}\n" for section in SECTIONS)
@@ -63,11 +72,13 @@ NOTE = "\t#"
 @dataclass(frozen=True)
 class Readings:
     """What a check read: `before` and `after`, a contract, a reading and its value a line, tab-separated, at the
-    reference point and at the point checked; `execution`, a kind and its fields a line. Addresses are as read."""
+    reference point and at the point checked; `execution`, a kind and its fields a line; `kinds`, each kind of
+    execution line to what its fields hold. Addresses are as read."""
 
     before: list[str]
     after: list[str]
     execution: list[str]
+    kinds: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -199,7 +210,9 @@ def render(
     word; each revert as the error `errors` has for it (`_decoded`); each line with the notes `approved` holds for it,
     or, for a change it holds none for, the config's name `suggestions` gives it (keyed by the contract and reading as
     read). A change so written is taken by the first rule whose four patterns each match its field in full, and left
-    out of the state; each rule is written with the number of changes it took, which `ruled` lists."""
+    out of the state; each rule is written with the number of changes it took, which `ruled` lists. Each section's
+    word is followed by what its lines' fields hold (`FIELDS`, the execution's from `readings.kinds`), whatever note the
+    approved file holds after it; a section with nothing to describe has its word alone."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
     names = [line for line in approved_lines if line.section == "names" and line.content != "names"]
@@ -276,20 +289,27 @@ def render(
             return
         out.append(f"{content}\t# = {suggestion}" if suggestion else content)
 
-    emit(("section", "names"), "names")
+    described = {**FIELDS, "execution": "; ".join(f"{kind}, {fields}" for kind, fields in readings.kinds.items())}
+
+    def heading(word: str) -> None:
+        held = notes.get(("section", word))
+        out.extend(held.notes if held is not None else [])
+        out.append(f"{word}\t# {described[word]}" if described[word] else word)
+
+    heading("names")
     for line in names:
         emit(_key(line), line.content)
     out.extend(f"{name}\t{address}\t# proposed" for name, address in added)
-    emit(("section", "rules"), "rules")
+    heading("rules")
     for line, content in zip(rules, counted):
         emit(_key(line), content)
-    emit(("section", "state"), "state")
+    heading("state")
     for index, (_contract, contracts_changes) in enumerate(groupby(kept, lambda change: change[0].split("\t")[0])):
         if index:
             out.append("")
         for key, fields in contracts_changes:
             emit(("state", "\t".join(fields[:2])), "\t".join(fields), (suggestions or {}).get(key, ""))
-    emit(("section", "execution"), "execution")
+    heading("execution")
     for line in readings.execution:
         emit(("execution", named(line)), named(line))
     out.extend(end_notes)

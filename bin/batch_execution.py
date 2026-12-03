@@ -33,6 +33,12 @@ TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 # the holder and the roles it has after it indexed
 ROLES_UPDATED = "0x715ad5ce61fc9595c7b415289d59cf203f23a94fa06f04af7e489a0a76e1fe26"
 
+# What the fields of a line `transfers` writes hold, in order
+TRANSFER_FIELDS = "token, from, to, amount in wei"
+
+# What the fields of a line `role_updates` writes hold, in order
+ROLE_UPDATE_FIELDS = "contract, holder, its roles after the update"
+
 # a call: its target and data in lowercase hex, and its value in wei
 Call = tuple[str, int, str]
 
@@ -119,7 +125,7 @@ def execution(transactions: list[dict], calls: list[Call]) -> list[str] | None:
 
 
 def transfers(receipts: list[dict]) -> list[str]:
-    """The ERC-20 `Transfer` logs of `receipts`, in order, a line each: token, from, to, amount in wei, tab-separated."""
+    """The ERC-20 `Transfer` logs of `receipts`, in order, a line each, its fields `TRANSFER_FIELDS`, tab-separated."""
     lines = []
     for receipt in receipts:
         for log in receipt["logs"]:
@@ -131,8 +137,7 @@ def transfers(receipts: list[dict]) -> list[str]:
 
 
 def role_updates(receipts: list[dict]) -> list[str]:
-    """The `RolesUpdated` logs of `receipts`, in order, a line each: the contract, the holder and the roles it has after
-    the update, tab-separated."""
+    """The `RolesUpdated` logs of `receipts`, in order, a line each, its fields `ROLE_UPDATE_FIELDS`, tab-separated."""
     lines = []
     for receipt in receipts:
         for log in receipt["logs"]:

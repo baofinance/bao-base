@@ -827,6 +827,14 @@ _GOLD_READINGS = {
     "names.tsv": [],
 }
 
+# The lines opening a received text's names, rules and state sections: each word, then what its lines' fields hold
+_NAMES_LINE = "names\t# name, address"
+_RULES_LINE = (
+    "rules\t# contract, reading, value before, value after, each a regular expression matching the whole field;"
+    " changes taken"
+)
+_STATE_LINE = "state\t# contract, reading, value before, value after"
+
 
 # The received text proposes each address's name: the state files' (a proxy's key), else the check's own, from the
 # names it wrote beside its readings.
@@ -843,8 +851,8 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
     assert received.read_text() == (
-        f"names\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n"
-        "rules\nstate\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\nexecution\n"
+        f"{_NAMES_LINE}\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n"
+        f"{_RULES_LINE}\n{_STATE_LINE}\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\nexecution\n"
     ), seen["stderr"]
 
 
@@ -883,7 +891,8 @@ def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_receive
     assert seen["status"] == 1
     assert approved.read_text() == "names\nrules\nstate\nexecution\n"
     assert received.read_text() == (
-        "names\nrules\nstate\nGOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
+        f"{_NAMES_LINE}\n{_RULES_LINE}\n{_STATE_LINE}\n"
+        "GOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
@@ -922,7 +931,9 @@ def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
     assert f"  ruled:      {ruled}" in seen["stderr"].splitlines(), seen["stderr"]
 
 
-# A batch's received text holds its execution: each transfer and role update it logged, every address named.
+# A batch's received text holds its execution: each transfer and role update it logged, every address named, the
+# section's word followed by what each kind of line's fields hold: a transfer's and a role update's as the logs are
+# written, the ether's as the check writes it.
 def test_verify_batch_approves_the_executions_transfers_and_role_updates(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     batch, node = _local_execution()
@@ -937,7 +948,11 @@ def test_verify_batch_approves_the_executions_transfers_and_role_updates(tmp_pat
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Batch.gold.received.tsv"
     lines = received.read_text().splitlines()
-    execution = lines[lines.index("execution") + 1 :]
+    word = (
+        "execution\t# transfer, token, from, to, amount in wei; roles, contract, holder, its roles after the update;"
+        " ether, from, to, amount in wei"
+    )
+    execution = lines[lines.index(word) + 1 :]
     assert [line.split("\t")[0] for line in execution] == ["transfer", "transfer", "roles"]
     assert all("0x" not in line for line in execution), execution
 

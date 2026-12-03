@@ -40,21 +40,34 @@ APPROVED = (
 
 NAMES_ONLY = f"names\nminter\t{MINTER}\nanchor\t{TOKEN}\nrules\nstate\nexecution\n"
 
+# Each section's word as the received text writes it: followed by what its lines' fields hold
+NAMES = "names\t# name, address"
+RULES = (
+    "rules\t# contract, reading, value before, value after, each a regular expression matching the whole field;"
+    " changes taken"
+)
+STATE = "state\t# contract, reading, value before, value after"
+
 
 def _readings(before: list[str], after: list[str], execution: tuple[str, ...] = ()) -> Readings:
-    return Readings(before=before, after=after, execution=list(execution))
+    return Readings(before=before, after=after, execution=list(execution), kinds={})
+
+
+def _between(text: str, first: str, last: str) -> list[str]:
+    """The lines of `text` after the line opening the section `first`, before the line opening the section `last`."""
+    lines = text.splitlines()
+    words = [line.partition("\t#")[0] for line in lines]
+    return lines[words.index(first) + 1 : words.index(last)]
 
 
 def _state(text: str) -> list[str]:
     """The lines of `text`'s state section."""
-    lines = text.splitlines()
-    return lines[lines.index("state") + 1 : lines.index("execution")]
+    return _between(text, "state", "execution")
 
 
 def _rules(text: str) -> list[str]:
     """The lines of `text`'s rules section."""
-    lines = text.splitlines()
-    return lines[lines.index("rules") + 1 : lines.index("state")]
+    return _between(text, "rules", "state")
 
 
 def _with_rules(approved: str, *rules: list[str]) -> str:
@@ -148,7 +161,7 @@ def test_the_received_text_names_each_address_the_approved_file_maps():
 
     assert "minter\tPEGGED_TOKEN()\t(absent)\tanchor" in text.splitlines()
     assert "transfer\tanchor\tminter\tanchor\t7" in text.splitlines()
-    assert MINTER not in text.split("state\n")[1]
+    assert MINTER not in text.partition("\nstate")[2]
 
 
 # An address in a change the approved file does not name gets a proposed name, listed in the names with a note saying
@@ -176,9 +189,7 @@ def test_an_address_the_approved_file_lacks_gets_a_proposed_name():
         proposals={IMPLEMENTATION: "Minter_v2(2026-03)"},
     ).text
 
-    lines = text.splitlines()
-    assert lines[: lines.index("rules")] == [
-        "names",
+    assert _between(text, "names", "rules") == [
         f"minter\t{MINTER}",
         f"anchor\t{TOKEN}",
         f"address(3c3c)\t{HOLDER}\t# proposed",
@@ -225,7 +236,37 @@ def test_the_received_text_carries_each_note_to_its_line():
         _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t3"]), approved=APPROVED
     ).text
 
-    assert text == APPROVED.replace("\t5\t0\t", "\t5\t3\t")
+    expected = APPROVED.replace("\t5\t0\t", "\t5\t3\t")
+    for word, line in (("names", NAMES), ("rules", RULES), ("state", STATE)):
+        expected = expected.replace(f"\n{word}\n", f"\n{line}\n", 1)
+    assert text == expected
+
+
+# Each section's word is followed by a note of what its lines' fields hold, the execution's by the kinds of its lines,
+# so the reviewer reads each column's meaning in the file; with no execution, `execution` stands alone.
+def test_each_sections_word_is_followed_by_what_its_fields_hold():
+    kinds = {"transfer": "token, from, to, amount in wei", "ether": "from, to, amount in wei"}
+    executed = check_approval.render(Readings([], [], [], kinds), approved=NAMES_ONLY).text
+    deployed = check_approval.render(_readings([], []), approved=NAMES_ONLY).text
+
+    words = ("names", "rules", "state", "execution")
+    assert [line for line in executed.splitlines() if line.partition("\t")[0] in words] == [
+        NAMES,
+        RULES,
+        STATE,
+        "execution\t# transfer, token, from, to, amount in wei; ether, from, to, amount in wei",
+    ]
+    assert deployed.splitlines()[-1] == "execution"
+
+
+# The note after a section's word is written afresh each run, whatever the approved file holds there, so it never
+# describes an older layout; the notes on their own lines before the word are carried.
+def test_a_sections_fields_are_written_afresh_and_the_notes_before_it_carried():
+    approved = NAMES_ONLY.replace("state\n", "# what moved\nstate\t# contract, reading, value\n")
+
+    text = check_approval.render(_readings([], []), approved=approved).text
+
+    assert f"\n# what moved\n{STATE}\n" in text
 
 
 # The after block's number and time are written `<block>` and `<block time>` in a value at the point checked, as
@@ -602,7 +643,7 @@ def test_a_missing_approved_file_is_written_empty_and_every_change_is_received(t
 
     assert approved.read_text() == "names\nrules\nstate\nexecution\n"
     assert differs.value.received.read_text() == (
-        f"names\nminter\t{MINTER}\t# proposed\nrules\nstate\nminter\tpeggedTokenBalance()\t5\t0\nexecution\n"
+        f"{NAMES}\nminter\t{MINTER}\t# proposed\n{RULES}\n{STATE}\nminter\tpeggedTokenBalance()\t5\t0\nexecution\n"
     )
 
 

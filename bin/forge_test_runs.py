@@ -185,6 +185,9 @@ PARTIES_VARIABLE = "BAO_CHECK_PARTIES"
 TRANSACTIONS_VARIABLE = "BAO_CHECK_TRANSACTIONS"
 ETHER_VARIABLE = "BAO_CHECK_ETHER"
 
+# What the fields of a line the check writes to the ether file hold, in order (NodeCheck's `checkTheBatch`)
+ETHER_FIELDS = "from, to, amount in wei"
+
 
 def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
     """The verbosity flag: -v, -vv ... for BAO_BASE_VERBOSITY above zero, else `quiet`."""
@@ -436,12 +439,13 @@ def _verify(
     folder: Path,
     state_files: Sequence[Path],
     arguments: Sequence[str],
-    execution: Mapping[str, Path],
+    execution: Mapping[str, tuple[Path, str]],
 ) -> int:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
     files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
-    each check folder forge wrote, its changes and the lines of `execution` (a kind to its file, as forge leaves it).
-    The run's exit status, a failure when no test ran or a check folder is not as approved."""
+    each check folder forge wrote, its changes and the lines of `execution` (a kind to its file, as forge leaves it,
+    and what its fields hold). The run's exit status, a failure when no test ran or a check folder is not as
+    approved."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -467,11 +471,16 @@ def _verify(
 
 
 def _approve(
-    contract: str, folder: Path, results: Path, execution: Mapping[str, Path], named: Mapping[str, str]
+    contract: str,
+    folder: Path,
+    results: Path,
+    execution: Mapping[str, tuple[Path, str]],
+    named: Mapping[str, str],
 ) -> int:
     """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.tsv` beside
     the check's source (which forge's `results` name), written with nothing approved when there is none: the changes
-    from the folder's before state to its after state, and each line of `execution`'s files, its kind first. Every
+    from the folder's before state to its after state, and each line of `execution`'s files, its kind first, the
+    execution's section opened by what each kind's fields hold. Every
     address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
     address), else the one the check wrote beside its readings; the block checked is a placeholder; a revert is
     written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
@@ -485,8 +494,9 @@ def _approve(
         return 1
     source = Path(suites[0].rsplit(":", 1)[0])
     executed = [
-        f"{kind}\t{line}" for kind, file in execution.items() for line in file.read_text().splitlines() if line
+        f"{kind}\t{line}" for kind, (file, _) in execution.items() for line in file.read_text().splitlines() if line
     ]
+    kinds = {kind: fields for kind, (_, fields) in execution.items()}
     errors = check_approval.build_errors(Path(VERIFY_BUILD))
     status = 0
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
@@ -506,7 +516,7 @@ def _approve(
         ruled = check / "ruled.tsv"
         try:
             check_approval.verify_check(
-                check_approval.Readings(before, after, executed),
+                check_approval.Readings(before, after, executed, kinds),
                 approved,
                 ruled,
                 {**own, **named},
@@ -625,5 +635,9 @@ def verify_batch(argv: Sequence[str]) -> int:
         TRANSACTIONS_VARIABLE: str(transactions),
         ETHER_VARIABLE: str(ether),
     }
-    execution = {"transfer": transfers, "roles": role_updates, "ether": ether}
+    execution = {
+        "transfer": (transfers, batch_execution.TRANSFER_FIELDS),
+        "roles": (role_updates, batch_execution.ROLE_UPDATE_FIELDS),
+        "ether": (ether, ETHER_FIELDS),
+    }
     return _verify(contract, environ, folder, state_files, arguments, execution)
