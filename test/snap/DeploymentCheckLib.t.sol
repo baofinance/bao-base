@@ -6,6 +6,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
+import {WellKnownAddress} from "@bao-script/deployment/FactoryDeployer.sol";
 import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
@@ -232,11 +233,11 @@ contract DeploymentCheckLibTest is Test {
     ) private returns (DeploymentCheckLib.PointCheck memory) {
         string memory folder = string.concat(FOLDERS, name);
         vm.createDir(folder, true);
-        string[3] memory files = ["before.tsv", "after.tsv", "after-block.tsv"];
+        string[4] memory files = ["before.tsv", "after.tsv", "after-block.tsv", "names.tsv"];
         for (uint256 i = 0; i < files.length; ++i) {
             vm.writeFile(string.concat(folder, "/", files[i]), "marker");
         }
-        return DeploymentCheckLib.PointCheck(listing, "GOLD::", new address[](0), folder);
+        return DeploymentCheckLib.PointCheck(listing, "GOLD::", new address[](0), new WellKnownAddress[](0), folder);
     }
 
     /// The check at the two points, with no execution.
@@ -285,6 +286,31 @@ contract DeploymentCheckLibTest is Test {
         assertTrue(_holds(afterwards, "GOLD::pool", "count", "7"), "the storage after");
         assertFalse(vm.contains(before, "marker"), "before.tsv written by this run");
         assertFalse(vm.contains(afterwards, "marker"), "after.tsv written by this run");
+    }
+
+    function test_checkAt_writesTheNamesTheCheckKnows() public {
+        // Each address the check knows a name for is written beside the readings, a name and an address a line, for
+        // the runner to propose; with none, the file is written empty.
+        DeploymentCheckLib.PointCheck memory check = _pointCheck(_listing(), "names");
+        check.named = new WellKnownAddress[](2);
+        check.named[0] = WellKnownAddress({addr: address(0xA11CE), label: "alice"});
+        check.named[1] = WellKnownAddress({addr: address(0xB0B), label: "bob"});
+        DeploymentCheckLib.PointCheck memory one = _pointCheck(_listing(), "one-name");
+        one.named = new WellKnownAddress[](1);
+        one.named[0] = check.named[1];
+        uint256 point = vm.snapshotState();
+
+        _check(check, point, point);
+        _check(one, point, point);
+        _check(_pointCheck(_listing(), "no-names"), point, point);
+
+        assertEq(
+            _file("names", "names.tsv"),
+            string.concat("alice\t", vm.toString(address(0xA11CE)), "\nbob\t", vm.toString(address(0xB0B)), "\n"),
+            "each name and its address"
+        );
+        assertEq(_file("one-name", "names.tsv"), string.concat("bob\t", vm.toString(address(0xB0B)), "\n"), "one name");
+        assertEq(_file("no-names", "names.tsv"), "", "no name");
     }
 
     function test_checkAt_readsAWrittenSlotNoLayoutNamesAtBothPoints() public {

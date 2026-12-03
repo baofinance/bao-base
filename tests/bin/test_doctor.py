@@ -186,6 +186,71 @@ def test_local_settings_flags_present_but_not_ignored(tmp_path):
     assert ".gitignore" in problems[0]
 
 
+def test_local_settings_flags_a_file_a_negated_rule_unignores(tmp_path):
+    # git applies the last rule that matches: a later `!` rule takes the file back out of the ignored set
+    repo = _init_repo(tmp_path / "host")
+    _write_local_settings(repo, [])
+    (repo / ".gitignore").write_text(".claude/settings.local.json\n!.claude/settings.local.json\n")
+    problems = doctor.claude_local_settings_problems(repo)
+    assert problems
+    assert "!.claude/settings.local.json" in problems[0]
+
+
+# ── received_file_ignore_problems: a rule of the repository ignores the received file beside each approved file ──
+def _approved_file(repo: pathlib.Path, name: str, *, tracked: bool = True) -> None:
+    path = repo / "script" / "verify" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("names\nstate\nexecution\n")
+    if tracked:
+        _git(repo, "add", str(path.relative_to(repo)))
+        _git(repo, "commit", "-qm", f"approve {name}")
+
+
+def test_received_files_none_without_an_approved_file(tmp_path):
+    repo = _init_repo(tmp_path / "host")
+    assert doctor.received_file_ignore_problems(repo) == []
+
+
+def test_received_files_clean_when_the_repository_ignores_them(tmp_path):
+    # an approved file not yet committed counts too: its check's run leaves a received file all the same
+    repo = _init_repo(tmp_path / "host")
+    (repo / ".gitignore").write_text("*.received.*\n")
+    _approved_file(repo, "Check.gold.approved.tsv")
+    _approved_file(repo, "Check.silver.approved.tsv", tracked=False)
+    assert doctor.received_file_ignore_problems(repo) == []
+
+
+def test_received_files_flags_each_one_no_rule_ignores(tmp_path):
+    repo = _init_repo(tmp_path / "host")
+    _approved_file(repo, "Check.gold.approved.tsv")
+    _approved_file(repo, "Check.silver.approved.tsv", tracked=False)
+    (problem,) = doctor.received_file_ignore_problems(repo)
+    assert "script/verify/Check.gold.received.tsv" in problem
+    assert "script/verify/Check.silver.received.tsv" in problem
+    assert "echo '*.received.*' >> .gitignore" in problem
+
+
+def test_received_files_flags_one_a_negated_rule_unignores(tmp_path):
+    repo = _init_repo(tmp_path / "host")
+    (repo / ".gitignore").write_text("*.received.*\n!Check.gold.received.tsv\n")
+    _approved_file(repo, "Check.gold.approved.tsv")
+    _approved_file(repo, "Check.silver.approved.tsv")
+    (problem,) = doctor.received_file_ignore_problems(repo)
+    assert "script/verify/Check.gold.received.tsv" in problem
+    assert "Check.silver.received.tsv" not in problem
+
+
+def test_received_files_do_not_count_a_global_rule(tmp_path):
+    # a rule outside the repository covers one computer: every other clone can still commit the file
+    repo = _init_repo(tmp_path / "host")
+    excludes = tmp_path / "global-ignore"
+    excludes.write_text("*.received.*\n")
+    _git(repo, "config", "core.excludesFile", str(excludes))
+    _approved_file(repo, "Check.gold.approved.tsv")
+    (problem,) = doctor.received_file_ignore_problems(repo)
+    assert "script/verify/Check.gold.received.tsv" in problem
+
+
 # ── claude_permission_scope_problems: three rule shapes that grant more than this repo's work needs ──
 def test_permission_scope_clean_for_repo_scoped_rules(tmp_path):
     repo = _init_repo(tmp_path / "host")

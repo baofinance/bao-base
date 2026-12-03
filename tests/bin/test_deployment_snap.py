@@ -493,6 +493,27 @@ def test_a_proxy_key_in_two_state_files_stops_the_listing():
     assert str(raised.value) == "❌ the proxy GOLD::pool is in more than one state file"
 
 
+# Each address the state files name, for a check's approval to propose: a proxy by its key; an implementation by its
+# label, or by its type where no state file labels it, whatever the order of the state files.
+def test_the_state_files_name_each_proxy_by_its_key_and_each_implementation_by_its_label():
+    labelled = {
+        "proxies": HARBOR_STATE["proxies"],
+        "implementations": {
+            POOL_IMPLEMENTATION: {**HARBOR_STATE["implementations"][POOL_IMPLEMENTATION], "label": "Pool_v1(2026-01)"},
+            TOKEN_IMPLEMENTATION: HARBOR_STATE["implementations"][TOKEN_IMPLEMENTATION],
+            PAUSER: {**BAO_BASE_STATE["implementations"][PAUSER], "label": "Pauser_v1(2026-03)"},
+        },
+    }
+
+    assert deployment_snap.state_names([labelled, BAO_BASE_STATE]) == {
+        POOL.lower(): "GOLD::pool",
+        TOKEN.lower(): "GOLD::token",
+        POOL_IMPLEMENTATION.lower(): "Pool_v1(2026-01)",
+        TOKEN_IMPLEMENTATION.lower(): "Token_v1",
+        PAUSER.lower(): "Pauser_v1(2026-03)",
+    }
+
+
 def test_an_implementation_two_state_files_name_differently_stops_the_listing():
     renamed = {"implementations": {OLD: {"contractSource": "@harbor/Other.sol", "contractType": "Other_v1"}}}
     with pytest.raises(SystemExit) as raised:

@@ -824,25 +824,57 @@ _GOLD_READINGS = {
     "before.tsv": ["GOLD::pool\tcount()\t5"],
     "after.tsv": ["GOLD::pool\tcount()\t7", "GOLD::pool\tupdatedAt\t200"],
     "after-block.tsv": ["100\t200"],
+    "names.tsv": [],
 }
 
 
-# With no approved file beside the check's source, verify writes one from the check folder's before state and fails,
-# leaving the received text beside it: the after state, the block's time as its placeholder.
-def test_verify_writes_the_approved_file_from_the_before_state_and_fails_until_approved(tmp_path):
+# The received text proposes each address's name: the state files' (a proxy's key), else the check's own, from the
+# names it wrote beside its readings.
+def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    pool, multisig = "0x00000000000000000000000000000000000000A1", "0x" + "9b" * 20
+    readings = {
+        "before.tsv": [f"GOLD::pool\towner()\t{pool}"],
+        "after.tsv": [f"GOLD::pool\towner()\t{multisig}"],
+        "after-block.tsv": ["100\t200"],
+        "names.tsv": [f"harbor_multisig\t{multisig}", f"the_pool\t{pool}"],
+    }
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
+    assert received.read_text() == (
+        f"names\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n"
+        "state\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\nexecution\n"
+    ), seen["stderr"]
+
+
+# A check folder without the names its check writes fails the command, naming the file.
+def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    readings = {name: lines for name, lines in _GOLD_READINGS.items() if name != "names.tsv"}
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+
+    assert seen["status"] == 1
+    assert "gold: no names.tsv, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
+
+
+# With no approved file beside the check's source, verify writes it with its three sections and nothing approved, and
+# fails, leaving the received text beside it: the changes from the check folder's before state to its after state,
+# the block's time as its placeholder.
+def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_received(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
     assert seen["status"] == 1
-    assert approved.read_text() == "names\nstate\nGOLD::pool\tcount()\t5\nexecution\n"
+    assert approved.read_text() == "names\nstate\nexecution\n"
     assert received.read_text() == (
-        "names\nstate\nGOLD::pool\tcount()\t7\nGOLD::pool\tupdatedAt\t<block time>\nexecution\n"
+        "names\nstate\nGOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
-    assert "+GOLD::pool\tcount()\t7" in lines, seen["stderr"]
+    assert "+GOLD::pool\tcount()\t5\t7" in lines, seen["stderr"]
     assert f"  review: git difftool --no-index --no-prompt {shown[0]} {shown[1]}" in lines, seen["stderr"]
 
 
@@ -851,7 +883,8 @@ def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
     approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
     approved.parent.mkdir(parents=True)
     approved.write_text(
-        "names\nstate\nGOLD::pool\tcount()\t7\t# the batch's count\nGOLD::pool\tupdatedAt\t<block time>\nexecution\n"
+        "names\nstate\nGOLD::pool\tcount()\t5\t7\t# the batch's count\n"
+        "GOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
     )
 
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)

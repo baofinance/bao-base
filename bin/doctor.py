@@ -17,6 +17,7 @@ from typing import Any, cast
 
 import json5
 
+import check_approval
 import columns
 import workflow_copy
 from checks import Check, report
@@ -1418,19 +1419,13 @@ def claude_local_settings_problems(repo_root: Path, here: Here | None = None) ->
         # travels with a clone. A personal ~/.gitignore_global covers the author's machine and
         # nobody else's, so `git check-ignore` alone would report the repo protected while every
         # teammate can still commit the file — which is how one gets committed in the first place.
-        # --no-index answers from the ignore rules regardless of tracking, keeping the two halves of
-        # this check independent. -v names the source of the match, which is what is judged here.
-        matched = subprocess.run(
-            ["git", "check-ignore", "--no-index", "-v", _CLAUDE_LOCAL_SETTINGS],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-        )
-        source = matched.stdout.split(":", 1)[0] if matched.returncode == 0 else ""
-        # `.git/info/exclude` is machine-local too, so it is not accepted either.
-        travels = bool(source) and not Path(source).is_absolute() and not source.startswith(".git/")
-        if not travels:
-            matched_only_by = f" Only {source} matches it, and other clones do not have that file." if source else ""
+        rule = _last_ignore_rules(repo_root, [_CLAUDE_LOCAL_SETTINGS]).get(_CLAUDE_LOCAL_SETTINGS)
+        if not _ignores_in_every_clone(repo_root, rule):
+            matched_only_by = (
+                f" The last rule that matches it, `{rule[1]}` in {rule[0]}, does not ignore it in every clone."
+                if rule
+                else ""
+            )
             problems.append(
                 f"{_CLAUDE_LOCAL_SETTINGS} exists, but no ignore rule in this repository matches it."
                 f"{matched_only_by} So anyone who clones the repository can commit the file by mistake.\n"
@@ -1438,6 +1433,63 @@ def claude_local_settings_problems(repo_root: Path, here: Here | None = None) ->
             )
 
     return problems
+
+
+def _last_ignore_rules(repo_root: Path, paths: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """The last ignore rule each of `paths` matches, as the file it is in and its pattern, whether git tracks the path
+    or not: `--no-index` keeps a check of the rules apart from a check of the tracking. A path no rule matches is left
+    out; a pattern that starts `!` takes its path back out of the ignored set."""
+    matched = subprocess.run(
+        ["git", "check-ignore", "--no-index", "-v", "-z", "--stdin"],
+        cwd=repo_root,
+        input="".join(f"{path}\0" for path in paths),
+        capture_output=True,
+        text=True,
+    )
+    # 0: a path matched a rule; 1: none did; any other status is git failing
+    if matched.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(matched.returncode, matched.args, matched.stdout, matched.stderr)
+    # `-v -z` emits four NUL-separated fields per match: source file, line number, pattern, pathname.
+    fields = matched.stdout.split("\0")
+    return {fields[index + 3]: (fields[index], fields[index + 2]) for index in range(0, len(fields) - 3, 4)}
+
+
+def _ignores_in_every_clone(repo_root: Path, rule: tuple[str, str] | None) -> bool:
+    """Whether `rule`, a file and a pattern from `_last_ignore_rules`, ignores its path in every clone of `repo_root`:
+    a pattern that does not start `!`, in an ignore file of the repository's working tree. A personal excludes file and
+    the git folder's `info/exclude` cover one computer: every other clone can still commit the file."""
+    if rule is None:
+        return False
+    source, pattern = rule
+    root = repo_root.resolve()
+    where = (repo_root / source).resolve()
+    return not pattern.startswith("!") and where.is_relative_to(root) and where.relative_to(root).parts[0] != ".git"
+
+
+def received_file_ignore_problems(repo_root: Path, here: Here | None = None) -> list[str]:
+    """The received file beside each approved file git tracks or would add (`check_approval.received_path`) that no
+    rule of the repository ignores. A check's run leaves its received file whenever the run differs from the approved
+    file, so every clone must ignore it. A received file git tracks under such a rule is `tracked_but_ignored_problems`'
+    finding. Returns one block naming each; [] when each is ignored."""
+    listing = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.approved.*"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    received = [check_approval.received_path(Path(path)).as_posix() for path in listing.stdout.split("\0") if path]
+    rules = _last_ignore_rules(repo_root, received)
+    unignored = [path for path in received if not _ignores_in_every_clone(repo_root, rules.get(path))]
+    if not unignored:
+        return []
+    lines = [
+        "A check's run leaves a received file beside its approved file whenever the two differ. No rule of this "
+        "repository ignores these:"
+    ]
+    lines.extend(f"  {path}" for path in unignored)
+    lines.append(f"  Repair: echo '*.received.*' >> {(here or Here(repo_root, repo_root)).file('.gitignore')}")
+    return ["\n".join(lines)]
 
 
 def _permission_rule_reasons(rule: str, repo_root: Path) -> list[str]:
@@ -1849,6 +1901,15 @@ def build_checks(
             "someone wrote the rule to keep the file out of the repository, and it is still committed. Either "
             "the rule or the tracking is wrong, and the file is committed against someone's intention",
             tracked_but_ignored_problems(repo_root, here),
+        ),
+        Check(
+            "git ignores the received file beside each approved file",
+            "a check's run leaves a received file beside its approved file whenever the two differ, for the "
+            "reviewer's diff tool. It changes with every run and is never approved. Only a rule in an ignore file of "
+            "the repository ignores it in every clone",
+            "the received file shows in git status after each check that fails, and can be committed beside the "
+            "approved file, where a reader takes it for approved",
+            received_file_ignore_problems(repo_root, here),
         ),
     ]
     if unused_files:

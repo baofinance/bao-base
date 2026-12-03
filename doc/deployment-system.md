@@ -141,13 +141,16 @@ registry, is where the code check reads the implementation each proxy ran; witho
 - **The replay.** verify-batch's check replays the execution's transactions on the node from the block before the
   batch's, recording the slots they wrote and the ether they moved; each slot must hold at the batch's block what
   the replay left in it, or the check stops.
-- **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the state
-  after, with the execution's transfers, role updates and ether, every address written as its name, and compares
-  it with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A
-  difference fails the command, prints the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the
-  approved file for the reviewer's diff tool. With no approved file, one is first written from the state before,
-  so the first diff is the batch's changes. A role update is seen by its `RolesUpdated` log: a holder's roles are
-  kept where no storage layout names them (BaoRoles' assembly).
+- **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the changes
+  between the two points, a line per reading whose value differs, with its value at each (`(absent)` where a point
+  has none), and the execution's transfers, role updates and ether, every address written as its name. An address
+  the approved file does not name is proposed one, marked `# proposed`: a state file's (a proxy's key, an
+  implementation's label), else the check's own (`PointCheck.named`, written to `names.tsv`), `zero` for the zero
+  address, else `address-` and its first four hex digits. It compares the changes with the file a reviewer
+  approved, `<Check>.<folder>.approved.tsv` beside the check, notes ignored. A difference fails the command, prints the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the
+  approved file for the reviewer's diff tool; git ignores it, which `yarn doctor` checks. With no approved file, one
+  is first written with nothing approved, so the first diff is every change. A role update is seen by its
+  `RolesUpdated` log: a holder's roles are kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
   code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
   libraries' addresses and the metadata. A source changed since the deploy in any other way fails the check. Each

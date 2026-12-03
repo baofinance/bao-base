@@ -1,12 +1,16 @@
-"""A check's state after a batch, written for approval and compared with the file a reviewer approved.
+"""The changes a check read between its two points, written for approval and compared with the file a reviewer
+approved.
 
 The approved file is tab-separated, in three sections, each opened by its word on a line of its own: `names`, a name
-and an address a line; `state`, a contract, a reading and its value a line; `execution`, a transfer, a role update
-or an ether movement a line. Every address in the state and the execution is written as its name. `#` starts a note,
-on a line of its own or after a line's last field (a tab, then `#`); notes take no part in the comparison.
+and an address a line; `state`, a change a line: a contract, a reading, its value at the reference point and its value
+at the point checked, `(absent)` at a point the reading has no value at; `execution`, a transfer, a role update or an
+ether movement a line. A reading with the same value at both points is not written. Every address in the state and the
+execution is written as its name. `#` starts a note, on a line of its own or after a line's last field (a tab, then
+`#`); notes take no part in the comparison.
 
-On a difference the received text is left beside the approved file, `<name>.received.<extension>` beside
-`<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool.
+With no approved file, one is written with its three sections and nothing in them: nothing is approved until a
+reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
+beside `<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool.
 """
 
 from __future__ import annotations
@@ -19,8 +23,18 @@ from pathlib import Path
 
 SECTIONS = ("names", "state", "execution")
 
+# The approved file of a check nothing is approved for yet: its sections, empty
+EMPTY = "".join(f"{section}\n" for section in SECTIONS)
+
+# A change's value at a point the reading has no value at: a view a paused proxy does not answer, a field only one
+# point's layout names
+ABSENT = "(absent)"
+
 # An address: 0x and 40 hex digits, no hex digit either side, so a 32-byte word is not read as one
 ADDRESS = re.compile(r"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+
+# The name proposed for the zero address: a burn's receiver, a mint's sender, a field not set
+ZERO = {"0x" + "0" * 40: "zero"}
 
 # Values so many settings share that naming one setting would mislead
 TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
@@ -30,10 +44,11 @@ NOTE = "\t#"
 
 @dataclass(frozen=True)
 class Readings:
-    """What a check read: `state`, a contract, a reading and its value a line, tab-separated; `execution`, a kind and
-    its fields a line. Addresses are as read."""
+    """What a check read: `before` and `after`, a contract, a reading and its value a line, tab-separated, at the
+    reference point and at the point checked; `execution`, a kind and its fields a line. Addresses are as read."""
 
-    state: list[str]
+    before: list[str]
+    after: list[str]
     execution: list[str]
 
 
@@ -80,6 +95,11 @@ def _key(line: _Line) -> tuple[str, str]:
     return (line.section or "", line.content)
 
 
+def _values(readings: list[str]) -> dict[str, str]:
+    """Each reading's value, by its contract and reading."""
+    return {"\t".join(fields[:2]): fields[2] for fields in (line.split("\t", 2) for line in readings)}
+
+
 def render(
     readings: Readings,
     approved: str | None = None,
@@ -88,34 +108,36 @@ def render(
     suggestions: Mapping[str, str] | None = None,
 ) -> str:
     """The received text of `readings`: the approved file's names, then a proposed name for each address they lack
-    (its name in `proposals`, otherwise `address-<n>`); the state and the execution with every address named, each
-    value in `placeholders` written as its placeholder in a state line's value; each line with the notes `approved`
-    holds for it, or, for a state line it holds none for, the config's name `suggestions` gives it (keyed by the
-    contract and reading as read)."""
+    in the changes and the execution (its name in `proposals`, `zero` for the zero address, otherwise `address-` and
+    its first four hex digits; `-2`, `-3` after a name already taken); each reading whose value differs between the two
+    points, in the order of its contract and reading as read, and the execution, with every address named, each whole
+    number in `placeholders` written as its placeholder in a value at the point checked, in decimal or as a 32-byte
+    word; each line with the notes `approved` holds for it, or, for a change it holds none for, the config's name
+    `suggestions` gives it (keyed by the contract and reading as read)."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
     names = [line for line in approved_lines if line.section == "names" and line.content != "names"]
     name_of = {line.content.split("\t")[1].lower(): line.content.split("\t")[0] for line in names}
     used = set(name_of.values())
-    proposed = {address.lower(): name for address, name in (proposals or {}).items()}
+    proposed = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
+
+    was, now = _values(readings.before), _values(readings.after)
+    changes = [
+        (key, was.get(key, ABSENT), now.get(key, ABSENT))
+        for key in sorted(was.keys() | now.keys())
+        if was.get(key) != now.get(key)
+    ]
 
     added: list[tuple[str, str]] = []
-    counter = 0
-    for line in [*readings.state, *readings.execution]:
+    for line in [*("\t".join(change) for change in changes), *readings.execution]:
         for address in ADDRESS.findall(line):
             if address.lower() in name_of:
                 continue
-            name = proposed.get(address.lower())
-            if name is None or name in used:
-                base = name
-                suffix = 1
-                while name is None or name in used:
-                    if base is None:
-                        counter += 1
-                        name = f"address-{counter}"
-                    else:
-                        suffix += 1
-                        name = f"{base}-{suffix}"
+            base = proposed.get(address.lower(), f"address-{address[2:6].lower()}")
+            name, suffix = base, 1
+            while name in used:
+                suffix += 1
+                name = f"{base}-{suffix}"
             name_of[address.lower()] = name
             used.add(name)
             added.append((name, address))
@@ -124,8 +146,11 @@ def render(
         return ADDRESS.sub(lambda match: name_of[match.group(0).lower()], text)
 
     def placed(value: str) -> str:
-        for value_text, placeholder in (placeholders or {}).items():
-            value = re.sub(rf"(?<![0-9A-Za-z]){re.escape(value_text)}(?![0-9A-Za-z])", placeholder, value)
+        for number, placeholder in (placeholders or {}).items():
+            for form in (number, f"0x{int(number):064x}"):
+                value = re.sub(
+                    rf"(?<![0-9A-Za-z]){re.escape(form)}(?![0-9A-Za-z])", placeholder, value, flags=re.IGNORECASE
+                )
         return value
 
     out: list[str] = []
@@ -143,10 +168,12 @@ def render(
         emit(_key(line), line.content)
     out.extend(f"{name}\t{address}\t# proposed" for name, address in added)
     emit(("section", "state"), "state")
-    for line in readings.state:
-        contract, reading, value = line.split("\t", 2)
-        key = f"{named(contract)}\t{named(reading)}"
-        emit(("state", key), f"{key}\t{placed(named(value))}", (suggestions or {}).get(f"{contract}\t{reading}", ""))
+    for key, before, after in changes:
+        emit(
+            ("state", named(key)),
+            f"{named(key)}\t{named(before)}\t{placed(named(after))}",
+            (suggestions or {}).get(key, ""),
+        )
     emit(("section", "execution"), "execution")
     for line in readings.execution:
         emit(("execution", named(line)), named(line))
@@ -169,7 +196,7 @@ def suggestions(before: list[str], after: list[str], config: Mapping[str, str]) 
 
 def problems(approved: str) -> list[str]:
     """What makes `approved` no approved file: a section missing; a names line that is not a name and an address; a
-    name or an address mapped twice; an address in the state or the execution."""
+    name or an address mapped twice; a state line that is not a change; an address in the state or the execution."""
     lines, _ = _parse(approved)
     found: list[str] = []
     for section in SECTIONS:
@@ -194,6 +221,8 @@ def problems(approved: str) -> list[str]:
             if first != line.number:
                 found.append(f"line {line.number} maps {address} again, which line {first} maps")
             continue
+        if line.section == "state" and len(line.content.split("\t")) != 4:
+            found.append(f"line {line.number} is not a contract, a reading, its value before and its value after")
         for address in ADDRESS.findall(line.content):
             found.append(
                 f"line {line.number} holds the address {address}: an approved file writes each address as its name"
@@ -220,19 +249,31 @@ class NotApproved(Exception):
         self.diff = diff
 
 
-def verify_check(text: str, approved: Path, seed: str) -> None:
-    """Compare the received `text` with `approved`, notes and blank lines ignored, first writing `seed` there when it
-    does not exist. Raises ApprovedFileRefused when `approved` has a problem, and NotApproved on a difference, the
-    received file then left beside it; on a match, a received file an earlier run left is removed."""
+def received_path(approved: Path) -> Path:
+    """The received file beside the approved file `approved`: its name with `.approved.` as `.received.`."""
+    return approved.with_name(approved.name.replace(".approved.", ".received.", 1))
+
+
+def verify_check(
+    readings: Readings,
+    approved: Path,
+    proposals: Mapping[str, str] | None = None,
+    placeholders: Mapping[str, str] | None = None,
+) -> None:
+    """Compare the received text of `readings` (`render`) with `approved`, notes and blank lines ignored, first
+    writing `approved` with nothing approved when it does not exist. Raises ApprovedFileRefused when `approved` has a
+    problem, before its names and notes are read, and NotApproved on a difference, the received file then left beside
+    it; on a match, a received file an earlier run left is removed."""
     if ".approved." not in approved.name:
         raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
     if not approved.exists():
-        approved.write_text(seed)
+        approved.write_text(EMPTY)
     held = approved.read_text()
     found = problems(held)
     if found:
         raise ApprovedFileRefused(approved, found)
-    received = approved.with_name(approved.name.replace(".approved.", ".received.", 1))
+    text = render(readings, held, proposals, placeholders)
+    received = received_path(approved)
     if [line.content for line in _parse(held)[0]] == [line.content for line in _parse(text)[0]]:
         received.unlink(missing_ok=True)
         return

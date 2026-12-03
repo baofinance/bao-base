@@ -44,9 +44,9 @@ Upgrade testing has two halves:
   maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` reads
   the node and mainnet at the activity's registered reference block. `DeploymentCheckLib.checkAt` reads the
   proxies under a prefix at both blocks, views and storage by layout, and each slot the execution wrote. The
-  runner compares the state after, with the execution's transfers, role updates and ether, every address
-  named, with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the check
-  (`bin/check_approval.py`): no expected value is computed in code. Both checks compare each implementation
+  runner compares the changes between the two blocks, with the execution's transfers, role updates and
+  ether, every address named, with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the
+  check (`bin/check_approval.py`): no expected value is computed in code. Both checks compare each implementation
   installed and each library linked with the build's (`DeployedCodeLib`), except an implementation that restores
   what each proxy it goes into ran at the check's reference block.
 - **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's

@@ -438,8 +438,8 @@ def _verify(
 ) -> int:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
     files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
-    each check folder forge wrote, its after state and the lines of `execution` (a kind to its file, as forge leaves
-    it). The run's exit status, a failure when no test ran or a check folder is not as approved."""
+    each check folder forge wrote, its changes and the lines of `execution` (a kind to its file, as forge leaves it).
+    The run's exit status, a failure when no test ran or a check folder is not as approved."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -454,7 +454,8 @@ def _verify(
     forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
     _sort_readings(checks)
-    approval = _approve(contract, folder, results, execution) if checks.is_dir() else 0
+    named = deployment_snap.state_names(states)
+    approval = _approve(contract, folder, results, execution, named) if checks.is_dir() else 0
     if status != 0:
         return status
     if _tests_ran(results) == 0:
@@ -463,47 +464,47 @@ def _verify(
     return approval
 
 
-def _approve(contract: str, folder: Path, results: Path, execution: Mapping[str, Path]) -> int:
+def _approve(
+    contract: str, folder: Path, results: Path, execution: Mapping[str, Path], named: Mapping[str, str]
+) -> int:
     """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.tsv` beside
-    the check's source (which forge's `results` name), first written from the folder's before state when there is none:
-    the after state, and each line of `execution`'s files, its kind first. Every address is named as the approved file
-    names it, or as the listing does; the block checked is a placeholder. A folder not as approved is reported with
-    the unified diff of the two. A failure when a folder is not as approved or an approved file has a problem."""
+    the check's source (which forge's `results` name), written with nothing approved when there is none: the changes
+    from the folder's before state to its after state, and each line of `execution`'s files, its kind first. Every
+    address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
+    address), else the one the check wrote beside its readings; the block checked is a placeholder. A folder not as
+    approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
+    file has a problem."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
     suites = [key for key in ran if key.endswith(f":{contract}")]
     if not suites:
         print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
         return 1
     source = Path(suites[0].rsplit(":", 1)[0])
-    proposals = {}
-    for line in (folder / "listing.tsv").read_text().splitlines():
-        fields = line.split("\t")
-        if fields[0] == "proxy":
-            proposals[fields[2]] = fields[1]
-        elif fields[0] == "implementation":
-            proposals[fields[1]] = fields[2]
     executed = [
         f"{kind}\t{line}" for kind, file in execution.items() for line in file.read_text().splitlines() if line
     ]
     status = 0
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
-        block = check / "after-block.tsv"
-        if not block.is_file():
-            print(f"❌ {check}: no after-block.tsv, which a check writes beside its readings", file=sys.stderr)
+        missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
+        if missing:
+            print(
+                f"❌ {check}: no {' or '.join(missing)}, which a check writes beside its readings", file=sys.stderr
+            )
             status = 1
             continue
-        number, time = block.read_text().split()
-        before, after = ((check / name).read_text().splitlines() for name in ("before.tsv", "after.tsv"))
-        approved = source.parent / f"{contract}.{check.name}.approved.tsv"
-        seed = check_approval.render(check_approval.Readings(before, []), proposals=proposals)
-        text = check_approval.render(
-            check_approval.Readings(after, executed),
-            approved.read_text() if approved.is_file() else seed,
-            proposals,
-            {number: "<block>", time: "<block time>"},
+        number, time = (check / "after-block.tsv").read_text().split()
+        before, after, names = (
+            (check / name).read_text().splitlines() for name in ("before.tsv", "after.tsv", "names.tsv")
         )
+        own = {address.lower(): name for name, address in (line.split("\t") for line in names if line)}
+        approved = source.parent / f"{contract}.{check.name}.approved.tsv"
         try:
-            check_approval.verify_check(text, approved, seed)
+            check_approval.verify_check(
+                check_approval.Readings(before, after, executed),
+                approved,
+                {**own, **named},
+                {number: "<block>", time: "<block time>"},
+            )
         except check_approval.ApprovedFileRefused as refused:
             print(f"❌ {refused}", file=sys.stderr)
             status = 1

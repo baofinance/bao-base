@@ -261,6 +261,22 @@ def listing_lines(
     return lines + absent + read
 
 
+def state_names(states: list[dict]) -> dict[str, str]:
+    """Each address the state files name, lowercase, to its name: a proxy's key; an implementation's label, or its type
+    where no state file labels it."""
+    implementations = [
+        (address.lower(), implementation)
+        for state in states
+        for address, implementation in state.get("implementations", {}).items()
+    ]
+    names = {address: implementation["contractType"] for address, implementation in implementations}
+    names.update(
+        {address: implementation["label"] for address, implementation in implementations if "label" in implementation}
+    )
+    names.update({proxy["address"].lower(): key for state in states for key, proxy in state.get("proxies", {}).items()})
+    return names
+
+
 def forge_inspect(contract_type: str) -> Inspected | None:
     """What forge inspect prints for the type: its ABI, selectors and storage layout. None when forge finds no contract
     of that name in the build; any other failure stops the snap with forge's error."""

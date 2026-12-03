@@ -2,11 +2,12 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
+import {WellKnownAddress} from "@bao-script/deployment/FactoryDeployer.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// @title DeploymentCheckLib
 /// @notice The state at a point and at a reference point, each read and nothing executed, written for a reviewer to
-/// approve: the runner compares the state at the point checked with the file the reviewer approved.
+/// approve: the runner compares the changes between the two points with the file the reviewer approved.
 /// @dev The proxies under a key prefix are read at both points, views and storage by layout, at the same known
 /// addresses: the check's own, those the proxies' views with no argument return at either point, and the parties of the
 /// execution checked (the accounts its transfers moved tokens between and whose roles it updated). Each slot the
@@ -23,11 +24,13 @@ library DeploymentCheckLib {
     }
 
     /// A check of the state at a point against the state at a reference point: the listing, the prefix of the proxies
-    /// whose views and storage are read, addresses to read them at, and the folder its files go to.
+    /// whose views and storage are read, addresses to read them at, a name for each address the check knows one for
+    /// that no state file names, and the folder its files go to.
     struct PointCheck {
         string listing;
         string prefix;
         address[] known;
+        WellKnownAddress[] named;
         string folder;
     }
 
@@ -40,8 +43,9 @@ library DeploymentCheckLib {
     /// Reads the state at the point `checked` and at `referencePoint`, each moved to by `select`: the proxies under the
     /// prefix, views and storage, at the check's addresses, those the proxies' views return at either point and the
     /// parties of `execution`; and each slot `execution` wrote on one of them that no layout names. Writes the readings,
-    /// `before.tsv` and `after.tsv`, a reading a line, and the block checked, `after-block.tsv` (its number and time),
-    /// to the check's folder. Ends at the point checked.
+    /// `before.tsv` and `after.tsv`, a reading a line, the block checked, `after-block.tsv` (its number and time), and
+    /// the check's names, `names.tsv`, a name and an address a line, for the runner to propose, to the check's folder.
+    /// Ends at the point checked.
     function checkAt(
         PointCheck memory check,
         uint256 referencePoint,
@@ -63,6 +67,11 @@ library DeploymentCheckLib {
             string.concat(check.folder, "/after-block.tsv"),
             string.concat(vm.toString(block.number), "\t", vm.toString(block.timestamp), "\n")
         );
+        string memory names = "";
+        for (uint256 i = 0; i < check.named.length; ++i) {
+            names = string.concat(names, check.named[i].label, "\t", vm.toString(check.named[i].addr), "\n");
+        }
+        vm.writeFile(string.concat(check.folder, "/names.tsv"), names);
         _write(
             string.concat(check.folder, "/after.tsv"),
             DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference), execution.written)
