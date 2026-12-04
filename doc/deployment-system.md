@@ -105,15 +105,20 @@ naming each, in the order saved. On mainnet the signers execute each in the Safe
 `run-batch <file> --network <net> --local` stands in for them, as the run's last lines print it: it sends each
 call as the batch's signer and mines the batch into one block, applied whole or not at all, as a Safe
 transaction is. It prints the batch's block, its transactions, and the `verify-batch` command that checks it at
-that block. Without `--local` it sends nothing: on the network the Safe's signers execute the batch.
+that block. Without `--local` it sends nothing: on the network the Safe's signers execute the batch. A local run and
+run-batch each first have the node stamp each new block 12 seconds after the last (`anvil_fork.stamp_blocks_apart`):
+anvil stamps with the wall clock and a fork gets no price feed updates, so a node left between runs would otherwise find
+each feed past its heartbeat.
 
 ## Checking a Deploy and a Batch
 
-`verify-script <Script> --salt <salt> --network <net> [--local]` and `verify-batch <batch file> --network <net>
-[--local] --block <n>` run the checks of a deploy and of a batch, read on the node they ran on: the contracts
+`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>]` and `verify-batch <batch file> --network
+<net> [--local] --block <n>` run the checks of a deploy and of a batch, read on the node they ran on: the contracts
 named after the script, `<Script>_Deploy` and `<Script>_Batch`, wherever `script/verify/` holds them, failing when
 none ran. They name for the check, in the environment, the node, the listing of the node's state files, and the
-batch file: for verify-script the newest the script saved, for verify-batch the one given. verify-batch first
+batch file: for verify-script the newest the script saved, for verify-batch the one given. Each names the block
+checked: verify-script the one `--block` gives, the block the deploy left the node at, needed once a batch has run
+after it; without, the check reads the node's head. verify-batch first
 finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
 It names the block; writes the `Transfer` and `RolesUpdated` logs of that execution to `transfers.tsv` and
@@ -122,9 +127,19 @@ which the check replays. The listing, forge's results and the checks' readings g
 by default `tmp/verify/<check>/`.
 The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
+`rehearse <Script> --salt <salt> --network <net> [<forge arguments>]` runs the four on the local node, in one command:
+the deploy, broadcast; its check at the block it left the node at; then each batch the deploy saved, in order, and its
+check at the block it landed in. The forge arguments go to both checks. A failed deploy or batch stops it; a failed
+check does not, so one run leaves both received files to review. It ends with each step's result, and fails when any
+step did. What the node holds already is not run again, read from the node: the deploy, when it holds a receipt of each
+transaction forge's record of the script's newest broadcast names (a deploy that sent none is run again); a batch, when
+a block after the deploy's holds its execution. So a second run after approving the received files runs the checks
+alone.
+
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
-test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at its head, or
+test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at the block verify-script's
+`--block` names, the one the deploy left the node at, or at its head without (`selectTheDeployBlock`), or
 `checkTheBatch(check, referenceBlock)`, which reads it at the batch's block. Each reads mainnet at a block of the
 fork-block registry it compares with (`DeploymentCheckLib.checkAt`): the deploy's check at `comparedWith`, the state
 the deploy found; the batch's at `referenceBlock`, the state before the activity began. The code check reads the

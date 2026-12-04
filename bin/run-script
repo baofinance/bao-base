@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""`run-script <Script> --salt <salt> --network <net> [<options>] [-- <signature and arguments>]`: a Solidity script run
+with bao-base's environment and forge arguments. The command is run_script's, which says what it does."""
+
+import sys
+
+from run_script import main
+
+main(sys.argv[1:])

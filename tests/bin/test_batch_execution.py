@@ -7,6 +7,8 @@ Every other input is encoded here, as `execTransaction` encodes its arguments.
 """
 
 import json
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -81,6 +83,29 @@ def test_the_script_is_what_the_file_name_holds_before_the_runs_time(name, scrip
 @pytest.mark.parametrize("name", ["Deploy.json", "EmptyMarkets_SILVER_mainnet_SILVER.json", "notes.txt"])
 def test_a_name_run_script_does_not_write_names_no_script(name):
     assert batch_execution.script_of(Path(name)) is None
+
+
+# The time the run that saved a batch file started, in UTC, from the file's name; none for a name run-script does not
+# write.
+def test_saved_at_is_the_time_in_the_files_name():
+    named = Path("EmptyMarkets_SILVER_mainnet_2026-11-26T16:23:07Z_SILVER@harbor_multisig.json")
+
+    assert batch_execution.saved_at(named) == datetime(2026, 11, 26, 16, 23, 7, tzinfo=timezone.utc)
+    assert batch_execution.saved_at(Path("Deploy.json")) is None
+
+
+# The node's head is the number of its latest block, as the node answers eth_blockNumber through cast.
+def test_head_is_the_nodes_latest_block_number(monkeypatch):
+    asked = []
+
+    def answer(command, **_):
+        asked.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout='"0x65"\n', stderr="")
+
+    monkeypatch.setattr(batch_execution.subprocess, "run", answer)
+
+    assert batch_execution.head("local") == 101
+    assert asked == [["cast", "rpc", "eth_blockNumber", "--rpc-url", "local"]]
 
 
 # ── the Safe's form ───────────────────────────────────────────────────────────────────────────────

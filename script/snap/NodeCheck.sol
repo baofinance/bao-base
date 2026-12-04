@@ -18,15 +18,16 @@ import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 ///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`
 ///      or `checkTheBatch` with what to read (DeploymentCheckLib's `PointCheck`). The check ends on the block it
 ///      checked, for the test to read more there. A test that reads the node itself selects that block first:
-///      `selectTheNodeHead` for a deploy, `selectTheBatchBlock` for a batch.
+///      `selectTheDeployBlock` for a deploy, `selectTheBatchBlock` for a batch.
 ///      The node's fork is at a block no registry holds, so it is taken by the cheatcode. Each code a check compares
 ///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
 ///      deterministic address, whatever the node holds there.
 abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
-    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block a batch ran in; the
-    /// parties of its execution there, an address a line; its transactions, a hash a line in the block's order, which
-    /// the check replays; and the file the check writes the ether the replay moved to.
+    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block checked, the one a batch
+    /// ran in, or the one a deploy left the node at when verify-script names one; the parties of a batch's execution, an
+    /// address a line; its transactions, a hash a line in the block's order, which the check replays; and the file the
+    /// check writes the ether the replay moved to.
     string internal constant NODE = "BAO_CHECK_NODE";
     string internal constant BATCH_FILE = "BAO_CHECK_BATCH_FILE";
     string internal constant BLOCK = "BAO_CHECK_BLOCK";
@@ -69,6 +70,15 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// The block the batch ran in.
     function _batchBlock() internal view virtual returns (uint256) {
         return vm.envUint(BLOCK);
+    }
+
+    /// The block a deploy is checked at, the one it left the node at, when verify-script names one: `named` false when
+    /// it names none.
+    function _deployBlock() internal view virtual returns (bool named, uint256 number) {
+        named = vm.envExists(BLOCK);
+        if (named) {
+            number = vm.envUint(BLOCK);
+        }
     }
 
     /// The accounts the batch's execution moved tokens between and whose roles it updated.
@@ -207,8 +217,13 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     // ── the blocks checked ────────────────────────────────────────────────────────────────────────
 
-    /// Selects the node at its head, where a deploy is checked; returns the fork.
-    function selectTheNodeHead() internal returns (uint256 forkId) {
+    /// Selects the node where a deploy is checked: at the block verify-script names, the one the deploy left the node
+    /// at, so a batch run after it is not read; at its head when it names none. Returns the fork.
+    function selectTheDeployBlock() internal returns (uint256 forkId) {
+        (bool named, uint256 number) = _deployBlock();
+        if (named) {
+            return vm.createSelectFork(_node(), number);
+        }
         return vm.createSelectFork(_node());
     }
 
@@ -219,23 +234,23 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     // ── the checks ────────────────────────────────────────────────────────────────────────────────
 
-    /// Checks the deploy at the node's head against `comparedWith` of mainnet, the state the deploy found: each
-    /// implementation the batch file installs is the build's code of the type the listing names it by, read on the
-    /// node, unless each proxy it goes into ran it at `restoredFrom` of mainnet; then `check` reads the head and
-    /// `comparedWith`. The code is checked first, and a failure of it stops the check.
+    /// Checks the deploy at the block it is checked at (`selectTheDeployBlock`) against `comparedWith` of mainnet, the
+    /// state the deploy found: each implementation the batch file installs is the build's code of the type the listing
+    /// names it by, read on the node, unless each proxy it goes into ran it at `restoredFrom` of mainnet; then `check`
+    /// reads that block and `comparedWith`. The code is checked first, and a failure of it stops the check.
     function checkTheDeploy(
         DeploymentCheckLib.PointCheck memory check,
         uint256 restoredFrom,
         uint256 comparedWith
     ) internal {
-        uint256 head = selectTheNodeHead();
+        uint256 checked = selectTheDeployBlock();
         _requireTheBuildsCode(check.listing, restoredFrom);
         uint256 referencePoint = _reference(comparedWith);
         DeploymentCheckLib.Execution memory none = DeploymentCheckLib.Execution(
             new address[](0),
             new DeploymentSnapLib.Slot[](0)
         );
-        DeploymentCheckLib.checkAt(check, referencePoint, head, none, _selectFork);
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, none, _selectFork);
     }
 
     /// Checks the batch at the block it ran in against `referenceBlock` of mainnet: each implementation the batch file

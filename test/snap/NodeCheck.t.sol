@@ -68,6 +68,11 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         return SAFE_EXECUTION_BLOCK;
     }
 
+    /// The block a deploy is checked at, named: the Safe execution's.
+    function _deployBlock() internal pure override returns (bool named, uint256 number) {
+        return (true, SAFE_EXECUTION_BLOCK);
+    }
+
     function _executionTransactions() internal pure override returns (bytes32[] memory hashes) {
         hashes = new bytes32[](1);
         hashes[0] = SAFE_EXECUTION;
@@ -305,6 +310,13 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 vm.toString(bytes32(uint256(8)))
             )
         );
+    }
+
+    /// A deploy is checked at the block verify-script names, the state the deploy left, whatever the node mined since.
+    function test_selectTheDeployBlock_isTheBlockNamed() public {
+        selectTheDeployBlock();
+
+        assertEq(block.number, SAFE_EXECUTION_BLOCK, "the block named");
     }
 
     /// A mined Safe execution, replayed at the block before its own, leaves in each slot it wrote what the chain holds

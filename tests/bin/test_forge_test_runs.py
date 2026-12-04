@@ -669,6 +669,20 @@ def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
     assert f"  listing:    {folder}/listing.tsv, from deployments/local/mainnet/harbor_v1.state.json" in lines, lines
 
 
+# verify-script names the block it is given to the check, the block the deploy is checked at, and prints it; without
+# one it names none, and the check reads the node's head. A block that is no number is refused before forge runs.
+def test_verify_script_names_the_block_it_is_given_to_the_check(tmp_path):
+    named = _verify_run(tmp_path / "named", "verify-script", [_SCRIPT, *_ON_THE_NODE, "--block", "90"])
+    unnamed = _verify_run(tmp_path / "unnamed", "verify-script", [_SCRIPT, *_ON_THE_NODE])
+    refused = _verify_run(tmp_path / "refused", "verify-script", [_SCRIPT, *_ON_THE_NODE, "--block", "latest"])
+
+    assert named["calls"][0]["env"]["BAO_CHECK_BLOCK"] == "90"
+    assert "  block:      90" in named["stderr"].splitlines(), named["stderr"]
+    assert "BAO_CHECK_BLOCK" not in unnamed["calls"][0]["env"]
+    assert refused["calls"] == []
+    assert "❌ --block takes a block number, not 'latest'" in refused["stderr"], refused["stderr"]
+
+
 # A check on a node its state folder does not describe stops before forge runs, naming the contract the folder records
 # and the node holds no code at.
 def test_verify_on_a_node_its_state_folder_does_not_describe_stops_before_forge(tmp_path):

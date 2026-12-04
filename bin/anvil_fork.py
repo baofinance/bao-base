@@ -25,6 +25,12 @@ The commands that run on the node (run-script, verify-script, verify-batch and r
 a folder that records a contract the node holds no code at (`local_state_refusal`).
 
 A node that mines on a timer is never started: run-batch mines each batch into one block, and refuses one.
+
+anvil stamps a new block with the wall clock, and a fork gets no price feed updates: a node left between runs would
+find each feed past its heartbeat, and every view that reads one would revert. The commands that send to the node have
+it stamp each new block `BLOCK_SECONDS` after the last before they send (`stamp_blocks_apart`), so its clock moves by
+its blocks, as mainnet's does. anvil takes this only as a request to a running node, which this command, ending as anvil
+itself, does not make.
 """
 
 from __future__ import annotations
@@ -54,6 +60,9 @@ PACING = ("--retries", "100", "--fork-retry-backoff", "5000", "--compute-units-p
 PACING_OPTIONS = {"--retries", "--fork-retry-backoff", "--compute-units-per-second", "--no-rate-limit"}
 TIMER_OPTIONS = {"--block-time", "-b"}
 
+# The seconds between a node's blocks: mainnet's slot
+BLOCK_SECONDS = 12
+
 
 def _cast(arguments: list[str]) -> str:
     """What `cast <arguments>` printed. A cast that fails stops the run, with cast's own error."""
@@ -61,6 +70,12 @@ def _cast(arguments: list[str]) -> str:
     if done.returncode != 0:
         sys.exit(f"❌ cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return done.stdout.strip()
+
+
+def stamp_blocks_apart(rpc: str) -> None:
+    """Have the node `rpc` names stamp each new block `BLOCK_SECONDS` after the last, whatever the wall clock. A node
+    that refuses stops the run, with cast's error."""
+    _cast(["rpc", "anvil_setBlockTimestampInterval", str(BLOCK_SECONDS), "--rpc-url", rpc])
 
 
 def _recorded(folder: Path) -> dict[str, tuple[str, str, str]]:

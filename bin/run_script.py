@@ -14,8 +14,9 @@ reads the network from its environment. A script on a signature of its own takes
 which replaces the default --sig.
 
 On a local node the runner first refuses a local state folder that does not describe the node
-(`anvil_fork.local_state_refusal`), then prepares the node for the run: it funds BaoFactory's owner by a transfer and,
-when the run sends as anvil's default account, makes that account a BaoFactory operator. A run executes none of
+(`anvil_fork.local_state_refusal`), then prepares the node for the run: it has the node stamp each new block a slot after
+the last (`anvil_fork.stamp_blocks_apart`), funds BaoFactory's owner by a transfer and, when the run sends as anvil's
+default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
 forge's record of the run, comma-separated as a check of the deploy takes them.
@@ -311,11 +312,13 @@ def _banner(lines: list[str]) -> None:
     print(rule, file=sys.stderr)
 
 
-def main() -> None:
+def main(argv: list[str]) -> list[Path]:
+    """Run the script `argv` names, and return the batch files the run saved, in the order saved, by their path from
+    here. A run that fails stops the process."""
     if not Path("foundry.toml").is_file():
         sys.exit("❌ Run from project root")
 
-    invocation = parse_arguments(sys.argv[1:])
+    invocation = parse_arguments(argv)
     if not invocation.script_path.is_file():
         sys.exit(f"❌ Script not found: {invocation.script_path}")
 
@@ -334,6 +337,10 @@ def main() -> None:
         refusal = anvil_fork.local_state_refusal(state_dir, Path.cwd() / "deployments" / invocation.network)
         if refusal is not None:
             sys.exit(refusal)
+        anvil_fork.stamp_blocks_apart("local")
+        print(
+            f"  Local node: each new block is stamped {anvil_fork.BLOCK_SECONDS} s after the last", file=sys.stderr
+        )
         # BaoFactory's owner pays for what is sent as it on the node: the operator grant below, and any
         # batch it signs. It is the owner the node's factory answers. It is funded by a transfer from the
         # node's first account, a transaction in a block of its own: a cheat such as anvil_setBalance
@@ -461,7 +468,4 @@ def main() -> None:
     if files and invocation.broadcast and not invocation.local:
         print("\n  Next, for the signers to execute in the Safe app, in this order:", file=sys.stderr)
         print("\n".join(f"    {file}" for file in files), file=sys.stderr)
-
-
-if __name__ == "__main__":
-    main()
+    return [Path(file) for file in files]

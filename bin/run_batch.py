@@ -7,7 +7,8 @@ the local node, foundry.toml's `local`, run-batch stands in for the signers: it 
 transaction, from the batch's signer, impersonated, and then mines them all into one block. The signer is `owner()` of
 the first call's target, or the address `--from` gives. The node's chain id must be the one the file names, and the
 local state folder must describe the node (`anvil_fork.local_state_refusal`): a call to an address the node holds no
-code at succeeds doing nothing.
+code at succeeds doing nothing. Before sending, run-batch has the node stamp each new block a slot after the last
+(`anvil_fork.stamp_blocks_apart`), so the batch's block is stamped by the node's blocks, not the wall clock.
 
 Each call is sent at its own nonce, counted on from the signer's, without waiting for the one before it, with automatic
 mining off: the node estimates each call's gas on the state the calls before it leave. Then one block is mined. It must
@@ -18,7 +19,8 @@ whatever happened. A node that mines on a timer is refused: it can mine a block 
 A batch that lands whole prints its block and its transactions, in the order they ran, and the verify-batch command
 that checks it at that block.
 
-`read_batch`, `send_command` and `block_problem` decide without running anything; `main` runs cast.
+`read_batch`, `send_command` and `block_problem` decide without running anything; `execute` runs cast, and returns the
+block the batch landed in.
 """
 
 from __future__ import annotations
@@ -140,11 +142,19 @@ def main(argv: list[str]) -> int:
             f"❌ on {arguments.network} the Safe's signers execute the batch, from {batch.path} loaded in the Safe app; "
             "--local executes it on the local node"
         )
+    return 0 if execute(arguments.file, arguments.network, arguments.signer) is not None else 1
+
+
+def execute(file: Path, network: str, signer: str | None) -> int | None:
+    """Execute the batch file `file`, for `network`, on the local node as `signer`, or as owner() of its first call's
+    target when that is None, and return the block it landed in whole; None when nothing of it is applied. A refusal
+    stops the process."""
+    batch = read_batch(file)
     chain_id = _ask(["chain-id"])
     if chain_id != batch.chain_id:
         sys.exit(f"❌ {batch.path} is for chain {batch.chain_id}, and the local node is chain {chain_id}")
     deployments = Path("deployments")
-    refusal = anvil_fork.local_state_refusal(deployments / "local" / arguments.network, deployments / arguments.network)
+    refusal = anvil_fork.local_state_refusal(deployments / "local" / network, deployments / network)
     if refusal is not None:
         sys.exit(refusal)
     interval = _rpc("anvil_getIntervalMining")
@@ -154,8 +164,8 @@ def main(argv: list[str]) -> int:
             "one block only on a node that mines when told to"
         )
     automine = _rpc("anvil_getAutomine") is True
+    anvil_fork.stamp_blocks_apart(RPC)
     rule = "=" * 54
-    signer = arguments.signer
     if signer is None:
         first = batch.calls[0].to
         done = subprocess.run(
@@ -218,13 +228,13 @@ def main(argv: list[str]) -> int:
         print(f"  FAILED: {failure}", file=sys.stderr)
         print(f"  Nothing of the batch is applied: the node is back at block {before}.", file=sys.stderr)
         print(rule, file=sys.stderr)
-        return 1
+        return None
     calls = "1 call" if count == 1 else f"{count} calls"
     print(f"  COMPLETE: block {block} holds the batch's {calls}", file=sys.stderr)
     print(f"  Transactions: {','.join(transactions)}", file=sys.stderr)
     run = os.path.relpath(BAO_BASE_RUN)
     run = run if os.sep in run else f".{os.sep}{run}"
-    check = ["verify-batch", str(batch.path), "--network", arguments.network, "--local", "--block", str(block)]
+    check = ["verify-batch", str(batch.path), "--network", network, "--local", "--block", str(block)]
     print(f"  Its check:    {run} {shlex.join(check)}", file=sys.stderr)
     print(rule, file=sys.stderr)
-    return 0
+    return block

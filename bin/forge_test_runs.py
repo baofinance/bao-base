@@ -110,7 +110,8 @@ the run makes and removes. Neither is re-run on a provider failure: each reports
 report would be partial.
 
 - verify (verify-script, verify-batch): the checks of a deploy and of a Safe batch, read on the node they ran on.
-  verify-script takes run-script's arguments, verify-batch run-batch's and the block the batch ran in. Each runs
+  verify-script takes run-script's arguments, and the block the deploy left the node at where the node has moved
+  on since (BAO_CHECK_BLOCK; its head without); verify-batch takes run-batch's and the block the batch ran in. Each runs
   the check contract named after the script, <Script>_Deploy or <Script>_Batch, wherever script/verify/ holds
   it. forge runs tests only from its configured test directory: a filter outside it, or one matching nothing,
   reports no tests and exits 0, a check that checks nothing and passes. So this points the test directory at
@@ -399,7 +400,7 @@ def _tests_ran(results: Path) -> int:
     return sum(len(body["test_results"]) for body in json.loads(results.read_text()).values())
 
 
-def _front_options(
+def front_options(
     arguments: Sequence[str], valued: Sequence[str], flags: Sequence[str]
 ) -> tuple[dict[str, str], set[str], list[str]]:
     """The options at the front of `arguments`: the last value given to each of `valued`, each of `flags` given, and
@@ -546,20 +547,32 @@ def _approve(
 
 
 def verify_script(argv: Sequence[str]) -> int:
-    """`verify-script <Script> --salt <salt> --network <net> [--local] [--out <folder>] <forge arguments>`: the checks of
-    the script's deploy, the contract `<Script>_Deploy`, read on the node. The run's exit status."""
-    usage = "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--out <folder>] <forge arguments>..."
+    """`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] <forge
+    arguments>`: the checks of the script's deploy, the contract `<Script>_Deploy`, read on the node at block n, the
+    one the deploy left the node at, or at its head. The run's exit status."""
+    usage = (
+        "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] "
+        "<forge arguments>..."
+    )
     if not argv or argv[0].startswith("-"):
         sys.exit(usage)
     script = argv[0]
-    values, flags, arguments = _front_options(argv[1:], ("--salt", "--network", "--out"), ("--local",))
+    values, flags, arguments = front_options(argv[1:], ("--salt", "--network", "--block", "--out"), ("--local",))
     for required in ("--salt", "--network"):
         if required not in values:
             sys.exit(f"❌ {required} is required\n{usage}")
+    if "--block" in values and not re.fullmatch(r"[0-9]+", values["--block"]):
+        sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
     node, state_folder, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
     contract = f"{script}_Deploy"
     environ = {**os.environ, **invariant_settings(os.environ), NODE_VARIABLE: node}
     print(f"verify-script {script}: {contract}, read on {node}", file=sys.stderr, flush=True)
+    if "--block" in values:
+        environ[BLOCK_VARIABLE] = values["--block"]
+        print(f"  block:      {values['--block']}", file=sys.stderr, flush=True)
+    else:
+        # the check reads the node's head; a block the caller's environment names is not the deploy's
+        environ.pop(BLOCK_VARIABLE, None)
     # the newest batch the script saved: a dry run's and a broadcast's are both in the folder
     saved = [path for path in (state_folder / "batch").glob("*.json") if batch_execution.script_of(path) == script]
     if saved:
@@ -579,7 +592,7 @@ def verify_batch(argv: Sequence[str]) -> int:
     if not argv or argv[0].startswith("-"):
         sys.exit(usage)
     file = Path(argv[0])
-    values, flags, arguments = _front_options(argv[1:], ("--network", "--block", "--out"), ("--local",))
+    values, flags, arguments = front_options(argv[1:], ("--network", "--block", "--out"), ("--local",))
     for required in ("--network", "--block"):
         if required not in values:
             sys.exit(f"❌ {required} is required\n{usage}")

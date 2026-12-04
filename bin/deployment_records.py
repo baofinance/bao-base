@@ -3,7 +3,7 @@
 
 A deployment record says which contract was deployed, at which address, from which source. Five repos
 write them in two formats through two unrelated writers - one shared Solidity serializer behind
-`run-script.py` (bao-base, harbor, harbor-yield, harbor-swap) and sixteen bash scripts
+`run_script.py` (bao-base, harbor, harbor-yield, harbor-swap) and sixteen bash scripts
 (harbor-price-aggregators) - so anything that wants to ASK about deployed contracts has to understand
 both. This is that understanding, in one place, so the question can be asked once.
 

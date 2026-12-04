@@ -15,6 +15,7 @@ STUB_LOG names. The node is what run-batch reads and changes, with anvil's behav
   it is set: a transaction someone else sent. The rest stay pending.
 - `evm_snapshot` keeps the chain (blocks, receipts, nonces); `evm_revert` restores it and forgets that snapshot and
   every later one. Neither touches the mining mode or what is pending.
+- `anvil_setBlockTimestampInterval` keeps the seconds it is given in `block_seconds`.
 - `cast code` answers the code `code` holds for an address (lowercase), else `0x`, no code.
 """
 
@@ -73,6 +74,9 @@ def _rpc(node: dict, method: str, parameters: list[str]) -> object:
         return "0x0"
     if method == "anvil_dropAllTransactions":
         node["pending"] = []
+        return None
+    if method == "anvil_setBlockTimestampInterval":
+        node["block_seconds"] = int(parameters[0])
         return None
     if method == "eth_getBlockByNumber":
         return {"number": parameters[0], "transactions": node["blocks"].get(str(int(parameters[0], 16)), [])}

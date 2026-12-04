@@ -10,8 +10,8 @@ A batch file holds the calls a batch makes, each a target, a value and data. It 
   0xd8e34b0a1d0678cfceff19187e37cd430c51173f18ed9bd251b851f443c11a56, the 29 calls of BTC::stETH's v3 upgrade packed
   through MultiSendCallOnly 1.4.1.
 
-`script_of`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `transfers` and `role_updates` decide without
-running anything; `block_transactions` and `receipt` ask the node through cast.
+`script_of`, `saved_at`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `transfers` and `role_updates`
+decide without running anything; `head`, `block_transactions` and `receipt` ask the node through cast.
 """
 
 from __future__ import annotations
@@ -20,10 +20,12 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 # a batch file's name, as run-script writes it: the script, the run's time, and a suffix naming the batch and its signer
-_BATCH_FILE = re.compile(r"(?P<script>.+?)_\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z(?:_.+)?\.json")
+_BATCH_FILE = re.compile(r"(?P<script>.+?)_(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)(?:_.+)?\.json")
+_BATCH_TIME = "%Y-%m-%dT%H:%M:%SZ"
 _EXEC_TRANSACTION = bytes.fromhex("6a761202")
 _MULTI_SEND = bytes.fromhex("8d80ff0a")
 _CALL, _DELEGATECALL = 0, 1
@@ -47,6 +49,13 @@ def script_of(batch_file: Path) -> str | None:
     """The script that saved `batch_file`, from its name; None for a name run-script does not write."""
     named = _BATCH_FILE.fullmatch(batch_file.name)
     return named["script"] if named else None
+
+
+def saved_at(batch_file: Path) -> datetime | None:
+    """The time the run that saved `batch_file` started, in UTC, from its name; None for a name run-script does not
+    write."""
+    named = _BATCH_FILE.fullmatch(batch_file.name)
+    return datetime.strptime(named["time"], _BATCH_TIME).replace(tzinfo=timezone.utc) if named else None
 
 
 def batch_calls(content: dict) -> list[Call]:
@@ -154,6 +163,11 @@ def _rpc(node: str, method: str, *parameters: str) -> object:
     if done.returncode != 0:
         sys.exit(f"❌ {' '.join(command)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return json.loads(done.stdout)
+
+
+def head(node: str) -> int:
+    """The number of the latest block of `node`."""
+    return int(_rpc(node, "eth_blockNumber"), 16)  # type: ignore[arg-type]
 
 
 def block_transactions(node: str, block: int) -> list[dict]:

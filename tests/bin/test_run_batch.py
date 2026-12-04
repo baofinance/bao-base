@@ -38,17 +38,10 @@ def batch_file(folder: Path, name: str, targets: range) -> Path:
     return file
 
 
-def run(
-    tmp_path: Path,
-    files: list[Path],
-    *arguments: str,
-    network: str | None = "mainnet",
-    local: bool = True,
-    **node: object,
-) -> tuple[subprocess.CompletedProcess, dict, list[list[str]]]:
-    """Run bin/run-batch on `files`, for `network` and with `--local` unless they say otherwise, against a node at block
-    100 on chain 1 whose fields `node` overrides, and return what it did, the node after it, and each command the stub
-    was handed (without its `--rpc-url local`)."""
+def node_environment(tmp_path: Path, **node: object) -> dict[str, str]:
+    """A node at block 100 on chain 1 whose fields `node` overrides, kept in `tmp_path`/node.json by the stub `cast`,
+    which logs each command it is handed to `tmp_path`/cast.log: the environment variables that put the stub first on
+    PATH and name its files."""
     state = {
         "chain_id": "1",
         "block": 100,
@@ -67,6 +60,7 @@ def run(
         "owner": OWNER,
         "snapshots": {},
         "next_snapshot": 0,
+        "block_seconds": None,
         **node,
     }
     stubs = tmp_path / "stubs"
@@ -76,17 +70,31 @@ def run(
     cast.chmod(0o755)
     node_file = tmp_path / "node.json"
     node_file.write_text(json.dumps(state))
-    log = tmp_path / "cast.log"
+    return {
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "STUB_NODE": str(node_file),
+        "STUB_LOG": str(tmp_path / "cast.log"),
+    }
+
+
+def run(
+    tmp_path: Path,
+    files: list[Path],
+    *arguments: str,
+    network: str | None = "mainnet",
+    local: bool = True,
+    **node: object,
+) -> tuple[subprocess.CompletedProcess, dict, list[list[str]]]:
+    """Run bin/run-batch on `files`, for `network` and with `--local` unless they say otherwise, against the node of
+    `node_environment`, and return what it did, the node after it, and each command the stub was handed (without its
+    `--rpc-url local`)."""
+    environment = node_environment(tmp_path, **node)
+    node_file, log = Path(environment["STUB_NODE"]), Path(environment["STUB_LOG"])
     where = (["--network", network] if network is not None else []) + (["--local"] if local else [])
     done = subprocess.run(
         [sys.executable, str(BIN / "run-batch"), *map(str, files), *where, *arguments],
         cwd=tmp_path,
-        env={
-            **os.environ,
-            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-            "STUB_NODE": str(node_file),
-            "STUB_LOG": str(log),
-        },
+        env={**os.environ, **environment},
         capture_output=True,
         text=True,
         check=False,
@@ -172,6 +180,29 @@ def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
         assert f"  Transactions: {','.join(node['blocks']['101'])}" in lines, done.stderr
         runner = os.path.relpath(BIN.parent / "run", case)
         assert f"  Its check:    {runner} verify-batch {file} --network mainnet --local --block 101" in lines, lines
+
+
+def test_the_node_stamps_blocks_12_seconds_apart_before_the_batch_is_sent(tmp_path):
+    # The batch's block is then stamped by the node's blocks, not by the wall clock since the deploy: a price feed the
+    # fork holds, which nothing updates on the node, goes stale only after its heartbeat's worth of blocks.
+    done, node, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 3))])
+
+    assert done.returncode == 0, done.stderr
+    assert node["block_seconds"] == 12
+    paced = commands.index(["rpc", "anvil_setBlockTimestampInterval", "12"])
+    assert paced < next(index for index, command in enumerate(commands) if command[0] == "send"), commands
+
+
+def test_execute_returns_the_block_the_batch_landed_in(tmp_path, monkeypatch):
+    # What a command that checks the batch at its block is handed; nothing when nothing of the batch is applied.
+    monkeypatch.chdir(tmp_path)
+    for name, node, landed in (("whole", {}, 101), ("refused", {"failing": [target(2)]}, None)):
+        case = tmp_path / name
+        case.mkdir()
+        for variable, value in node_environment(case, **node).items():
+            monkeypatch.setenv(variable, value)
+
+        assert run_batch.execute(batch_file(case, "a", range(1, 3)), "mainnet", None) == landed, name
 
 
 def test_a_failed_batch_prints_no_transactions(tmp_path):
