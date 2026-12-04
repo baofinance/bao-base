@@ -12,6 +12,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -850,13 +851,13 @@ _GOLD_READINGS = {
     "names.tsv": [],
 }
 
-# The lines opening a received text's names, rules and state sections: each word, then what its lines' fields hold
-_NAMES_LINE = "names\t# name, address"
+# The lines opening a received text's names, rules and state sections: each word, then what its entries' fields hold
+_NAMES_LINE = "names = [  # name, address"
 _RULES_LINE = (
-    "rules\t# contract, reading, value before, value after, each a regular expression matching the whole field;"
-    " changes taken"
+    "rules = [  # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
+    " how many changes the rule took"
 )
-_STATE_LINE = "state\t# contract, reading, value before, value after"
+_STATE_LINE = "state = [  # contract, reading, value before, value after"
 
 
 # The received text proposes each address's name: the state files' (a proxy's key), else the check's own, from the
@@ -872,10 +873,10 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
     }
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
 
-    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert received.read_text() == (
-        f"{_NAMES_LINE}\nGOLD::pool\t{pool}\t# proposed\nharbor_multisig\t{multisig}\t# proposed\n\n"
-        f"{_RULES_LINE}\n\n{_STATE_LINE}\nGOLD::pool\towner()\tGOLD::pool\tharbor_multisig\n\nexecution\n"
+        f"{_NAMES_LINE}\n  ['GOLD::pool', '{pool}'],  # proposed\n  ['harbor_multisig', '{multisig}'],  # proposed\n"
+        f"]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n  ['GOLD::pool', 'owner()', 'GOLD::pool', 'harbor_multisig'],\n]\n"
     ), seen["stderr"]
 
 
@@ -888,8 +889,10 @@ def test_verify_names_a_revert_by_the_checks_build(tmp_path):
     readings = {**_GOLD_READINGS, "after.tsv": ["GOLD::pool\tcount()\treverted 0xb4309ee2"]}
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
 
-    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
-    assert "GOLD::pool\tcount()\t5\treverted GenesisIsNotEnded()" in received.read_text().splitlines(), seen["stderr"]
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
+    assert "  ['GOLD::pool', 'count()', '5', 'reverted GenesisIsNotEnded()']," in received.read_text().splitlines(), (
+        seen["stderr"]
+    )
 
 
 # A check folder without the names its check writes fails the command, naming the file.
@@ -902,47 +905,49 @@ def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
     assert "gold: no names.tsv, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
 
 
-# With no approved file beside the check's source, verify writes it with its four sections and nothing approved, and
-# fails, leaving the received text beside it: the changes from the check folder's before state to its after state,
-# the block's time as its placeholder.
+# With no approved file beside the check's source, verify writes it with a deploy's three sections, the names, the
+# rules and the state, and nothing approved, and fails, leaving the received text beside it: the changes from the
+# check folder's before state to its after state, the block's time as its placeholder.
 def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_received(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
-    approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
-    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.tsv"
+    approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert seen["status"] == 1
-    assert approved.read_text() == "names\n\nrules\n\nstate\n\nexecution\n"
+    assert approved.read_text() == "names = [\n]\n\nrules = [\n]\n\nstate = [\n]\n"
     assert received.read_text() == (
-        f"{_NAMES_LINE}\n\n{_RULES_LINE}\n\n{_STATE_LINE}\n"
-        "GOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\n\nexecution\n"
+        f"{_NAMES_LINE}\n]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n  ['GOLD::pool', 'count()', '5', '7'],\n"
+        "  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
-    assert "+GOLD::pool\tcount()\t5\t7" in lines, seen["stderr"]
+    assert "+  ['GOLD::pool', 'count()', '5', '7']," in lines, seen["stderr"]
     assert f"  review: git difftool --no-index --no-prompt {shown[0]} {shown[1]}" in lines, seen["stderr"]
 
 
 # An approved file holding the received text, notes aside, passes.
 def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
-    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
+    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     approved.parent.mkdir(parents=True)
     approved.write_text(
-        "names\nrules\nstate\nGOLD::pool\tcount()\t5\t7\t# the batch's count\n"
-        "GOLD::pool\tupdatedAt\t(absent)\t<block time>\nexecution\n"
+        "names = [\n]\nrules = [\n]\nstate = [\n  ['GOLD::pool', 'count()', '5', '7'],  # the batch's count\n"
+        "  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
     )
 
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     assert seen["status"] == 0, seen["stderr"]
-    assert not approved.with_name(f"{_SCRIPT}_Deploy.gold.received.tsv").exists()
+    assert not approved.with_name(f"{_SCRIPT}_Deploy.gold.received.toml").exists()
 
 
 # verify lists the changes each rule of the approved file took in the check folder's ruled.tsv, and prints its path.
 def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
-    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.tsv"
+    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     approved.parent.mkdir(parents=True)
-    approved.write_text("names\nrules\nGOLD::pool\t.*\t.*\t.*\t2\nstate\nexecution\n")
+    approved.write_text(
+        "names = [\n]\nrules = [\n  ['GOLD::pool', '.*', '.*', '.*', 2],\n]\nstate = [\n]\n"
+    )
 
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
@@ -954,9 +959,9 @@ def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
     assert f"  ruled:      {ruled}" in seen["stderr"].splitlines(), seen["stderr"]
 
 
-# A batch's received text holds its execution: each transfer and role update it logged, every address named, the
-# section's word followed by what each kind of line's fields hold: a transfer's and a role update's as the logs are
-# written, the ether's as the check writes it.
+# A batch's received text holds its execution: each transfer and role update it logged, every address named, a
+# section for each kind after the state, `transfers`, `roles` and `ether`, its word followed by what its lines' fields
+# hold: a transfer's and a role update's as the logs are written, the ether's as the check writes it.
 def test_verify_batch_approves_the_executions_transfers_and_role_updates(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     batch, node = _local_execution()
@@ -969,15 +974,17 @@ def test_verify_batch_approves_the_executions_transfers_and_role_updates(tmp_pat
         readings=_GOLD_READINGS,
     )
 
-    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Batch.gold.received.tsv"
-    lines = received.read_text().splitlines()
-    word = (
-        "execution\t# transfer, token, from, to, amount in wei; roles, contract, holder, its roles after the update;"
-        " ether, from, to, amount in wei"
-    )
-    execution = lines[lines.index(word) + 1 :]
-    assert [line.split("\t")[0] for line in execution] == ["transfer", "transfer", "roles"]
-    assert all("0x" not in line for line in execution), execution
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Batch.gold.received.toml"
+    text = received.read_text()
+    assert [line for line in text.splitlines() if " = [" in line][3:] == [
+        "transfers = [  # token, from, to, amount in wei",
+        "roles = [  # contract, holder, its roles after the update",
+        "ether = [  # from, to, amount in wei",
+    ], text
+    read = tomllib.loads(text)
+    assert [len(read[word]) for word in ("transfers", "roles", "ether")] == [2, 1, 0]
+    executed = [field for word in ("transfers", "roles") for entry in read[word] for field in entry]
+    assert all("0x" not in field for field in executed), executed
 
 
 # verify-batch gives the check the execution's transactions, a hash a line in their order, so it can replay them to

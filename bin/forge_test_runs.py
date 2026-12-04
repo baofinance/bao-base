@@ -449,9 +449,9 @@ def _verify(
 ) -> int:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
     files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
-    each check folder forge wrote, its changes and the lines of `execution` (a kind to its file, as forge leaves it,
-    and what its fields hold). The run's exit status, a failure when no test ran or a check folder is not as
-    approved."""
+    each check folder forge wrote, its changes and the lines of `execution` (each kind's section word to its file, as
+    forge leaves it, and what its fields hold). The run's exit status, a failure when no test ran or a check folder is
+    not as approved."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -483,10 +483,10 @@ def _approve(
     execution: Mapping[str, tuple[Path, str]],
     named: Mapping[str, str],
 ) -> int:
-    """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.tsv` beside
+    """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.toml` beside
     the check's source (which forge's `results` name), written with nothing approved when there is none: the changes
-    from the folder's before state to its after state, and each line of `execution`'s files, its kind first, the
-    execution's section opened by what each kind's fields hold. Every
+    from the folder's before state to its after state, and the lines of each of `execution`'s files in a section of
+    their own, named by the kind and opened by what its fields hold. Every
     address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
     address), else the one the check wrote beside its readings; the block checked is a placeholder; a revert is
     written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
@@ -499,10 +499,10 @@ def _approve(
         print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
         return 1
     source = Path(suites[0].rsplit(":", 1)[0])
-    executed = [
-        f"{kind}\t{line}" for kind, (file, _) in execution.items() for line in file.read_text().splitlines() if line
-    ]
-    kinds = {kind: fields for kind, (_, fields) in execution.items()}
+    kinds = {
+        word: check_approval.Kind(fields, [line for line in file.read_text().splitlines() if line])
+        for word, (file, fields) in execution.items()
+    }
     errors = check_approval.build_errors(Path(VERIFY_BUILD))
     status = 0
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
@@ -518,11 +518,11 @@ def _approve(
             (check / name).read_text().splitlines() for name in ("before.tsv", "after.tsv", "names.tsv")
         )
         own = {address.lower(): name for name, address in (line.split("\t") for line in names if line)}
-        approved = source.parent / f"{contract}.{check.name}.approved.tsv"
+        approved = source.parent / f"{contract}.{check.name}.approved.toml"
         ruled = check / "ruled.tsv"
         try:
             check_approval.verify_check(
-                check_approval.Readings(before, after, executed, kinds),
+                check_approval.Readings(before, after, kinds),
                 approved,
                 ruled,
                 {**own, **named},
@@ -642,7 +642,7 @@ def verify_batch(argv: Sequence[str]) -> int:
         ETHER_VARIABLE: str(ether),
     }
     execution = {
-        "transfer": (transfers, batch_execution.TRANSFER_FIELDS),
+        "transfers": (transfers, batch_execution.TRANSFER_FIELDS),
         "roles": (role_updates, batch_execution.ROLE_UPDATE_FIELDS),
         "ether": (ether, ETHER_FIELDS),
     }

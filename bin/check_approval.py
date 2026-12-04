@@ -1,21 +1,29 @@
 """The changes a check read between its two points, written for approval and compared with the file a reviewer
 approved.
 
-The approved file is tab-separated, in four sections, each opened by its word on a line of its own, a blank line before
-each but the first: `names`, a name and an address a line; `rules`, a rule a line: a pattern for a change's contract,
-reading, value before and value after, each a Python regular expression that must match the whole field as the state
-section writes it, then the number of changes the rule takes; `state`, a change a line: a contract, a reading, its
-value at the reference point and its value at the point checked, `(absent)` at a point the reading has no value at, a
-blank line between one contract's changes and the next's, a view's revert as its error and arguments where the build
-has the error; `execution`, a transfer, a role update or an ether movement a line. A reading with the same value at
-both points is not written. A change the first matching rule takes is not written in the state: the rule is written
-with the number of changes it took, so a change more or fewer differs from the approved count, and the changes it took
-are listed apart. Every address in the rules, the state and the execution is written as its name. `#` starts a note,
-on a line of its own or after a line's last field (a tab, then `#`); notes and blank lines take no part in the
-comparison. Each section's word is followed by a note of what its lines' fields hold, the execution's by the kinds of
-its lines, written afresh each run.
+The approved file is TOML: a section each for the names, the rules, the state and each kind of execution line the check
+reads, in that order, each an array opened by `<word> = [` and closed by `]`, an entry a line, a blank line before each
+section but the first. Every entry is a row of values, its columns named in the note after its section's opening line.
+`names`: a name and its address, `['minter', '0x…']`. `rules`: a rule, `['<contract>', '<reading>', '<before>',
+'<after>', 2]`, a pattern for a change's contract, reading, value before and value after, each a Python regular
+expression that must match the whole field as the state section writes it, then the number of changes the rule takes.
+`state`: a change, its contract, its reading, its value at the reference point and its value at the point checked,
+`(absent)` at a point the reading has no value at, a blank line between one contract's changes and the next's, a view's
+revert as its error and arguments where the build has the error. Then a section for each kind of execution line, a
+line its fields: a batch's check reads `transfers`, `roles` and `ether`; a deploy's check reads none. A reading with the
+same value at both points is not written. A change the first matching rule takes is not written in the state: the rule
+is written with the number of changes it took, so a change more or fewer differs from the approved count, and the
+changes it took are listed apart, tab-separated. Every address in the rules, the state and the execution is written as
+its name. A whole number of 10,000 or more in a value is written as forge and cast print it, its digits then its short
+form, `8711264274495421 [8.711e15]`; the short form alone where it holds every figure, `1e18`.
 
-With no approved file, one is written with its four sections and nothing in them: nothing is approved until a
+A value is written in single quotes, TOML's literal string, which takes a backslash as written; a value holding a single
+quote or a control character in double quotes, escaped. Each entry ends with a comma, so a line copied whole is a whole
+entry. `#` starts a note, on a line of its own or after an entry or a `]`. The comparison reads the entries' values:
+notes, blank lines, spacing and the kind of quote take no part. Each section's opening line is followed by a note of
+what its entries' fields hold, written afresh each run.
+
+With no approved file, one is written with the check's sections and nothing in them: nothing is approved until a
 reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
 beside `<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool.
 """
@@ -25,25 +33,40 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
 
 from Crypto.Hash import keccak
 
-SECTIONS = ("names", "rules", "state", "execution")
+# The sections of every approved file, before those of the execution's kinds
+SECTIONS = ("names", "rules", "state")
 
-# What the fields of each section's lines hold, written after the section's word; the execution's are its kinds'
+# A rule's patterns, one for each field of a change, in the state's order; the number of changes it takes follows them
+PATTERNS = ("contract", "reading", "before", "after")
+
+# What the fields of each section's entries hold, written after its opening line; an execution kind's are its own
 FIELDS = {
     "names": "name, address",
-    "rules": "contract, reading, value before, value after, each a regular expression matching the whole field; "
-    "changes taken",
+    "rules": "contract, reading, before, after: each a regular expression matching the whole field; then taken, how "
+    "many changes the rule took",
     "state": "contract, reading, value before, value after",
 }
 
-# The approved file of a check nothing is approved for yet: its sections, empty, a blank line before each but the first
-EMPTY = "\n\n".join(SECTIONS) + "\n"
+# A section's opening line, its note aside
+OPENER = re.compile(r"(\w+)\s*=\s*\[")
+
+# A line's content and its note, which starts at the first `#` outside a string: a literal string in single quotes, a
+# basic string in double quotes, with backslash escapes
+NOTED = re.compile(r"""((?:[^#'"]|'[^']*'|"(?:[^"\\]|\\.)*")*)(#.*)?""")
+
+# A character a literal string cannot hold: its own quote, a control character other than tab
+NOT_LITERAL = re.compile(r"['\x00-\x08\x0a-\x1f\x7f]")
+
+# A character a basic string escapes: its own quote, the backslash, a control character
+ESCAPED = re.compile(r'["\\\x00-\x1f\x7f]')
 
 # A change's value at a point the reading has no value at: a view a paused proxy does not answer, a field only one
 # point's layout names
@@ -51,6 +74,14 @@ ABSENT = "(absent)"
 
 # An address: 0x and 40 hex digits, no hex digit either side, so a 32-byte word is not read as one
 ADDRESS = re.compile(r"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+
+# A whole number in a value: decimal digits, a minus allowed, with no digit, letter, underscore or point either side, so
+# a hex word, the digits in a name and a fraction are not one
+NUMBER = re.compile(r"(?<![0-9A-Za-z_.])-?[0-9]+(?![0-9A-Za-z_.])")
+
+# As forge and cast print a number: from 10,000 its digits are followed by its short form, its first 4 figures, cut
+SHORT_FROM = 10_000
+SHORT_FIGURES = 4
 
 # The name proposed for the zero address, Solidity's own: a burn's receiver, a mint's sender, a field not set
 ZERO = {"0x" + "0" * 40: "address(0)"}
@@ -67,25 +98,32 @@ Errors = Mapping[str, tuple[str, tuple[str, ...]]]
 # Values so many settings share that naming one setting would mislead
 TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
 
-NOTE = "\t#"
+
+@dataclass(frozen=True)
+class Kind:
+    """A kind of execution line, a section of the approved file: what its fields hold, and its lines, the fields
+    tab-separated."""
+
+    fields: str
+    lines: list[str]
 
 
 @dataclass(frozen=True)
 class Readings:
     """What a check read: `before` and `after`, a contract, a reading and its value a line, tab-separated, at the
-    reference point and at the point checked; `execution`, a kind and its fields a line; `kinds`, each kind of
-    execution line to what its fields hold. Addresses are as read."""
+    reference point and at the point checked; `execution`, each kind of execution line by its section's word, in the
+    order of the sections. Addresses are as read."""
 
     before: list[str]
     after: list[str]
-    execution: list[str]
-    kinds: Mapping[str, str]
+    execution: Mapping[str, Kind]
 
 
 @dataclass(frozen=True)
 class Received:
     """What `render` writes of a check's readings: `text`, compared with the approved file, and `ruled`, the changes
-    the approved file's rules took, each rule with its count followed by its changes, a blank line between rules."""
+    the approved file's rules took, each rule's patterns and count followed by its changes, tab-separated, a blank line
+    between rules."""
 
     text: str
     ruled: str
@@ -93,47 +131,93 @@ class Received:
 
 @dataclass
 class _Line:
-    """A line of an approved file: its section, its content without its note, the notes on the lines before it and
-    the note after its last field."""
+    """A line of an approved file that holds more than a note: its number, the section it is in, its content without
+    its note, the entries its content holds as TOML array items (none for a section's opening or closing line, none
+    when its content is no TOML), the notes on the lines before it and the note after it."""
 
     number: int
     section: str | None
     content: str
+    entries: list
     notes: list[str] = field(default_factory=list)
     trailing: str = ""
 
 
 def _parse(text: str) -> tuple[list[_Line], list[str]]:
-    """The content lines of `text`, each with its notes, and the notes after the last of them."""
+    """The lines of `text` that hold more than a note, each with its notes, and the notes after the last of them."""
     lines: list[_Line] = []
     pending: list[str] = []
     section = None
     for number, raw in enumerate(text.splitlines(), start=1):
-        if not raw.strip():
+        noted = NOTED.fullmatch(raw)
+        content, note = (noted[1].strip(), noted[2] or "") if noted is not None else (raw.strip(), "")
+        if not content:
+            if note:
+                pending.append(raw)
             continue
-        if raw.lstrip().startswith("#"):
-            pending.append(raw)
-            continue
-        content, separator, note = raw.partition(NOTE)
-        if content in SECTIONS:
-            section = content
-        lines.append(_Line(number, section, content, pending, "#" + note if separator else ""))
+        opened = OPENER.fullmatch(content)
+        if opened is not None:
+            section = opened[1]
+        entries: list = []
+        if opened is None and content != "]":
+            try:
+                entries = tomllib.loads(f"entry = [\n{content}\n]")["entry"]
+            except tomllib.TOMLDecodeError:
+                entries = []
+        lines.append(_Line(number, section, content, entries, pending, note))
         pending = []
     return lines, pending
 
 
-def _key(line: _Line) -> tuple[str, str]:
-    """The line a received line takes its notes from: a section's word; a name; a rule's patterns; a state line's
-    contract and reading; an execution line whole."""
-    if line.content in SECTIONS:
-        return ("section", line.content)
+def _key(line: _Line) -> tuple:
+    """The line a received line takes its notes from: a section's opening line by its word, its closing line by its
+    section; a name; a rule's patterns; a change's contract and reading; an execution line whole, in its section."""
+    opened = OPENER.fullmatch(line.content)
+    if opened is not None:
+        return ("section", opened[1])
+    if line.content == "]":
+        return ("end", line.section)
+    entry = line.entries[0]
     if line.section == "names":
-        return ("names", line.content.split("\t")[0])
+        return ("names", entry[0])
     if line.section == "rules":
-        return ("rules", "\t".join(line.content.split("\t")[:4]))
+        return ("rules", tuple(entry[:-1]))
     if line.section == "state":
-        return ("state", "\t".join(line.content.split("\t")[:2]))
-    return (line.section or "", line.content)
+        return ("state", tuple(entry[:2]))
+    return (line.section, tuple(entry))
+
+
+def _string(value: str) -> str:
+    """`value` as a TOML string: in single quotes, a literal string, which takes a backslash as written; in double
+    quotes, its quotes, backslashes and control characters escaped, when it holds a single quote or a control
+    character."""
+    if NOT_LITERAL.search(value) is None:
+        return f"'{value}'"
+    escaped = ESCAPED.sub(lambda match: {'"': '\\"', "\\": "\\\\"}.get(match[0], f"\\u{ord(match[0]):04x}"), value)
+    return f'"{escaped}"'
+
+
+def _array(fields: Sequence[str | int]) -> str:
+    """An entry of `fields` as a line of the file: indented, each text a string, each count a number, a comma after."""
+    return "  [" + ", ".join(_string(value) if isinstance(value, str) else str(value) for value in fields) + "],"
+
+
+def _readable(value: str) -> str:
+    """`value` with each whole number of `SHORT_FROM` or more written as forge and cast print it, its digits then its
+    short form in brackets, `8711264274495421 [8.711e15]`: its first `SHORT_FIGURES` figures, cut, not rounded, their
+    trailing zeros dropped, and its power of ten. The short form stands alone where it holds every figure, `1e18`,
+    `-2.5e16`."""
+
+    def written(number: re.Match[str]) -> str:
+        whole = int(number[0])
+        if abs(whole) < SHORT_FROM:
+            return number[0]
+        sign, digits = "-" if whole < 0 else "", str(abs(whole))
+        figures = digits[:SHORT_FIGURES].rstrip("0")
+        short = f"{sign}{figures[0]}{'.' if len(figures) > 1 else ''}{figures[1:]}e{len(digits) - 1}"
+        return short if len(digits.rstrip("0")) <= SHORT_FIGURES else f"{sign}{digits} [{short}]"
+
+    return NUMBER.sub(written, value)
 
 
 def _values(readings: list[str]) -> dict[str, str]:
@@ -208,16 +292,17 @@ def render(
     name is taken); the approved file's rules; each reading whose value differs between the two
     points, in the order of its contract and reading as read, and the execution, with every address named, each whole
     number in `placeholders` written as its placeholder in a value at the point checked, in decimal or as a 32-byte
-    word; each revert as the error `errors` has for it (`_decoded`); each line with the notes `approved` holds for it,
+    word; each revert as the error `errors` has for it (`_decoded`); each other number in a value or an execution line
+    as forge prints it (`_readable`); each line with the notes `approved` holds for it,
     or, for a change it holds none for, the config's name `suggestions` gives it (keyed by the contract and reading as
     read). A change so written is taken by the first rule whose four patterns each match its field in full, and left
-    out of the state; each rule is written with the number of changes it took, which `ruled` lists. Each section's
-    word is followed by what its lines' fields hold (`FIELDS`, the execution's from `readings.kinds`), whatever note the
-    approved file holds after it; a section with nothing to describe has its word alone."""
+    out of the state; each rule is written with the number of changes it took, which `ruled` lists. Each kind of
+    execution line follows in a section of its own. Each section's opening line is followed by what its entries' fields
+    hold (`FIELDS`, an execution kind's its own), whatever note the approved file holds after it."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
-    names = [line for line in approved_lines if line.section == "names" and line.content != "names"]
-    name_of = {line.content.split("\t")[1].lower(): line.content.split("\t")[0] for line in names}
+    names = [line.entries[0] for line in approved_lines if line.section == "names" and line.entries]
+    name_of = {address.lower(): name for name, address in names}
     used = set(name_of.values())
     proposed = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
 
@@ -229,7 +314,8 @@ def render(
     ]
 
     added: list[tuple[str, str]] = []
-    for line in [*("\t".join(change) for change in changes), *readings.execution]:
+    executed = [line for kind in readings.execution.values() for line in kind.lines]
+    for line in [*("\t".join(change) for change in changes), *executed]:
         for address in ADDRESS.findall(line):
             if address.lower() in name_of:
                 continue
@@ -260,12 +346,12 @@ def render(
                 )
         return value
 
-    rules = [line for line in approved_lines if line.section == "rules" and line.content != "rules"]
-    patterns = [[re.compile(pattern) for pattern in line.content.split("\t")[:4]] for line in rules]
-    taken: list[list[str]] = [[] for _ in rules]
+    rules = [line.entries[0] for line in approved_lines if line.section == "rules" and line.entries]
+    patterns = [[re.compile(pattern) for pattern in rule[:-1]] for rule in rules]
+    taken: list[list[tuple[str, ...]]] = [[] for _ in rules]
     kept: list[tuple[str, tuple[str, ...]]] = []
     for key, before, after in changes:
-        fields = (*named(key).split("\t", 1), named(before), placed(named(after)))
+        fields = (*named(key).split("\t", 1), _readable(named(before)), _readable(placed(named(after))))
         rule = next(
             (
                 index
@@ -277,52 +363,57 @@ def render(
         if rule is None:
             kept.append((key, fields))
         else:
-            taken[rule].append("\t".join(fields))
-    counted = ["\t".join([*line.content.split("\t")[:4], str(len(took))]) for line, took in zip(rules, taken)]
+            taken[rule].append(fields)
 
     out: list[str] = []
 
-    def emit(key: tuple[str, str], content: str, suggestion: str = "") -> None:
+    def emit(key: tuple, content: str, suggestion: str = "") -> None:
         held = notes.get(key)
         if held is not None and (held.notes or held.trailing):
             out.extend(held.notes)
-            out.append(f"{content}\t{held.trailing}" if held.trailing else content)
+            out.append(f"{content}  {held.trailing}" if held.trailing else content)
             return
-        out.append(f"{content}\t# = {suggestion}" if suggestion else content)
+        out.append(f"{content}  # = {suggestion}" if suggestion else content)
 
-    described = {**FIELDS, "execution": "; ".join(f"{kind}, {fields}" for kind, fields in readings.kinds.items())}
+    described = {**FIELDS, **{word: kind.fields for word, kind in readings.execution.items()}}
 
     def heading(word: str) -> None:
         if word != SECTIONS[0]:
             out.append("")
         held = notes.get(("section", word))
         out.extend(held.notes if held is not None else [])
-        out.append(f"{word}\t# {described[word]}" if described[word] else word)
+        out.append(f"{word} = [  # {described[word]}")
 
     heading("names")
-    for line in names:
-        emit(_key(line), line.content)
-    out.extend(f"{name}\t{address}\t# proposed" for name, address in added)
+    for name, address in names:
+        emit(("names", name), _array((name, address)))
+    out.extend(f"{_array((name, address))}  # proposed" for name, address in added)
+    emit(("end", "names"), "]")
     heading("rules")
-    for line, content in zip(rules, counted):
-        emit(_key(line), content)
+    for rule, took in zip(rules, taken):
+        emit(("rules", tuple(rule[:-1])), _array((*rule[:-1], len(took))))
+    emit(("end", "rules"), "]")
     heading("state")
     for index, (_contract, contracts_changes) in enumerate(groupby(kept, lambda change: change[0].split("\t")[0])):
         if index:
             out.append("")
         for key, fields in contracts_changes:
-            emit(("state", "\t".join(fields[:2])), "\t".join(fields), (suggestions or {}).get(key, ""))
-    heading("execution")
-    for line in readings.execution:
-        emit(("execution", named(line)), named(line))
+            emit(("state", fields[:2]), _array(fields), (suggestions or {}).get(key, ""))
+    emit(("end", "state"), "]")
+    for word, kind in readings.execution.items():
+        heading(word)
+        for line in kind.lines:
+            fields = tuple(_readable(field) for field in named(line).split("\t"))
+            emit((word, fields), _array(fields))
+        emit(("end", word), "]")
     out.extend(end_notes)
 
     listing: list[str] = []
-    for index, (content, took) in enumerate(zip(counted, taken)):
+    for index, (rule, took) in enumerate(zip(rules, taken)):
         if index:
             listing.append("")
-        listing.append(content)
-        listing.extend(took)
+        listing.append("\t".join([*rule[:-1], str(len(took))]))
+        listing.extend("\t".join(fields) for fields in took)
     return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing))
 
 
@@ -339,26 +430,49 @@ def suggestions(before: list[str], after: list[str], config: Mapping[str, str]) 
     return found
 
 
-def problems(approved: str) -> list[str]:
-    """What makes `approved` no approved file: a section missing; a names line that is not a name and an address; a
-    name or an address mapped twice; a rule line that is not four patterns and a count, or whose pattern is no regular
-    expression; a state line that is not a change; an address in the rules, the state or the execution."""
+def _strings(entry: object) -> bool:
+    """Whether `entry` is an array of strings."""
+    return isinstance(entry, list) and all(isinstance(value, str) for value in entry)
+
+
+def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
+    """What makes `approved` no approved file of a check whose execution has `kinds`, each kind's section word to what
+    its fields hold: not TOML, where the parser stopped; a section missing or not the check's; a line that is not one
+    whole entry; a name that is not a name and an address, or a name or an address mapped twice; a rule that is not its
+    four patterns and its count, or whose pattern is no regular expression; a change that is not four strings; an
+    execution line that is not a string for each field its kind names; an address in the rules, the state or the
+    execution. A problem with a line's form quotes the line and says how its entry is written."""
+    try:
+        tomllib.loads(approved)
+    except tomllib.TOMLDecodeError as error:
+        return [f"not TOML: {error}"]
     lines, _ = _parse(approved)
-    found: list[str] = []
-    for section in SECTIONS:
-        if not any(line.content == section for line in lines):
-            found.append(f"no `{section}` section")
+    sections = (*SECTIONS, *kinds)
+    words = {opened[1] for line in lines if (opened := OPENER.fullmatch(line.content)) is not None}
+    found = [
+        f"no `{section}` section: a section is written `{section} = [`, an entry a line, then `]`"
+        for section in sections
+        if section not in words
+    ]
     first_name: dict[str, int] = {}
     first_address: dict[str, int] = {}
     for line in lines:
-        if line.content in SECTIONS:
+        quoted = f"line {line.number}, `{line.content}`"
+        opened = OPENER.fullmatch(line.content)
+        if opened is not None and opened[1] not in sections:
+            found.append(f"{quoted}: no section; the sections are {', '.join(sections)}")
             continue
+        if opened is not None or line.content == "]" or line.section not in sections:
+            continue
+        if len(line.entries) != 1:
+            found.append(f"{quoted}: not one whole entry; each entry is written on a line of its own")
+            continue
+        entry = line.entries[0]
         if line.section == "names":
-            fields = line.content.split("\t")
-            if len(fields) != 2 or not ADDRESS.fullmatch(fields[1]):
-                found.append(f"line {line.number} is not a name and an address")
+            if not (_strings(entry) and len(entry) == 2 and ADDRESS.fullmatch(entry[1])):
+                found.append(f"{quoted}: a name is written ['<name>', '<its address>']")
                 continue
-            name, address = fields
+            name, address = entry
             if name in first_name:
                 found.append(f"line {line.number} names {name} again, which line {first_name[name]} names")
             else:
@@ -368,21 +482,36 @@ def problems(approved: str) -> list[str]:
                 found.append(f"line {line.number} maps {address} again, which line {first} maps")
             continue
         if line.section == "rules":
-            fields = line.content.split("\t")
-            if len(fields) != 5 or not re.fullmatch("[0-9]+", fields[4]):
+            if not (
+                isinstance(entry, list)
+                and len(entry) == len(PATTERNS) + 1
+                and _strings(entry[:-1])
+                and type(entry[-1]) is int
+                and entry[-1] >= 0
+            ):
                 found.append(
-                    f"line {line.number} is not a rule: a pattern for the contract, the reading, the value before and"
-                    " the value after, then a count"
+                    f"{quoted}: a rule is written ['<contract>', '<reading>', '<value before>', '<value after>', "
+                    "<how many changes it took>], each but the count a regular expression"
                 )
-            else:
-                for pattern in fields[:4]:
-                    try:
-                        re.compile(pattern)
-                    except re.error as error:
-                        found.append(f"line {line.number}: `{pattern}` is not a regular expression: {error}")
-        if line.section == "state" and len(line.content.split("\t")) != 4:
-            found.append(f"line {line.number} is not a contract, a reading, its value before and its value after")
-        for address in ADDRESS.findall(line.content):
+                continue
+            entry = entry[:-1]
+            for pattern in entry:
+                try:
+                    re.compile(pattern)
+                except re.error as error:
+                    found.append(f"line {line.number}: `{pattern}` is not a regular expression: {error}")
+        if line.section == "state" and not (_strings(entry) and len(entry) == 4):
+            found.append(
+                f"{quoted}: a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
+            )
+            continue
+        if line.section in kinds:
+            columns = kinds[line.section].split(", ")
+            if not (_strings(entry) and len(entry) == len(columns)):
+                written = ", ".join(f"'<{column}>'" for column in columns)
+                found.append(f"{quoted}: a line of `{line.section}` is written [{written}]")
+                continue
+        for address in ADDRESS.findall("\t".join(entry)):
             found.append(
                 f"line {line.number} holds the address {address}: an approved file writes each address as its name"
             )
@@ -390,10 +519,10 @@ def problems(approved: str) -> list[str]:
 
 
 class ApprovedFileRefused(Exception):
-    """An approved file `problems` finds fault with."""
+    """An approved file `problems` finds fault with: its path, then each problem on a line of its own."""
 
     def __init__(self, approved: Path, found: list[str]) -> None:
-        super().__init__(f"{approved}: " + "; ".join(found))
+        super().__init__(f"{approved}:\n" + "\n".join(f"  {problem}" for problem in found))
         self.approved = approved
         self.found = found
 
@@ -421,23 +550,24 @@ def verify_check(
     placeholders: Mapping[str, str] | None = None,
     errors: Errors | None = None,
 ) -> None:
-    """Compare the received text of `readings` (`render`) with `approved`, notes and blank lines ignored, first
-    writing `approved` with nothing approved when it does not exist, and writing the changes its rules took to `ruled`.
-    Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are read, and NotApproved on a
-    difference, the received file then left beside it; on a match, a received file an earlier run left is removed."""
+    """Compare the values of the received text of `readings` (`render`) with those of `approved`, first writing
+    `approved` with the check's sections and nothing approved when it does not exist, and writing the changes its rules
+    took to `ruled`. Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are read, and
+    NotApproved on a difference, the received file then left beside it; on a match, a received file an earlier run
+    left is removed."""
     if ".approved." not in approved.name:
         raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
     if not approved.exists():
-        approved.write_text(EMPTY)
+        approved.write_text("\n".join(f"{word} = [\n]\n" for word in (*SECTIONS, *readings.execution)))
     held = approved.read_text()
-    found = problems(held)
+    found = problems(held, {word: kind.fields for word, kind in readings.execution.items()})
     if found:
         raise ApprovedFileRefused(approved, found)
     rendered = render(readings, held, proposals, placeholders, errors=errors)
     ruled.write_text(rendered.ruled)
     text = rendered.text
     received = received_path(approved)
-    if [line.content for line in _parse(held)[0]] == [line.content for line in _parse(text)[0]]:
+    if tomllib.loads(held) == tomllib.loads(text):
         received.unlink(missing_ok=True)
         return
     received.write_text(text)

@@ -46,7 +46,7 @@ Upgrade testing has two halves:
   before the activity began. `DeploymentCheckLib.checkAt` reads the
   proxies under a prefix at both blocks, views and storage by layout, and each slot the execution wrote. The
   runner compares the changes between the two blocks, with the execution's transfers, role updates and
-  ether, every address named, with the file a reviewer approved, `<Check>.<folder>.approved.tsv` beside the
+  ether, every address named, with the file a reviewer approved, `<Check>.<folder>.approved.toml` beside the
   check (`bin/check_approval.py`): no expected value is computed in code. The file's rules take the changes their
   patterns match, and only their counts are compared; a fact that needs logic is a forge test's, which the rule's note
   names. Both checks compare each implementation

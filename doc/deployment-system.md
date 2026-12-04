@@ -143,23 +143,30 @@ implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlo
   batch's, recording the slots they wrote and the ether they moved; each slot must hold at the batch's block what
   the replay left in it, or the check stops.
 - **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the changes
-  between the two points, a line per reading whose value differs, with its value at each (`(absent)` where a point
-  has none), and the execution's transfers, role updates and ether, every address written as its name. A view that
-  reverts is written as the error of the check's build (`out/_verify`) its selector names, its static arguments
+  between the two points, an entry a line per reading whose value differs, with its value at each (`(absent)` where
+  a point has none), and the execution's transfers, role updates and ether, every address written as its name. A view
+  that reverts is written as the error of the check's build (`out/_verify`) its selector names, its static arguments
   decoded; other revert data stays in hex. An address the approved file does not name is proposed one, marked
   `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own (`PointCheck.named`,
   written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four hex digits `)`, a
   digit more while that name is taken. It compares the changes with the file a reviewer approved,
-  `<Check>.<folder>.approved.tsv` beside the check, notes and blank lines ignored. Each section's word is followed
-  by a note of what its columns hold, the execution's for each kind of line, written afresh each run, and set apart
-  from the section before by a blank line. A rule in the approved file's `rules` section
-  takes the changes its four patterns match: Python regular expressions for the contract, the reading, the value
-  before and the value after, each matching the whole field as written, the first matching rule taking a change. The
-  changes a rule takes are left out of the comparison; the rule's count of them is compared in their place, and they
-  are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A difference fails the
-  command, prints the unified diff, and leaves `<Check>.<folder>.received.tsv` beside the approved file for the
-  reviewer's diff tool; git ignores it, which `yarn doctor` checks. With no approved file, one is first written with
-  nothing approved, so the first diff is every change. A role update is seen by its `RolesUpdated` log: a holder's
+  `<Check>.<folder>.approved.toml` beside the check: a TOML array for each section, `names`, `rules`, `state`, then
+  one for each kind of execution line the check reads (a batch's `transfers`, `roles` and `ether`; a deploy's none).
+  Every entry is a row of values on a line of its own, ending with a comma, so a line copied whole in a diff tool is a
+  whole entry. A value is in single quotes, a literal string, which takes a backslash as written. A whole number of
+  10,000 or more is written as forge and cast print it, `8711264274495421 [8.711e15]`, the short form alone where it
+  holds every figure, `1e18`; a rule matches that form. The comparison reads
+  the values: notes (`#`), blank lines, spacing and the kind of quote take no part. Each section's opening line is
+  followed by a note naming its columns, written afresh each run, and set apart from the section before by a blank
+  line. A rule in the approved file's `rules` section, `['<contract>', '<reading>', '<before>', '<after>', <count>]`,
+  takes the changes its four patterns match: Python regular expressions, each matching the whole field as written,
+  the first matching rule taking a change. The changes a rule takes are left out of the comparison; the rule's count of them is compared in their
+  place, and they are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A file that is
+  not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted, with how
+  its entry is written. A difference fails the command, prints the unified diff, and leaves
+  `<Check>.<folder>.received.toml` beside the approved file for the reviewer's diff tool; git ignores it, which
+  `yarn doctor` checks. With no approved file, one is first written with nothing approved, so the first diff is every
+  change. A role update is seen by its `RolesUpdated` log: a holder's
   roles are kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
   code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the
