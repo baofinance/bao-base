@@ -13,5 +13,7 @@
   "ruff.path": [
     "bin/ruff"
   ],
-  "ruff.configuration": "pyproject.toml"
+  "ruff.configuration": "pyproject.toml",
+  // taplo's formatting rules: the approved files keep an entry a line
+  "evenBetterToml.taplo.configFile.path": ".taplo.toml"
 }

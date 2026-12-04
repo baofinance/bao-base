@@ -10,8 +10,13 @@ A batch file holds the calls a batch makes, each a target, a value and data. It 
   0xd8e34b0a1d0678cfceff19187e37cd430c51173f18ed9bd251b851f443c11a56, the 29 calls of BTC::stETH's v3 upgrade packed
   through MultiSendCallOnly 1.4.1.
 
-`script_of`, `saved_at`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `transfers` and `role_updates`
-decide without running anything; `head`, `block_transactions` and `receipt` ask the node through cast.
+The block a batch ran in is one its signer acted in. Its signer's count of actions never falls and rises in each such
+block: on a local node its transaction count, as run-batch sends each call from it; on a network its Safe's nonce,
+which each Safe transaction raises by one. So `first_block_above` finds each such block by bisection on that count.
+
+`script_of`, `saved_at`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `first_block_above`, `transfers`
+and `role_updates` decide without running anything; `head`, `block_transactions`, `receipt`, `owner`,
+`transaction_count` and `safe_nonce` ask the node through cast.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +40,9 @@ TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 # keccak256("RolesUpdated(address,uint256)"), the event a contract with roles (BaoRoles) logs at each grant and removal,
 # the holder and the roles it has after it indexed
 ROLES_UPDATED = "0x715ad5ce61fc9595c7b415289d59cf203f23a94fa06f04af7e489a0a76e1fe26"
+# The selectors of `owner()`, which a batch's first target answers with its signer, and a Safe's `nonce()`
+_OWNER = "0x8da5cb5b"
+_NONCE = "0xaffed0e0"
 
 # What the fields of a line `transfers` writes hold, in order
 TRANSFER_FIELDS = "token, from, to, amount in wei"
@@ -133,6 +142,19 @@ def execution(transactions: list[dict], calls: list[Call]) -> list[str] | None:
     return None
 
 
+def first_block_above(count: Callable[[int], int], above: int, low: int, high: int) -> int:
+    """The first block after `low`, to `high`, at which `count`, a number no later block has less of, is more than
+    `above`, found by bisection: `count` is at most `above` at `low` and more at `high`, which bisection does not
+    read."""
+    while high - low > 1:
+        middle = (low + high) // 2
+        if count(middle) > above:
+            high = middle
+        else:
+            low = middle
+    return high
+
+
 def transfers(receipts: list[dict]) -> list[str]:
     """The ERC-20 `Transfer` logs of `receipts`, in order, a line each, its fields `TRANSFER_FIELDS`, tab-separated."""
     lines = []
@@ -181,3 +203,24 @@ def block_transactions(node: str, block: int) -> list[dict]:
 def receipt(node: str, transaction: str) -> dict:
     """The receipt of `transaction` on `node`."""
     return _rpc(node, "eth_getTransactionReceipt", transaction)  # type: ignore[return-value]
+
+
+def _call(node: str, contract: str, selector: str, block: int) -> int:
+    """The word `contract` answers the view `selector` with, at block `block` of `node`, as a number."""
+    answer = _rpc(node, "eth_call", json.dumps({"to": contract, "data": selector}), hex(block))
+    return int(answer, 16)  # type: ignore[arg-type]
+
+
+def owner(node: str, contract: str, block: int) -> str:
+    """The address `owner()` of `contract` answers at block `block` of `node`."""
+    return f"0x{_call(node, contract, _OWNER, block):040x}"
+
+
+def transaction_count(node: str, address: str, block: int) -> int:
+    """How many transactions `address` has sent by block `block` of `node`."""
+    return int(_rpc(node, "eth_getTransactionCount", address, hex(block)), 16)  # type: ignore[arg-type]
+
+
+def safe_nonce(node: str, safe: str, block: int) -> int:
+    """The nonce of the Safe `safe` at block `block` of `node`: how many Safe transactions it has executed."""
+    return _call(node, safe, _NONCE, block)

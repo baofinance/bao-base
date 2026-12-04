@@ -1,9 +1,0 @@
-#!/usr/bin/env python3
-"""`rehearse <Script> --salt <salt> --network <net> [<forge arguments>]`: a script's deploy and batches run and checked
-on the local node, in one command. The command is rehearsal's, which says what it does."""
-
-import sys
-
-from rehearsal import main
-
-sys.exit(main(sys.argv[1:]))

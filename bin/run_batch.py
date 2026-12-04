@@ -27,18 +27,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import anvil_fork
+import bao_base_run
 
 RPC = "local"
-# bao-base's command runner, which the check a landed batch names is run through
-BAO_BASE_RUN = Path(__file__).resolve().parent.parent / "run"
 
 
 @dataclass(frozen=True)
@@ -232,9 +229,7 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
     calls = "1 call" if count == 1 else f"{count} calls"
     print(f"  COMPLETE: block {block} holds the batch's {calls}", file=sys.stderr)
     print(f"  Transactions: {','.join(transactions)}", file=sys.stderr)
-    run = os.path.relpath(BAO_BASE_RUN)
-    run = run if os.sep in run else f".{os.sep}{run}"
     check = ["verify-batch", str(batch.path), "--network", network, "--local", "--block", str(block)]
-    print(f"  Its check:    {run} {shlex.join(check)}", file=sys.stderr)
+    print(f"  Its check:    {bao_base_run.typed(check)}", file=sys.stderr)
     print(rule, file=sys.stderr)
     return block

@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
@@ -45,6 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import anvil_fork
+import bao_base_run
 from forge_config import forge_config
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
@@ -57,9 +57,6 @@ BAO_FACTORY = "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458"
 # an operator for (a year, far longer than a local node lives).
 LOCAL_OWNER_FUNDING_WEI = "1000000000000000000"
 LOCAL_OPERATOR_SECONDS = 365 * 24 * 60 * 60
-
-# bao-base's command runner: the next step a local run names is its run-batch.
-BAO_BASE_RUN = Path(__file__).resolve().parent.parent / "run"
 
 # Safe rejects a longer description, so an over-long one is truncated rather than failing the batch
 # at the end of a deployment.
@@ -457,12 +454,10 @@ def main(argv: list[str]) -> list[Path]:
         print("\n  Saved by a dry run, for review: nothing was deployed", file=sys.stderr)
         print("\n".join(f"    {file}" for file in files), file=sys.stderr)
     if files and invocation.broadcast and invocation.local:
-        run = os.path.relpath(BAO_BASE_RUN)
-        run = run if os.sep in run else f".{os.sep}{run}"
         print("\n  Next, on the node, as each batch's signer, in this order:", file=sys.stderr)
         for file in files:
             print(
-                f"    {run} {shlex.join(['run-batch', file, '--network', invocation.network, '--local'])}",
+                f"    {bao_base_run.typed(['run-batch', file, '--network', invocation.network, '--local'])}",
                 file=sys.stderr,
             )
     if files and invocation.broadcast and not invocation.local:

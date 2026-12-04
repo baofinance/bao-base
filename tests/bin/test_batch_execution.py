@@ -108,6 +108,45 @@ def test_head_is_the_nodes_latest_block_number(monkeypatch):
     assert asked == [["cast", "rpc", "eth_blockNumber", "--rpc-url", "local"]]
 
 
+# The signer's readings ask the node at the block given: owner() and a Safe's nonce() by eth_call, their selectors as
+# `cast sig` gives them, the transaction count by eth_getTransactionCount.
+def test_the_signers_readings_ask_the_node_at_the_block(monkeypatch):
+    asked = []
+    answers = iter(['"0x' + "00" * 12 + "99" * 20 + '"\n', '"0x9f"\n', '"0x' + "00" * 31 + '07"\n'])
+
+    def answer(command, **_):
+        asked.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=next(answers), stderr="")
+
+    monkeypatch.setattr(batch_execution.subprocess, "run", answer)
+
+    assert batch_execution.owner("local", TARGET, 101) == "0x" + "99" * 20
+    assert batch_execution.transaction_count("local", SENDER, 101) == 159
+    assert batch_execution.safe_nonce("mainnet", SENDER, 101) == 7
+    assert asked == [
+        ["cast", "rpc", "eth_call", json.dumps({"to": TARGET, "data": "0x8da5cb5b"}), "0x65", "--rpc-url", "local"],
+        ["cast", "rpc", "eth_getTransactionCount", SENDER, "0x65", "--rpc-url", "local"],
+        ["cast", "rpc", "eth_call", json.dumps({"to": SENDER, "data": "0xaffed0e0"}), "0x65", "--rpc-url", "mainnet"],
+    ]
+
+
+# The first block after `low`, to `high`, at which a count that never falls passes the one given, found by bisection:
+# with no block between the two, one, and many, wherever the count rises, reading no more blocks than bisection needs.
+@pytest.mark.parametrize(
+    "low, high, rise, reads",
+    [(10, 11, 11, 0), (10, 12, 11, 1), (10, 12, 12, 1), (0, 1000, 1, 10), (0, 1000, 637, 10), (0, 1000, 1000, 10)],
+)
+def test_first_block_above_is_the_first_block_whose_count_passes(low, high, rise, reads):
+    read = []
+
+    def count(block):
+        read.append(block)
+        return 5 + (block >= rise)
+
+    assert batch_execution.first_block_above(count, 5, low, high) == rise
+    assert len(read) <= reads
+
+
 # ── the Safe's form ───────────────────────────────────────────────────────────────────────────────
 
 

@@ -56,8 +56,9 @@ Upgrade testing has two halves:
   `script/verify/README.md` gives the steps): `run-script ... --broadcast` deploys and saves the batch,
   executing nothing; `verify-script` checks the deploy at the head, or at `--block <n>`, the block the deploy left
   the node at; the signers execute the batch (`run-batch` on a local node); `verify-batch <file> --block <n>` checks
-  it. On a local node `rehearse` runs the four in one command, not again what the node holds. Output goes in `--out`,
-  by default `tmp/verify/<check>/`; tee each command's output.
+  it. `run-and-verify` runs the four in one command, `--local` the same difference, not again what the node holds; on
+  mainnet it stops at each batch the signers have not executed. Output goes in `--out`, by default
+  `tmp/verify/<check>/`; tee each command's output.
 
 ## Tests verify intended behavior
 A test verifies what the code is supposed to do. Open each test with a comment saying which behavior.

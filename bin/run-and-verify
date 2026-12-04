@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""`run-and-verify <Script> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [<forge
+arguments>]`: a script's deploy, its batches and their checks, in order, on the local node or on the network, in one
+command. The command is run_and_verify's, which says what it does."""
+
+import sys
+
+from run_and_verify import main
+
+sys.exit(main(sys.argv[1:]))

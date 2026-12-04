@@ -127,14 +127,20 @@ which the check replays. The listing, forge's results and the checks' readings g
 by default `tmp/verify/<check>/`.
 The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
-`rehearse <Script> --salt <salt> --network <net> [<forge arguments>]` runs the four on the local node, in one command:
-the deploy, broadcast; its check at the block it left the node at; then each batch the deploy saved, in order, and its
-check at the block it landed in. The forge arguments go to both checks. A failed deploy or batch stops it; a failed
-check does not, so one run leaves both received files to review. It ends with each step's result, and fails when any
-step did. What the node holds already is not run again, read from the node: the deploy, when it holds a receipt of each
-transaction forge's record of the script's newest broadcast names (a deploy that sent none is run again); a batch, when
-a block after the deploy's holds its execution. So a second run after approving the received files runs the checks
-alone.
+`run-and-verify <Script> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [<forge
+arguments>]` runs the four in one command, on the local node with `--local`: the deploy; its check at the deploy's
+block; then each batch the deploy saved, in order, and its check at the block it landed in. On the local node run-batch
+executes each batch; on a network the Safe's signers do, so the command stops at the first batch the network does not
+hold, naming the command to run again once they have. Nothing is sent without `--broadcast`: the deploy is a dry run,
+and the command stops after it. The forge arguments go to both checks. Each step's section opens with the command that
+does it alone. A failed deploy or batch stops it; a failed check does not, so one run leaves both received files to
+review. It ends with each step's result, and fails when any step did; a local run ends with the command that does the
+same on the network. What the node holds already is not run again, read from the node: the deploy, when it holds a
+receipt of each transaction of one of forge's records of the script's broadcasts, every record read, as a local run's
+and a network run's share the chain's folder (a deploy that sent none is run again); a batch, when a block after the
+deploy's holds its execution, searched only in the blocks where the batch's signer acts, found by bisection on its
+transaction count on the local node and on its Safe's nonce on a network. So a second run after approving the received
+files, or after the signers executed a batch, runs what is left.
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
