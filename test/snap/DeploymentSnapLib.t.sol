@@ -247,7 +247,7 @@ contract DeploymentSnapLibTest is Test {
     function _read(
         string memory prefix,
         address[] memory extraKnown
-    ) private returns (DeploymentSnapLib.Reading[] memory) {
+    ) private view returns (DeploymentSnapLib.Reading[] memory) {
         return SnapHarness(harness).read(_listing(), prefix, extraKnown);
     }
 
@@ -308,7 +308,7 @@ contract DeploymentSnapLibTest is Test {
 
     // ── the proxies read ──────────────────────────────────────────────────────────────────────────
 
-    function test_readsEveryProxyUnderThePrefixAndNoOther() public {
+    function test_readsEveryProxyUnderThePrefixAndNoOther() public view {
         // The prefix picks the proxies by their key: both GOLD proxies are read, and SILVER's is not.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
 
@@ -344,7 +344,7 @@ contract DeploymentSnapLibTest is Test {
         );
     }
 
-    function test_eachReadingSaysWhetherItIsAViewsAnswer() public {
+    function test_eachReadingSaysWhetherItIsAViewsAnswer() public view {
         // A view's answer is marked, with no argument and at a known address. An account fact, the implementation, a
         // value at a fixed slot and a mapping's entry are not.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
@@ -363,7 +363,7 @@ contract DeploymentSnapLibTest is Test {
 
     // ── views ─────────────────────────────────────────────────────────────────────────────────────
 
-    function test_readsEachViewDecodedByItsKind() public {
+    function test_readsEachViewDecodedByItsKind() public view {
         // Each output decoded by its kind; strings quoted, their quotes and control characters escaped; several
         // outputs in brackets.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
@@ -379,7 +379,7 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", "nothing()"), "()");
     }
 
-    function test_aRevertIsTheAnswer() public {
+    function test_aRevertIsTheAnswer() public view {
         // A view that reverts is read as its revert data: it is the contract's answer at that block.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
 
@@ -389,7 +389,7 @@ contract DeploymentSnapLibTest is Test {
         );
     }
 
-    function test_rawOutputsAndShortAnswersAreHex() public {
+    function test_rawOutputsAndShortAnswersAreHex() public view {
         // An output that is not elementary is read as the answer's bytes; so is an answer shorter than its outputs,
         // marked as such.
         uint256[] memory values = new uint256[](2);
@@ -402,7 +402,7 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", "short()"), "0x11223344 (not its declared outputs)");
     }
 
-    function test_readsEachAddressViewAtEveryKnownAddress() public {
+    function test_readsEachAddressViewAtEveryKnownAddress() public view {
         // The known addresses are the proxies under the prefix, then each extra one not among them: none, one, two,
         // and one that is a proxy, read once; then the two addresses the views with no argument return.
         address[] memory one = new address[](1);
@@ -427,7 +427,7 @@ contract DeploymentSnapLibTest is Test {
         }
     }
 
-    function test_readsAddressViewsAtEachAddressANoArgumentViewReturns() public {
+    function test_readsAddressViewsAtEachAddressANoArgumentViewReturns() public view {
         // The views with no argument add each address they return to the known ones: none, the one token() returns,
         // and with pair() a second among its outputs; an address already known is read once.
         string memory balanceOf = _view("balanceOf(address)", SnapTarget.balanceOf.selector, "address", "uint");
@@ -514,7 +514,7 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", string.concat("slot ", vm.toString(unnamed))), vm.toString(word));
     }
 
-    function test_aWrittenSlotALayoutNamesIsNotReadAgain() public {
+    function test_aWrittenSlotALayoutNamesIsNotReadAgain() public view {
         // A written slot that a field names, that an entry names at a known address, or that is the implementation
         // slot, is read by its name only.
         address[] memory one = new address[](1);
@@ -561,7 +561,7 @@ contract DeploymentSnapLibTest is Test {
         SnapHarness(harness).fieldValue(noFields, pool, "SnapTarget", "count");
     }
 
-    function test_readsEntriesOfAnAddressKeyedMappingOnly() public {
+    function test_readsEntriesOfAnAddressKeyedMappingOnly() public view {
         // A mapping keyed by anything but an address, and a mapping through two keys, have no known keys to read at.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
 
@@ -584,7 +584,7 @@ contract DeploymentSnapLibTest is Test {
         SnapHarness(harness).read(listing, "GOLD::", extraKnown);
     }
 
-    function test_aTypeTheBuildLacksIsReadForItsAccountFactsAndImplementationOnly() public {
+    function test_aTypeTheBuildLacksIsReadForItsAccountFactsAndImplementationOnly() public view {
         // A type the build lacks (a pauser no longer in the source) has no view and no layout in the listing: its
         // proxy is read for its account facts and the implementation its slot holds, and nothing more.
         string memory listing = string.concat(_proxies(), "absent\tSnapTarget\n");

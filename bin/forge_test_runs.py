@@ -509,9 +509,7 @@ def _approve(
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
         missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
         if missing:
-            print(
-                f"❌ {check}: no {' or '.join(missing)}, which a check writes beside its readings", file=sys.stderr
-            )
+            print(f"❌ {check}: no {' or '.join(missing)}, which a check writes beside its readings", file=sys.stderr)
             status = 1
             continue
         number, time = (check / "after-block.tsv").read_text().split()

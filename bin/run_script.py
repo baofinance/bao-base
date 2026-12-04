@@ -335,9 +335,7 @@ def main(argv: list[str]) -> list[Path]:
         if refusal is not None:
             sys.exit(refusal)
         anvil_fork.stamp_blocks_apart("local")
-        print(
-            f"  Local node: each new block is stamped {anvil_fork.BLOCK_SECONDS} s after the last", file=sys.stderr
-        )
+        print(f"  Local node: each new block is stamped {anvil_fork.BLOCK_SECONDS} s after the last", file=sys.stderr)
         # BaoFactory's owner pays for what is sent as it on the node: the operator grant below, and any
         # batch it signs. It is the owner the node's factory answers. It is funded by a transfer from the
         # node's first account, a transaction in a block of its own: a cheat such as anvil_setBalance

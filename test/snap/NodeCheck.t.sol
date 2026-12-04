@@ -5,7 +5,6 @@ import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
 import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
-import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 import {NodeCheck} from "@bao-script/snap/NodeCheck.sol";
 import {CoverageSkipLib} from "@bao-test/snap/fixtures/CoverageSkipLib.sol";

@@ -173,10 +173,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// active before.
     function _replay(
         address[] memory on
-    )
-        internal
-        returns (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, EtherMoved[] memory moved)
-    {
+    ) internal returns (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, EtherMoved[] memory moved) {
         uint256 back = vm.activeFork();
         bytes32[] memory hashes = _executionTransactions();
         vm.createSelectFork(_node(), _batchBlock() - 1);

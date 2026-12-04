@@ -376,7 +376,13 @@ def test_a_hash_inside_a_value_does_not_start_a_note():
 def test_a_whole_number_is_written_short_where_exact_and_as_forge_prints_it_otherwise():
     changes = [
         ("ratio", "1000000000000000000000000000000000000", "1000000000000000000", "1e36", "1e18"),
-        ("price", "8711264274495421", "999999000000000000", "8711264274495421 [8.711e15]", "999999000000000000 [9.999e17]"),
+        (
+            "price",
+            "8711264274495421",
+            "999999000000000000",
+            "8711264274495421 [8.711e15]",
+            "999999000000000000 [9.999e17]",
+        ),
         ("incentive", "10000", "-25000000000000000", "1e4", "-2.5e16"),
         ("count", "9999", "-9999", "9999", "-9999"),
         ("held", "371005", "220000000000000", "371005 [3.71e5]", "2.2e14"),
@@ -487,7 +493,10 @@ def test_a_revert_is_written_as_its_error_with_its_arguments_decoded():
 
     assert _section(text, "state") == [
         _entry(
-            "minter", "collateralRatio()", "7", "reverted StaleFeedData(anchor, 1796238635 [1.796e9], <block time>, 3600)"
+            "minter",
+            "collateralRatio()",
+            "7",
+            "reverted StaleFeedData(anchor, 1796238635 [1.796e9], <block time>, 3600)",
         )
     ]
 
@@ -638,9 +647,7 @@ def test_the_first_rule_that_matches_takes_a_change():
 # A rule carries its notes, before its line and after it, whatever its count.
 def test_a_rule_carries_its_notes_whatever_its_count():
     rule = ("minter", r"balanceOf\(.*\)", ".*", "0")
-    approved = _with(
-        NAMES_ONLY, "rules", "  # each balance emptied", _rule(*rule, 1) + "  # test_emptiesEveryBalance"
-    )
+    approved = _with(NAMES_ONLY, "rules", "  # each balance emptied", _rule(*rule, 1) + "  # test_emptiesEveryBalance")
     text = check_approval.render(
         _readings(
             [f"{MINTER}\tbalanceOf(a)\t5", f"{MINTER}\tbalanceOf(b)\t3"],
@@ -705,9 +712,7 @@ def test_a_changed_line_whose_value_the_config_names_gets_that_note():
         config={"4": "ConfigX.fee()", "5": "ConfigX.ratio()", "0": "ConfigX.zero()", "7": "ConfigX.limit()"},
     )
     text = check_approval.render(
-        _readings(
-            [*before, f"{MINTER}\tpeggedTokenBalance()\t5"], [*after, f"{MINTER}\tpeggedTokenBalance()\t7"]
-        ),
+        _readings([*before, f"{MINTER}\tpeggedTokenBalance()\t5"], [*after, f"{MINTER}\tpeggedTokenBalance()\t7"]),
         approved=APPROVED,
         suggestions={**suggestions, f"{MINTER}\tpeggedTokenBalance()": "ConfigX.limit()"},
     ).text

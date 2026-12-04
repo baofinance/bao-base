@@ -164,9 +164,8 @@ def test_a_deploy_run_is_checked_at_the_block_of_its_last_transaction(monkeypatc
 
     assert run_and_verify.main(NETWORK) == 0
     assert steps.steps()[1] == ("verify-script", *OPTIONS, "--block", "88", "-vv")
-    assert (
-        f"  ✅ run-script {SCRIPT}: deployed, its last transaction in block 88; batches saved: 1"
-        in _summary(capsys.readouterr().err, "mainnet")
+    assert f"  ✅ run-script {SCRIPT}: deployed, its last transaction in block 88; batches saved: 1" in _summary(
+        capsys.readouterr().err, "mainnet"
     )
 
 

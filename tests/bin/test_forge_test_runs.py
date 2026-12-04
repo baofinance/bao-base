@@ -959,9 +959,7 @@ def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
 def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
     approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     approved.parent.mkdir(parents=True)
-    approved.write_text(
-        "names = [\n]\nrules = [\n  ['GOLD::pool', '.*', '.*', '.*', 2],\n]\nstate = [\n]\n"
-    )
+    approved.write_text("names = [\n]\nrules = [\n  ['GOLD::pool', '.*', '.*', '.*', 2],\n]\nstate = [\n]\n")
 
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
