@@ -14,6 +14,13 @@
     "bin/ruff"
   ],
   "ruff.configuration": "pyproject.toml",
-  // taplo's formatting rules: the approved files keep an entry a line
-  "evenBetterToml.taplo.configFile.path": ".taplo.toml"
+  // taplo's formatting, which Even Better TOML applies on save: a check's approved file, and the received file beside
+  // it, keep the layout bin/check_approval.py writes and reads, an entry a line. `yarn doctor` checks each project's
+  // settings give the same rules.
+  "evenBetterToml.rules": [
+    {
+      "include": ["**/*.approved.toml", "**/*.received.toml"],
+      "formatting": { "array_auto_expand": false, "array_auto_collapse": false, "align_comments": false }
+    }
+  ]
 }

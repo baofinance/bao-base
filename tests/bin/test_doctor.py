@@ -2208,7 +2208,7 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
     found = {check.name: check.problems for check in doctor.build_checks(project, [], [], unused_files=False)}
 
     assert found["workflows copied from bao-base match their originals"] == []
-    assert found[".vscode/settings.json uses bao-base's ruff"] == []
+    assert found[".vscode/settings.json uses bao-base's ruff and taplo rules"] == []
     assert found["ruff's settings extend bao-base's"] == []
     endpoints = "\n".join(found["every endpoint a fork names is in foundry.toml"])
     assert 'lib/bao-base/test/BaoForkTest.sol:1  "fixture-endpoint"' in endpoints, endpoints
@@ -2231,11 +2231,33 @@ def test_a_project_declaring_no_bao_base_is_told_so_by_each_check_that_compares_
 
     for name in (
         "workflows copied from bao-base match their originals",
-        ".vscode/settings.json uses bao-base's ruff",
+        ".vscode/settings.json uses bao-base's ruff and taplo rules",
         "ruff's settings extend bao-base's",
     ):
         assert len(found[name]) == 1 and found[name][0].startswith(_NO_BAO_BASE), (name, found[name])
     assert found["every endpoint a fork names is in foundry.toml"] == []
+
+
+# The editor settings give Even Better TOML bao-base's taplo rules, `evenBetterToml.rules`, as they give it bao-base's
+# ruff settings: the same value as bao-base's own settings. A project without the setting, or with other rules, is told
+# which, and what bao-base's are.
+def test_the_editor_settings_give_bao_bases_taplo_rules(tmp_path):
+    key = "evenBetterToml.rules"
+    rules = [{"include": ["**/*.approved.toml"], "formatting": {"array_auto_expand": False}}]
+    other = [{"include": ["**/*.approved.toml"], "formatting": {"array_auto_expand": True}}]
+    project = tmp_path / "project"
+    bao_base = project / "lib" / "bao-base"
+    python = {"[python]": {"editor.defaultFormatter": "charliermarsh.ruff"}}
+    _write_files(bao_base, {".vscode/settings.json": json.dumps({**python, "ruff.path": ["bin/ruff"], key: rules})})
+    ruff = {**python, "ruff.path": ["lib/bao-base/bin/ruff"]}
+
+    for setting, expected in (
+        ({key: rules}, []),
+        ({}, [f'"{key}" is not set, but bao-base has {rules!r}']),
+        ({key: other}, [f'"{key}" is {other!r}, but bao-base has {rules!r}']),
+    ):
+        _write_files(project, {".vscode/settings.json": json.dumps({**ruff, **setting})})
+        assert doctor.vscode_settings_problems(project, bao_base) == expected, setting
 
 
 # ── -C/--root: doctor checks a dependency as a project of its own ──────────────────────────────────────
