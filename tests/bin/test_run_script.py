@@ -378,9 +378,10 @@ class _Forge:
     optionally writes the `.pending` file, as the real one does through the Solidity script, so a test can drive
     promote-and-discard through `main` rather than around it, and saves a batch file for each of `batches`, in that
     order, as the script's flushes would. `forge config --json` answers the broadcast folder `broadcast_folder`. With
-    `recorded`, the script's run writes forge's record of the transactions it sent and of the libraries it linked,
-    `linked`, as forge does: `run-latest.json` and a copy named for the run's time, under `dry-run/` for a run that
-    does not broadcast."""
+    `recorded`, the script's run writes forge's record of the transactions it sent, of the receipts it holds of them,
+    `receipts` (each one's status by hash, none for a hash it lacks; by default each mined, `0x1`), and of the libraries
+    it linked, `linked`, as forge does: `run-latest.json` and a copy named for the run's time, under `dry-run/` for a
+    run that does not broadcast."""
 
     def __init__(self):
         self.calls = []
@@ -395,6 +396,7 @@ class _Forge:
         self.batches = ()
         self.broadcast_folder = "broadcast"
         self.recorded = None
+        self.receipts = None
         self.linked = ()
         self.git_status = ""
         self.without_code = set()
@@ -444,9 +446,11 @@ class _Forge:
             folder = folder if "--broadcast" in command else folder / "dry-run"
             folder.mkdir(parents=True, exist_ok=True)
             written = int(time.time() * 1000)
+            receipts = self.receipts if self.receipts is not None else {sent: "0x1" for sent in self.recorded}
             record = json.dumps(
                 {
                     "transactions": [{"hash": sent} for sent in self.recorded],
+                    "receipts": [{"transactionHash": sent, "status": status} for sent, status in receipts.items()],
                     "libraries": list(self.linked),
                     "timestamp": written,
                 }
@@ -590,6 +594,52 @@ def test_a_failed_run_leaves_its_batches_out_of_the_batch_folder(project, tmp_pa
     assert not folder.exists()
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
     assert [file.name for file in pending.iterdir()] == [f"Deploy_Thing_mainnet_{timestamp}_GOLD@harbor_multisig.json"]
+
+
+# A run whose forge fails once every transaction it broadcast is mined, as when verifying the contracts on the explorer
+# fails, has deployed: its state is promoted and its batches moved into the batch folder, as a run's that succeeds. It
+# still exits non-zero.
+def test_a_run_forge_fails_after_its_broadcast_is_mined_keeps_its_state_and_batches(project, tmp_path):
+    pending, final = _state_files(tmp_path)
+    pending_batches, folder = _batch_folders(tmp_path)
+    project.returncode = 1
+    project.pending_written = "deployed"
+    project.batches = ("SILVER@harbor_multisig",)
+    project.recorded = ("0xaa", "0xbb")
+
+    with pytest.raises(SystemExit) as raised:
+        _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    assert raised.value.code == 1
+    assert final.read_text() == "deployed"
+    assert not pending.exists()
+    timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
+    assert [file.name for file in folder.iterdir()] == [f"Deploy_Thing_mainnet_{timestamp}_SILVER@harbor_multisig.json"]
+    assert not pending_batches.exists()
+
+
+# A run whose forge fails before every transaction it broadcast is mined keeps its state and batches pending, as any
+# failed run: forge holds no receipt of a transaction, or holds one of a transaction that reverted.
+@pytest.mark.parametrize("receipts", [{"0xaa": "0x1"}, {"0xaa": "0x1", "0xbb": "0x0"}], ids=["unmined", "reverted"])
+def test_a_run_forge_fails_before_its_broadcast_is_mined_keeps_its_state_and_batches_pending(
+    project, tmp_path, receipts
+):
+    pending, final = _state_files(tmp_path)
+    pending_batches, folder = _batch_folders(tmp_path)
+    project.returncode = 1
+    project.pending_written = "partial"
+    project.batches = ("SILVER@harbor_multisig",)
+    project.recorded = ("0xaa", "0xbb")
+    project.receipts = receipts
+
+    with pytest.raises(SystemExit) as raised:
+        _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    assert raised.value.code == 1
+    assert (pending.read_text(), final.exists(), folder.exists()) == ("partial", False, False)
+    timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
+    names = [file.name for file in pending_batches.iterdir()]
+    assert names == [f"Deploy_Thing_mainnet_{timestamp}_SILVER@harbor_multisig.json"]
 
 
 def test_a_stale_pending_batch_folder_is_removed_before_forge_runs(project, tmp_path):

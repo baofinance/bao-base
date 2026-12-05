@@ -38,7 +38,9 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
     is the newest of forge's records of the script's broadcasts whose every transaction the node holds a receipt of,
     each record read; its batch files are the script's in the node's batch folder, of the newest save time after
     forge's previous record of the script, a broadcast or a dry run, and not after this one: its own run's, none when
-    its run saved none. A script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its deploy
+    its run saved none. Its run's batches in the pending batch folder, where run-script leaves a failed run's, stop the
+    run, naming the moves that keep them and the pending state file, as run-script keeps a run's that deployed; nothing
+    is moved. A script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its deploy
     is its newest save in the node's batch folder, at the block stamped with the time the save's batches were built at,
     their createdAt; a save whose batches differ in that time, or whose time no block is stamped with, stops the run.
     None when there is none: forge recorded no broadcast of the script, or each record names no transaction, or one the
@@ -46,6 +48,7 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
     node = "local" if local else network
     folder = Path(forge_config(Path.cwd())["broadcast"]) / f"{script}.s.sol"
     batches = (Path("deployments") / "local" / network if local else Path("deployments") / network) / "batch"
+    pending = batches.with_name("batch.pending")
     times = {
         file: batch_execution.saved_at(file)
         for file in batches.glob("*.json")
@@ -99,6 +102,23 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
         since = datetime.fromtimestamp(previous / 1000, timezone.utc)
         run = max((time for time in times.values() if since < time <= recorded), default=None)
         saved = sorted((file for file, time in times.items() if time == run), key=lambda file: file.stat().st_mtime_ns)
+        left = sorted(
+            file
+            for file in pending.glob("*.json")
+            if batch_execution.script_of(file) == script and since < batch_execution.saved_at(file) <= recorded
+        )
+        if left:
+            states = sorted(batches.parent.glob("*.state.json.pending"))
+            moves = [
+                *(f"mv {file} {batches}/" for file in left),
+                *(f"mv {state} {state.with_suffix('')}" for state in states),
+                f"rmdir {pending}",
+            ]
+            sys.exit(
+                f"❌ {path}, the deploy the node holds, has the batches its run saved in {pending}, where run-script "
+                "leaves a failed run's; every transaction of the deploy is mined, so the run deployed. Once checked, "
+                "keep them as run-script keeps a run's that deployed:\n" + "\n".join(f"  {move}" for move in moves)
+            )
         how = (
             f"{path}, the newest of forge's {len(records)} records of the script's broadcasts whose every transaction "
             f"the node holds a receipt of, the last in block {block}"

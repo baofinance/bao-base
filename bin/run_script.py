@@ -4,7 +4,9 @@
 Runs a Solidity script with standardised environment and forge arguments: it resolves the network to
 an RPC URL and chain id, hands the script its deployment state files, and promotes or discards the
 pending state depending on whether the run broadcast. The script saves its batches in a pending folder,
-which the runner moves into the batch folder when the run succeeds: a failed run leaves no batch there.
+which the runner moves into the batch folder when the run deploys: when forge succeeds, or when it fails once every
+transaction it broadcast is mined with success, as when verifying on the explorer fails; the run then still fails. Any
+other failed run leaves no batch there.
 The script runs with forge's gas plus what memory up to forge's memory limit costs, so the memory
 limit, not the gas, bounds its memory.
 
@@ -432,13 +434,29 @@ def main(argv: list[str]) -> list[Path]:
     # forge stamps its record of the run with the wall-clock time it wrote it
     since_ms = int(time.time() * 1000)
     completed = subprocess.run(command, env={**os.environ, **environment, "FOUNDRY_GAS_LIMIT": str(gas)})
-    if completed.returncode != 0:
+
+    # forge's record of a broadcast: the transactions it sent, and the receipt it holds of each mined. A run whose every
+    # transaction is mined with success has deployed, though forge fails after, as when verifying on the explorer fails.
+    folder = Path(config["broadcast"]) / invocation.script_path.name / chain_id
+    found = this_runs_record(folder, since_ms) if invocation.broadcast else None
+    record = found[1] if found is not None else {"transactions": [], "receipts": []}
+    statuses = {receipt["transactionHash"]: receipt["status"] for receipt in record["receipts"]}
+    mined = bool(record["transactions"]) and all(
+        statuses.get(transaction.get("hash")) == "0x1" for transaction in record["transactions"]
+    )
+    if completed.returncode != 0 and not mined:
         if pending.is_file():
             print(f"  State:      .pending left for debugging at {pending}", file=sys.stderr)
         if pending_batches.is_dir():
             print(f"  Batches:    left for debugging in {pending_batches}", file=sys.stderr)
         _banner(["  FAILED"])
         sys.exit(1)
+    if completed.returncode != 0:
+        print(
+            f"  forge exited {completed.returncode} once every transaction it sent was mined ({found[0]}): the run"
+            " deployed, so its state and batches are kept",
+            file=sys.stderr,
+        )
 
     settled = promote_or_discard(pending, final, invocation.broadcast)
     if settled:
@@ -452,14 +470,9 @@ def main(argv: list[str]) -> list[Path]:
             batch.replace(batch_folder / batch.name)
         pending_batches.rmdir()
 
-    # forge's record of a broadcast: the transactions it sent
-    found = None
-    if invocation.broadcast:
-        folder = Path(config["broadcast"]) / invocation.script_path.name / chain_id
-        found = this_runs_record(folder, since_ms)
-
     elapsed = int(time.monotonic() - started)
-    _banner(["  COMPLETE", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
+    failed = f"DEPLOYED, then forge exited {completed.returncode}: see above"
+    _banner([f"  {'COMPLETE' if completed.returncode == 0 else failed}", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
 
     # The transactions this run sent, for a person to look at (`cast receipt`).
     if invocation.broadcast:
@@ -495,4 +508,6 @@ def main(argv: list[str]) -> list[Path]:
     if files and invocation.broadcast and not invocation.local:
         print("\n  Next, for the signers to execute in the Safe app, in this order:", file=sys.stderr)
         print("\n".join(f"    {file}" for file in files), file=sys.stderr)
+    if completed.returncode != 0:
+        sys.exit(1)
     return [Path(file) for file in files]

@@ -59,8 +59,11 @@ them — even while still codeless — exactly as it references its own not-yet-
   `DEPLOY_STATE_FILE_READ` / `DEPLOY_STATE_FILE_WRITE`, and the batch folder from `SAFE_BATCH_DIR`, else
   `DEPLOY_STATE_DIR`'s `batch`, each read through a `virtual` function that a test overrides instead of setting the
   variable. run-script points the script at a `.pending` state file and a `batch.pending` folder. A run that succeeds
-  moves its batches into `batch/`, and a broadcast promotes its state file. A failed run leaves both where they are,
-  for debugging, so none of its batches is taken as a deploy. run-script runs the script with
+  moves its batches into `batch/`, and a broadcast promotes its state file. So does a run whose forge fails once every
+  transaction its record names is mined with success, as when verifying on the explorer fails: it deployed, and it
+  still fails. Any other failed run leaves both where they are, for debugging, so none of its batches is taken as a
+  deploy. A deploy the node holds whose run's batches are in `batch.pending`, as when the run was interrupted after its
+  broadcast, stops verify-script and run-and-verify, naming the moves that keep them. run-script runs the script with
   forge's gas plus what memory up to forge's memory limit costs, so the memory limit bounds the run's memory. A state
   file records the
   implementations, the external libraries they link, and the proxies, each with the commit the run deployed

@@ -178,6 +178,40 @@ def test_deployed_on_a_network_takes_its_batches_from_the_networks_folder(tmp_pa
     assert found.saved == files
 
 
+# A deploy whose run left the batches it saved in the pending batch folder, where run-script leaves a failed run's,
+# stops the run: the message names each pending file, and the moves run-script makes after a run that succeeds, the
+# state file's `.pending` included. Nothing is moved.
+def test_deployed_stops_at_a_deploy_whose_run_left_its_batches_pending(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {"0xa": _receipt(11), "0xb": _receipt(12)})
+    run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+    [left] = _saved(tmp_path, run, "SILVER@harbor_multisig", folder="deployments/mainnet/batch.pending")
+    state = Path("deployments/mainnet/harbor_v1.state.json.pending")
+    (tmp_path / state).write_text("{}")
+
+    with pytest.raises(SystemExit) as raised:
+        script_deploy.deployed(SCRIPT, "mainnet", False)
+
+    lines = str(raised.value.code).splitlines()
+    assert lines[0].startswith(f"❌ {_record_path('1', RECORDED)}"), lines
+    assert lines[1:] == [
+        f"  mv {left} deployments/mainnet/batch/",
+        f"  mv {state} deployments/mainnet/harbor_v1.state.json",
+        "  rmdir deployments/mainnet/batch.pending",
+    ]
+    assert (tmp_path / left).is_file() and (tmp_path / state).is_file()
+
+
+# Batches a later run left pending, a run after the deploy's record that failed, are not the deploy's: the deploy is
+# found as without them.
+def test_deployed_passes_over_batches_a_later_run_left_pending(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {"0xa": _receipt(11), "0xb": _receipt(12)})
+    _saved(tmp_path, LATER, "SILVER@harbor_multisig", folder="deployments/mainnet/batch.pending")
+
+    found, _ = script_deploy.deployed(SCRIPT, "mainnet", False)
+
+    assert (found.record, found.saved) == (_record_path("1", RECORDED), [])
+
+
 def _stamped(monkeypatch, blocks):
     """A node whose blocks stamped with the times `blocks` names are the blocks it maps them to, and no other block has
     a time named here; each node asked is recorded in the list returned."""
