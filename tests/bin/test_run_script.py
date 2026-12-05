@@ -93,6 +93,14 @@ def test_broadcast_adds_slow_and_verify():
     assert {"--broadcast", "--slow", "--verify"} <= set(arguments)
 
 
+# The explorer's verification queue can hold a contract for minutes: forge asks after each 10 seconds, 30 times, up to 5
+# minutes a contract, where its own 5 tries 5 seconds apart gave up on each of a deploy's 4.
+def test_a_broadcast_waits_for_the_explorers_verification_queue():
+    arguments = run_script.forge_arguments(_invocation(broadcast=True))
+    assert _pair_index(arguments, "--retries", "30") >= 0
+    assert _pair_index(arguments, "--delay", "10") >= 0
+
+
 def test_a_local_broadcast_neither_verifies_nor_paces():
     # There is no explorer to verify against on a local node, and no reason to pace transactions for
     # one that mines them instantly.
@@ -100,6 +108,7 @@ def test_a_local_broadcast_neither_verifies_nor_paces():
     assert "--broadcast" in arguments
     assert "--verify" not in arguments
     assert "--slow" not in arguments
+    assert "--retries" not in arguments and "--delay" not in arguments
 
 
 def test_local_impersonates_the_anvil_sender():

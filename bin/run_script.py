@@ -64,6 +64,11 @@ BAO_FACTORY = "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458"
 LOCAL_OWNER_FUNDING_WEI = "1000000000000000000"
 LOCAL_OPERATOR_SECONDS = 365 * 24 * 60 * 60
 
+# How often forge asks the explorer whether a contract it submitted is verified, and how many seconds apart: up to 5
+# minutes a contract. forge's own 5 tries 5 seconds apart gave up on contracts still in the explorer's queue.
+VERIFY_RETRIES = 30
+VERIFY_DELAY_SECONDS = 10
+
 # Safe rejects a longer description, so an over-long one is truncated rather than failing the batch
 # at the end of a deployment.
 MAX_DESCRIPTION = 256
@@ -194,9 +199,10 @@ def forge_arguments(invocation: Invocation) -> list[str]:
     if invocation.broadcast:
         arguments.append("--broadcast")
         # Neither applies locally: there is no explorer to verify against, and no reason to pace
-        # transactions for a node that mines them instantly.
+        # transactions for a node that mines them instantly. The explorer's verification queue can hold a contract for
+        # minutes, so forge asks after each VERIFY_DELAY_SECONDS, VERIFY_RETRIES times, before it gives up on it.
         if not invocation.local:
-            arguments += ["--slow", "--verify"]
+            arguments += ["--slow", "--verify", "--retries", str(VERIFY_RETRIES), "--delay", str(VERIFY_DELAY_SECONDS)]
 
     if invocation.resume:
         arguments.append("--resume")
@@ -471,8 +477,8 @@ def main(argv: list[str]) -> list[Path]:
         pending_batches.rmdir()
 
     elapsed = int(time.monotonic() - started)
-    failed = f"DEPLOYED, then forge exited {completed.returncode}: see above"
-    _banner([f"  {'COMPLETE' if completed.returncode == 0 else failed}", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
+    outcome = f"DEPLOYED, then forge exited {completed.returncode}: see above" if completed.returncode else "COMPLETE"
+    _banner([f"  {outcome}", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
 
     # The transactions this run sent, for a person to look at (`cast receipt`).
     if invocation.broadcast:
