@@ -4,6 +4,7 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Test} from "forge-std/Test.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {ForkBlockRegistry} from "@bao-script/ForkBlockRegistry.sol";
 import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
@@ -27,6 +28,8 @@ import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 ///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
 ///      deterministic address, whatever the node holds there.
 abstract contract NodeCheck is Test, ForkBlockRegistry {
+    using DynamicBufferLib for DynamicBufferLib.DynamicBuffer;
+
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
     /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block checked, the one a batch
     /// ran in, or the one a deploy left the node at when verify-script names one; the parties of a batch's execution,
@@ -209,7 +212,8 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     function replayFailures(
         DeploymentSnapLib.Slot[] memory written,
         bytes32[] memory values
-    ) internal view returns (string memory failures) {
+    ) internal view returns (string memory) {
+        DynamicBufferLib.DynamicBuffer memory failures;
         for (uint256 w = 0; w < written.length; ++w) {
             bytes32 held = vm.load(written[w].account, written[w].slot);
             if (held == values[w]) {
@@ -225,8 +229,9 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
                 ", the chain holds ",
                 vm.toString(held)
             );
-            failures = string.concat(failures, bytes(failures).length == 0 ? "" : "\n", failure);
+            failures.p(bytes(failures.length() == 0 ? "" : "\n"), bytes(failure));
         }
+        return failures.s();
     }
 
     // ── the blocks checked ────────────────────────────────────────────────────────────────────────
@@ -304,7 +309,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         if (written.length == 0) {
             return;
         }
-        string memory report;
+        DynamicBufferLib.DynamicBuffer memory report;
         for (uint256 w = 0; w < written.length; ++w) {
             string memory line = string.concat(
                 "slot ",
@@ -314,9 +319,9 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
                 ": the deploy wrote ",
                 vm.toString(values[w])
             );
-            report = string.concat(report, w == 0 ? "" : "\n", line);
+            report.p(bytes(w == 0 ? "" : "\n"), bytes(line));
         }
-        revert DeployWroteAListedProxy(report);
+        revert DeployWroteAListedProxy(report.s());
     }
 
     /// Checks the batch just after its execution against `comparedWith` of mainnet, the state the batch found, for
@@ -385,7 +390,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(listing);
         DeployedCodeLib.Upgrade[] memory made = DeployedCodeLib.upgrades(batch);
         address[] memory implementations = DeployedCodeLib.installed(batch);
-        string memory failures = "";
+        DynamicBufferLib.DynamicBuffer memory failures;
         for (uint256 i = 0; i < implementations.length; ++i) {
             bool restores = true;
             for (uint256 j = 0; j < made.length; ++j) {
@@ -406,10 +411,10 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
                 ? DeployedCodeLib.failure(implementations[i], contractType, codeOf)
                 : string.concat("the listing names no implementation at ", vm.toString(implementations[i]));
             if (bytes(failure).length != 0) {
-                failures = string.concat(failures, bytes(failures).length == 0 ? "" : "\n", failure);
+                failures.p(bytes(failures.length() == 0 ? "" : "\n"), bytes(failure));
             }
         }
-        return failures;
+        return failures.s();
     }
 
     /// The code at `account` on the node, at the block selected, asked of the node itself: the fork holds forge's own

@@ -180,6 +180,28 @@ def test_the_script_reads_one_state_file_and_writes_its_pending_sibling():
     assert environment["DEPLOY_STATE_FILE_WRITE"] == "/repo/deployments/mainnet/harbor_v1.state.json.pending"
 
 
+def test_the_script_saves_its_batches_in_a_pending_folder():
+    # Beside the batch folder, as the state file's `.pending` is beside it: a batch reaches the folder only when the run
+    # succeeds, so a failed run leaves none for the next run to take as its deploy.
+    environment = run_script.solidity_environment(_invocation(), pathlib.Path("/repo/deployments/mainnet"), NOW, HEAD)
+    assert environment["SAFE_BATCH_DIR"] == "/repo/deployments/mainnet/batch.pending"
+
+
+# forge's defaults, as `forge config --json` gives them: the gas of a script's run, and the memory of one execution.
+FORGE_GAS_LIMIT = 1_073_741_824
+FORGE_MEMORY_LIMIT = 134_217_728
+# The EVM charges 3 gas a word of memory plus the square of the words over 512. 134,217,728 bytes is 4,194,304 words:
+# 3 * 4,194,304 = 12,582,912, and 4,194,304**2 // 512 = 34,359,738,368.
+SCRIPT_GAS_LIMIT = FORGE_GAS_LIMIT + 12_582_912 + 34_359_738_368
+
+
+def test_the_script_gets_forges_gas_and_what_memory_to_its_limit_costs():
+    # Memory alone never runs the script out of gas: forge's memory limit stops it first. Its computation keeps
+    # forge's own budget.
+    config = {"gas_limit": FORGE_GAS_LIMIT, "memory_limit": FORGE_MEMORY_LIMIT}
+    assert run_script.script_gas_limit(config) == SCRIPT_GAS_LIMIT
+
+
 def test_the_network_reaches_the_script_in_its_environment():
     # The default entry point takes the salt alone: the deploy machinery reads the network from the environment.
     environment = run_script.solidity_environment(_invocation(), pathlib.Path("/repo"), NOW, HEAD)
@@ -386,7 +408,15 @@ class _Forge:
         if command[0] == "cast":
             return self._cast(command)
         if command[:2] == ["forge", "config"]:
-            return _Completed(json.dumps({"broadcast": self.broadcast_folder}))
+            return _Completed(
+                json.dumps(
+                    {
+                        "broadcast": self.broadcast_folder,
+                        "gas_limit": FORGE_GAS_LIMIT,
+                        "memory_limit": FORGE_MEMORY_LIMIT,
+                    }
+                )
+            )
         # forge: record whether a stale pending file was still there when it started, then write the
         # one the Solidity script would have written.
         self.forge_environment = kwargs.get("env", {})
@@ -395,7 +425,13 @@ class _Forge:
         if self.pending_written is not None:
             pending.parent.mkdir(parents=True, exist_ok=True)
             pending.write_text(self.pending_written)
-        folder = pathlib.Path(self.forge_environment["DEPLOY_STATE_DIR"]) / "batch"
+        # where the script saves them, as `Deployer._batchDirectory` reads it: SAFE_BATCH_DIR, else the state folder's
+        # batch folder
+        folder = pathlib.Path(
+            self.forge_environment.get(
+                "SAFE_BATCH_DIR", str(pathlib.Path(self.forge_environment["DEPLOY_STATE_DIR"]) / "batch")
+            )
+        )
         name = f"{self.forge_environment['SAFE_BATCH_NAME']}_{self.forge_environment['SAFE_BATCH_TIMESTAMP']}"
         for order, suffix in enumerate(self.batches):
             folder.mkdir(parents=True, exist_ok=True)
@@ -519,6 +555,60 @@ def test_a_dry_run_discards_its_pending_file(project, tmp_path, monkeypatch):
     _invoke("--salt", "harbor_v1", "--network", "mainnet")
     assert not pending.exists()
     assert not final.exists()
+
+
+def _batch_folders(tmp_path):
+    directory = tmp_path / "deployments" / "mainnet"
+    return directory / "batch.pending", directory / "batch"
+
+
+def test_a_successful_run_moves_its_batches_into_the_batch_folder(project, tmp_path):
+    # Each in the order saved, and none left behind.
+    pending, folder = _batch_folders(tmp_path)
+    project.batches = ("seed@harbor_multisig", "configure@harbor_multisig")
+
+    saved = _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
+    assert [tmp_path / file for file in saved] == [
+        folder / f"Deploy_Thing_mainnet_{timestamp}_{batch}@harbor_multisig.json" for batch in ("seed", "configure")
+    ]
+    assert not pending.exists()
+
+
+def test_a_failed_run_leaves_its_batches_out_of_the_batch_folder(project, tmp_path):
+    # A failed run's batch in the folder would be taken as the deploy of a script that sends nothing. It is kept beside
+    # the folder for debugging, as the state file's `.pending` is.
+    pending, folder = _batch_folders(tmp_path)
+    project.returncode = 1
+    project.batches = ("GOLD@harbor_multisig",)
+
+    with pytest.raises(SystemExit) as raised:
+        _invoke("--salt", "harbor_v1", "--network", "mainnet")
+
+    assert raised.value.code == 1
+    assert not folder.exists()
+    timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
+    assert [file.name for file in pending.iterdir()] == [f"Deploy_Thing_mainnet_{timestamp}_GOLD@harbor_multisig.json"]
+
+
+def test_a_stale_pending_batch_folder_is_removed_before_forge_runs(project, tmp_path):
+    # Left by a failed run: moved into the folder by the next run that succeeds, its batch would be taken as that run's.
+    pending, folder = _batch_folders(tmp_path)
+    pending.mkdir(parents=True)
+    stale = "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_GOLD@harbor_multisig.json"
+    (pending / stale).write_text("{}")
+
+    _invoke("--salt", "harbor_v1", "--network", "mainnet")
+
+    assert not (folder / stale).exists()
+    assert not pending.exists()
+
+
+def test_forge_runs_the_script_with_that_gas_limit(project):
+    # The stub's `forge config` answers forge's defaults.
+    _invoke("--salt", "harbor_v1", "--network", "mainnet")
+    assert project.forge_environment["FOUNDRY_GAS_LIMIT"] == str(SCRIPT_GAS_LIMIT)
 
 
 def test_forge_is_told_where_the_state_files_are(project, tmp_path, monkeypatch):

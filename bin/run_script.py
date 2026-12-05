@@ -3,7 +3,10 @@
 
 Runs a Solidity script with standardised environment and forge arguments: it resolves the network to
 an RPC URL and chain id, hands the script its deployment state files, and promotes or discards the
-pending state depending on whether the run broadcast.
+pending state depending on whether the run broadcast. The script saves its batches in a pending folder,
+which the runner moves into the batch folder when the run succeeds: a failed run leaves no batch there.
+The script runs with forge's gas plus what memory up to forge's memory limit costs, so the memory
+limit, not the gas, bounds its memory.
 
 Nothing here is specific to one repo's contracts — a repo adds its own arguments in a thin wrapper
 that delegates here (see harbor's script/deploy, which adds --peg/--collateral). That is why it lives
@@ -26,9 +29,9 @@ commit would hold the code it deploys. From a clean tree the run names its commi
 (`DEPLOY_SOURCE_COMMIT`), which records it on each entry it writes.
 
 The work is split so that what gets run is decided by functions that decide nothing else:
-`forge_arguments`, `forge_command` and `solidity_environment` are pure, take no processes and touch
-no filesystem, so a test asserts the exact command and environment directly. Only `main` runs
-anything.
+`forge_arguments`, `forge_command`, `solidity_environment` and `script_gas_limit` are pure, take no
+processes and touch no filesystem, so a test asserts the exact command and environment directly. Only
+`main` runs anything.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -241,18 +245,28 @@ def solidity_environment(invocation: Invocation, state_dir: Path, now: datetime,
     """The environment the Solidity script reads.
 
     It reads state from one file and writes it to a `.pending` sibling, so that forge's simulation
-    pass cannot pollute the file the broadcast pass reads — see `promote_or_discard`. `commit` is the
-    commit the run deploys from, "" where none holds its code."""
+    pass cannot pollute the file the broadcast pass reads — see `promote_or_discard`. It saves its
+    batches in `batch.pending`, beside the batch folder they move into when the run succeeds. `commit` is
+    the commit the run deploys from, "" where none holds its code."""
     return {
         "NETWORK": invocation.network,
         "DEPLOY_SOURCE_COMMIT": commit,
         "DEPLOY_STATE_DIR": str(state_dir),
         "DEPLOY_STATE_FILE_READ": str(state_dir / f"{invocation.salt}.state.json"),
         "DEPLOY_STATE_FILE_WRITE": str(state_dir / f"{invocation.salt}.state.json.pending"),
+        "SAFE_BATCH_DIR": str(state_dir / "batch.pending"),
         "SAFE_BATCH_NAME": invocation.script_name,
         "SAFE_BATCH_TIMESTAMP": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "SAFE_BATCH_DESCRIPTION": safe_batch_description(invocation),
     }
+
+
+def script_gas_limit(config: dict) -> int:
+    """The gas the script runs with, from forge's configuration `config`: forge's `gas_limit`, plus the gas the EVM
+    charges for memory up to forge's `memory_limit`, 3 a word plus the square of the words over 512. Memory alone never
+    runs the script out of gas: forge's memory limit stops it first. Its computation keeps forge's budget."""
+    words = config["memory_limit"] // 32
+    return config["gas_limit"] + 3 * words + words * words // 512
 
 
 def promote_or_discard(pending: Path, final: Path, broadcast: bool) -> str | None:
@@ -384,6 +398,8 @@ def main(argv: list[str]) -> list[Path]:
             print(f"  Local node: the sender {ANVIL_SENDER} is a BaoFactory operator for a year", file=sys.stderr)
 
     command = forge_command(invocation)
+    config = forge_config(Path.cwd())
+    gas = script_gas_limit(config)
     _banner(
         [
             f"  RUN SCRIPT: {invocation.script_name}",
@@ -394,7 +410,11 @@ def main(argv: list[str]) -> list[Path]:
             f"  Commit:     {commit or 'none: the tree has uncommitted changes'}",
         ]
         + ([f"  Account:    {invocation.account}"] if invocation.account else [])
-        + [f"  forge args: {' '.join(command[5:])}"]
+        + [
+            f"  Gas:        {gas}: forge's {config['gas_limit']}, and memory to its limit, "
+            f"{config['memory_limit']} bytes",
+            f"  forge args: {' '.join(command[5:])}",
+        ]
     )
 
     environment = solidity_environment(invocation, state_dir, now, commit)
@@ -403,14 +423,20 @@ def main(argv: list[str]) -> list[Path]:
     if pending.is_file():
         print("  State:      cleaning up stale .pending from prior run", file=sys.stderr)
         pending.unlink()
+    pending_batches = Path(environment["SAFE_BATCH_DIR"])
+    if pending_batches.is_dir():
+        print(f"  Batches:    cleaning up stale {pending_batches.name} from prior run", file=sys.stderr)
+        shutil.rmtree(pending_batches)
 
     started = time.monotonic()
     # forge stamps its record of the run with the wall-clock time it wrote it
     since_ms = int(time.time() * 1000)
-    completed = subprocess.run(command, env={**os.environ, **environment})
+    completed = subprocess.run(command, env={**os.environ, **environment, "FOUNDRY_GAS_LIMIT": str(gas)})
     if completed.returncode != 0:
         if pending.is_file():
             print(f"  State:      .pending left for debugging at {pending}", file=sys.stderr)
+        if pending_batches.is_dir():
+            print(f"  Batches:    left for debugging in {pending_batches}", file=sys.stderr)
         _banner(["  FAILED"])
         sys.exit(1)
 
@@ -418,10 +444,18 @@ def main(argv: list[str]) -> list[Path]:
     if settled:
         print(f"  State:      {settled}", file=sys.stderr)
 
+    # The batches the run saved, moved into the batch folder, each keeping the time it was saved at
+    batch_folder = state_dir / "batch"
+    if pending_batches.is_dir():
+        batch_folder.mkdir(parents=True, exist_ok=True)
+        for batch in pending_batches.iterdir():
+            batch.replace(batch_folder / batch.name)
+        pending_batches.rmdir()
+
     # forge's record of a broadcast: the transactions it sent
     found = None
     if invocation.broadcast:
-        folder = Path(forge_config(Path.cwd())["broadcast"]) / invocation.script_path.name / chain_id
+        folder = Path(config["broadcast"]) / invocation.script_path.name / chain_id
         found = this_runs_record(folder, since_ms)
 
     elapsed = int(time.monotonic() - started)
@@ -446,7 +480,7 @@ def main(argv: list[str]) -> list[Path]:
     # order the run wrote them. A dry run's can call contracts that were never deployed: they are
     # listed to be read, and no one is told to execute them.
     pattern = f"{invocation.script_name}_{environment['SAFE_BATCH_TIMESTAMP']}_*.json"
-    saved = sorted((state_dir / "batch").glob(pattern), key=lambda path: path.stat().st_mtime_ns)
+    saved = sorted(batch_folder.glob(pattern), key=lambda path: path.stat().st_mtime_ns)
     files = [str(path.relative_to(Path.cwd())) for path in saved]
     if files and not invocation.broadcast:
         print("\n  Saved by a dry run, for review: nothing was deployed", file=sys.stderr)

@@ -2,6 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
+import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {WellKnownAddress} from "@bao-script/deployment/FactoryDeployer.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
@@ -14,6 +15,8 @@ import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 /// execution wrote on one of them that no layout names is read too. It writes the readings at both points and the
 /// block checked to the check's folder, and ends at the point checked.
 library DeploymentCheckLib {
+    using DynamicBufferLib for DynamicBufferLib.DynamicBuffer;
+
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     /// What the execution of the action checked did: the accounts its transfers moved tokens between and whose roles
@@ -67,11 +70,11 @@ library DeploymentCheckLib {
             string.concat(check.folder, "/after-block.tsv"),
             string.concat(vm.toString(block.number), "\t", vm.toString(block.timestamp), "\n")
         );
-        string memory names = "";
+        DynamicBufferLib.DynamicBuffer memory names;
         for (uint256 i = 0; i < check.named.length; ++i) {
-            names = string.concat(names, check.named[i].label, "\t", vm.toString(check.named[i].addr), "\n");
+            names.p(bytes(string.concat(check.named[i].label, "\t", vm.toString(check.named[i].addr), "\n")));
         }
-        vm.writeFile(string.concat(check.folder, "/names.tsv"), names);
+        vm.writeFile(string.concat(check.folder, "/names.tsv"), names.s());
         _write(
             string.concat(check.folder, "/after.tsv"),
             DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference), execution.written)

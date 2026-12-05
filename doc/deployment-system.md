@@ -56,8 +56,13 @@ them — even while still codeless — exactly as it references its own not-yet-
   scripts.
 - **`DeploymentState`** (library) — JSON state files: `load` an existing run's state, `fresh` for a run
   starting from nothing, `save` (atomic write, creating the file's folder). The state file paths come from
-  `DEPLOY_STATE_FILE_READ` / `DEPLOY_STATE_FILE_WRITE`, and the batch folder from `DEPLOY_STATE_DIR`, each read
-  through a `virtual` function that a test overrides instead of setting the variable. A state file records the
+  `DEPLOY_STATE_FILE_READ` / `DEPLOY_STATE_FILE_WRITE`, and the batch folder from `SAFE_BATCH_DIR`, else
+  `DEPLOY_STATE_DIR`'s `batch`, each read through a `virtual` function that a test overrides instead of setting the
+  variable. run-script points the script at a `.pending` state file and a `batch.pending` folder. A run that succeeds
+  moves its batches into `batch/`, and a broadcast promotes its state file. A failed run leaves both where they are,
+  for debugging, so none of its batches is taken as a deploy. run-script runs the script with
+  forge's gas plus what memory up to forge's memory limit costs, so the memory limit bounds the run's memory. A state
+  file records the
   implementations, the external libraries they link, and the proxies, each with the commit the run deployed
   from (`DEPLOY_SOURCE_COMMIT`, which run-script sets from a clean tree). A deploy records an implementation's
   proxy key, address and time; `save` takes its source, its contract and the libraries it links from its code

@@ -2,6 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
+import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 
 /// @title DeploymentSnapLib
@@ -25,6 +26,8 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 /// The read is three steps: the targets, the addresses their views return, the readings. A check calls them in turn at
 /// each point it compares. `read` makes all three at the fork's block.
 library DeploymentSnapLib {
+    using DynamicBufferLib for DynamicBufferLib.DynamicBuffer;
+
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     /// The gas each view is called with: a block's worth.
@@ -639,7 +642,7 @@ library DeploymentSnapLib {
         if (answer.length < 32 * kinds.length) {
             return string.concat(vm.toString(answer), NOT_ITS_OUTPUTS);
         }
-        string memory joined;
+        DynamicBufferLib.DynamicBuffer memory joined;
         for (uint256 i = 0; i < kinds.length; ++i) {
             uint256 word = _wordAt(answer, 32 * i);
             string memory part;
@@ -656,9 +659,9 @@ library DeploymentSnapLib {
             } else {
                 part = formatted(kinds[i], word, 32);
             }
-            joined = i == 0 ? part : string.concat(joined, ", ", part);
+            joined.p(bytes(i == 0 ? "" : ", "), bytes(part));
         }
-        return kinds.length == 1 ? joined : string.concat("(", joined, ")");
+        return kinds.length == 1 ? joined.s() : string.concat("(", joined.s(), ")");
     }
 
     /// A storage value: its bytes at its offset in the slot's word, a signed one sign-extended.

@@ -3,6 +3,7 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {LibString} from "@solady/utils/LibString.sol";
+import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {FactoryDeployer} from "@bao-script/deployment/FactoryDeployer.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {JsonFileLib} from "@bao-script/deployment/JsonFileLib.sol";
@@ -39,6 +40,7 @@ abstract contract Deployer is FactoryDeployer {
     using LibString for string;
     using LibString for address;
     using LibString for uint256;
+    using DynamicBufferLib for DynamicBufferLib.DynamicBuffer;
 
     Vm private constant _vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -133,10 +135,11 @@ abstract contract Deployer is FactoryDeployer {
         return !_vm.isContext(VmSafe.ForgeContext.TestGroup);
     }
 
-    /// @notice The folder Safe batch files are written to: `<DEPLOY_STATE_DIR>/batch`, as run-script sets it.
-    ///         Override in tests to return a test-specific folder: vm.setEnv would change it for every test running.
+    /// @notice The folder Safe batch files are written to: SAFE_BATCH_DIR, where run-script keeps them until the run
+    ///         succeeds, else `<DEPLOY_STATE_DIR>/batch`. Override in tests to return a test-specific folder: vm.setEnv
+    ///         would change it for every test running.
     function _batchDirectory() internal view virtual returns (string memory) {
-        return string.concat(DeploymentState.resolveDirectory(), "/batch");
+        return _vm.envOr("SAFE_BATCH_DIR", string.concat(DeploymentState.resolveDirectory(), "/batch"));
     }
 
     /// @notice The start of a batch file's name: SAFE_BATCH_NAME, which run-script sets to the script's name, else
@@ -225,21 +228,19 @@ abstract contract Deployer is FactoryDeployer {
     // ─────────────────────────────────────────────────────────────────────────
 
     function _buildSafeJson(string memory description) internal view returns (string memory) {
-        string memory txArray = "[";
+        DynamicBufferLib.DynamicBuffer memory txArray;
+        txArray.p("[");
         for (uint256 i = 0; i < _transactions.length; i++) {
-            if (i > 0) {
-                txArray = string.concat(txArray, ",");
-            }
-            txArray = string.concat(
-                txArray,
+            string memory transaction = string.concat(
                 '{"to":"',
                 _transactions[i].target.toHexStringChecksummed(),
                 '","value":"0","data":"',
                 _vm.toString(_transactions[i].data),
                 '"}'
             );
+            txArray.p(bytes(i == 0 ? "" : ","), bytes(transaction));
         }
-        txArray = string.concat(txArray, "]");
+        txArray.p("]");
 
         return
             string.concat(
@@ -252,7 +253,7 @@ abstract contract Deployer is FactoryDeployer {
                 '","description":"',
                 description,
                 '"},"transactions":',
-                txArray,
+                txArray.s(),
                 "}"
             );
     }
