@@ -250,15 +250,19 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         DeploymentCheckLib.checkAt(check, referencePoint, checked, none, _selectFork);
     }
 
-    /// Checks the batch at the block it ran in against `referenceBlock` of mainnet: each implementation the batch file
-    /// installs is the build's code, read on the node, as the deploy check finds it, unless each proxy it goes into ran
-    /// it at `referenceBlock`; the execution, replayed, leaves in each slot of a listed proxy it wrote what the node
-    /// holds there, and the ether it moved is written to `BAO_CHECK_ETHER`; then `check` reads both blocks, at the
-    /// execution's parties too, and the slots it wrote. The code is checked first, then the replay, and a failure of
-    /// either stops the check.
-    function checkTheBatch(DeploymentCheckLib.PointCheck memory check, uint256 referenceBlock) internal {
+    /// Checks the batch at the block it ran in against `comparedWith` of mainnet, the state the batch found: each
+    /// implementation the batch file installs is the build's code, read on the node, as the deploy check finds it,
+    /// unless each proxy it goes into ran it at `restoredFrom` of mainnet; the execution, replayed, leaves in each slot
+    /// of a listed proxy it wrote what the node holds there, and the ether it moved is written to `BAO_CHECK_ETHER`;
+    /// then `check` reads the block it ran in and `comparedWith`, at the execution's parties too, and the slots it
+    /// wrote. The code is checked first, then the replay, and a failure of either stops the check.
+    function checkTheBatch(
+        DeploymentCheckLib.PointCheck memory check,
+        uint256 restoredFrom,
+        uint256 comparedWith
+    ) internal {
         uint256 checked = selectTheBatchBlock();
-        _requireTheBuildsCode(check.listing, referenceBlock);
+        _requireTheBuildsCode(check.listing, restoredFrom);
         DeploymentSnapLib.Proxy[] memory listed = DeploymentSnapLib.parse(check.listing).proxies;
         address[] memory on = new address[](listed.length);
         for (uint256 i = 0; i < listed.length; ++i) {
@@ -281,7 +285,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
             string memory parties = string.concat(vm.toString(moved[i].from), "\t", vm.toString(moved[i].to));
             vm.writeLine(etherFile, string.concat(parties, "\t", vm.toString(moved[i].amount)));
         }
-        DeploymentCheckLib.checkAt(check, _reference(referenceBlock), checked, execution, _selectFork);
+        DeploymentCheckLib.checkAt(check, _reference(comparedWith), checked, execution, _selectFork);
     }
 
     /// What is wrong with each implementation the batch `batch` installs, as the build's code of the type `listing`

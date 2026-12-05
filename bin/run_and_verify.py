@@ -19,7 +19,9 @@ command's own:
 - The deploy is on the node when one of forge's records of the script's broadcasts names transactions the node holds a
   receipt of each: the newest such record (`_deployed`). forge writes a local run's record and a record of a run on the
   network the node forks to one folder, the chain's, so every record is read, not only the newest. The deploy's batches
-  are those its run saved. A deploy that sent no transaction leaves no receipt, and is run again.
+  are those its run saved. A script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its
+  deploy is the newest save of its batches in the node's batch folder, at the block stamped with their createdAt, the
+  head the script built them at (`batch_execution.block_at`).
 - A batch is on the node when a block after the deploy's, or after the batch before it, makes its calls as verify-batch
   finds an execution (`_executed`). Only the blocks its signer acts in are searched (`batch_execution`).
 On a network a batch the node does not hold stops the run, which does not fail: the Safe's signers execute it, and the
@@ -30,9 +32,9 @@ how that is known; a check always runs, and says the block it reads; then what t
 step's result. A summary of each step's result ends the run; a local run's ends with the command that does the same on
 the network.
 
-A step that changes the node stops the run when it fails, as what follows needs it: the deploy, or a batch of which
-nothing is applied. A check that fails does not: the batch still runs and its check writes its received file, so one run
-leaves every file to review. The exit status fails when any step did.
+A step that changes the node stops the run when it fails, as what follows needs it: the deploy, a deploy the node does
+not hold after its run, or a batch of which nothing is applied. A check that fails does not: the batch still runs and
+its check writes its received file, so one run leaves every file to review. The exit status fails when any step did.
 """
 
 from __future__ import annotations
@@ -61,10 +63,11 @@ PASSED, FAILED, WAITING = "✅", "❌", "⏸"
 
 @dataclass(frozen=True)
 class Deployed:
-    """A script's deploy the node holds: forge's record of its broadcast, the block of its last transaction, and the
-    batch files its run saved, in the order saved."""
+    """A script's deploy the node holds: forge's record of its broadcast, None for a deploy that sent no transaction;
+    the block of its last transaction, or for one that sent none the block its batches were built at; and the batch
+    files its run saved, in the order saved."""
 
-    record: Path
+    record: Path | None
     block: int
     saved: list[Path]
 
@@ -73,10 +76,38 @@ def _deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, 
     """The deploy of `script` that the node holds, the local node or `network`'s, and how that is known, a sentence. It
     is the newest of forge's records of the script's broadcasts whose every transaction the node holds a receipt of,
     each record read; its batch files are the script's in the node's batch folder, of the newest save time not after
-    the record. None when there is none: forge recorded no broadcast of the script, or each record names no
-    transaction, or one the node holds no receipt of."""
+    the record. A script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its deploy is its
+    newest save in the node's batch folder, at the block stamped with the time the save's batches were built at, their
+    createdAt; a save whose batches differ in that time, or whose time no block is stamped with, stops the run. None
+    when there is none: forge recorded no broadcast of the script, or each record names no transaction, or one the node
+    holds no receipt of; or, for a script that sends nothing, it saved no batch."""
     node = "local" if local else network
     folder = Path(forge_config(Path.cwd())["broadcast"]) / f"{script}.s.sol"
+    batches = (Path("deployments") / "local" / network if local else Path("deployments") / network) / "batch"
+    times = {
+        file: batch_execution.saved_at(file)
+        for file in batches.glob("*.json")
+        if batch_execution.script_of(file) == script
+    }
+    if next(folder.rglob("*.json"), None) is None:
+        unrecorded = f"forge holds no record of the script in {folder}, a broadcast or a dry run"
+        if not times:
+            return None, f"{unrecorded}, and {batches} holds no batch it saved"
+        run = max(times.values())
+        saved = sorted((file for file, time in times.items() if time == run), key=lambda file: file.stat().st_mtime_ns)
+        built = {file: json.loads(file.read_text())["createdAt"] // 1000 for file in saved}
+        at = f"{run:%Y-%m-%dT%H:%M:%SZ}"
+        if len(set(built.values())) > 1:
+            listed = ", ".join(f"{file} at {time}" for file, time in built.items())
+            sys.exit(f"❌ the batches {script} saved at {at} were built at different times: {listed}")
+        time = built[saved[0]]
+        block = batch_execution.block_at(node, time)
+        if block is None:
+            sys.exit(f"❌ no block of {node} is stamped {time}, the time {saved[0]} was built at (its createdAt)")
+        return Deployed(None, block, saved), (
+            f"{unrecorded}, so it sends nothing: its deploy is its newest save of batches in {batches}, at {at}, built "
+            f"at block {block}, the block stamped with their createdAt"
+        )
     records = sorted(
         (path for path in folder.glob("*/*.json") if not path.name.endswith("-latest.json")),
         key=lambda path: json.loads(path.read_text())["timestamp"],
@@ -96,12 +127,6 @@ def _deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, 
             continue
         block = max(int(receipt["blockNumber"], 16) for receipt in receipts)
         recorded = datetime.fromtimestamp(record["timestamp"] / 1000, timezone.utc)
-        batches = (Path("deployments") / "local" / network if local else Path("deployments") / network) / "batch"
-        times = {
-            file: batch_execution.saved_at(file)
-            for file in batches.glob("*.json")
-            if batch_execution.script_of(file) == script
-        }
         run = max((time for time in times.values() if time <= recorded), default=None)
         saved = sorted((file for file, time in times.items() if time == run), key=lambda file: file.stat().st_mtime_ns)
         how = (
@@ -111,7 +136,7 @@ def _deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, 
         return Deployed(path, block, saved), how
     return None, (
         f"none of forge's {len(records)} records of the script's broadcasts in {folder} names transactions the node "
-        "holds a receipt of each; a deploy that sends none leaves nothing on the node to find"
+        "holds a receipt of each"
     )
 
 
@@ -236,13 +261,16 @@ def main(argv: Sequence[str]) -> int:
             )
             _summarize(script, where, [*summary, *elsewhere])
             return 0
-        landed, _ = _deployed(script, network, local)
-        if landed is not None:
-            deployed_at = landed.block
-            result = f"deployed, its last transaction in block {deployed_at}"
+        landed, landed_how = _deployed(script, network, local)
+        if landed is None:
+            _result(summary, title, FAILED, f"{where} does not hold it after the run: {landed_how}")
+            _summarize(script, where, [*summary, *elsewhere])
+            return 1
+        deployed_at = landed.block
+        if landed.record is None:
+            result = f"deployed, sending no transaction, its batches built at block {deployed_at}"
         else:
-            deployed_at = batch_execution.head(node)
-            result = f"deployed, sending no transaction, {where} then at block {deployed_at}"
+            result = f"deployed, its last transaction in block {deployed_at}"
         _result(summary, title, PASSED, f"{result}; batches saved: {len(saved)}")
 
     title = f"verify-script {script} --block {deployed_at}"

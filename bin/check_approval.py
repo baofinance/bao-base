@@ -23,9 +23,11 @@ entry. `#` starts a note, on a line of its own or after an entry or a `]`. The c
 notes, blank lines, spacing and the kind of quote take no part. Each section's opening line is followed by a note of
 what its entries' fields hold, written afresh each run.
 
-With no approved file, one is written with the check's sections and nothing in them: nothing is approved until a
-reviewer approves it. On a difference the received text is left beside the approved file, `<name>.received.<extension>`
-beside `<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool.
+On a difference the received text is left beside the approved file, `<name>.received.<extension>` beside
+`<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool. With no
+approved file the comparison fails, even when the check read no change, as approval testing fails a missing approved
+file: the received text is left where the approved file goes, for a reviewer to approve by moving it to the approved
+file's name. Nothing here writes an approved file.
 """
 
 from __future__ import annotations
@@ -534,13 +536,22 @@ class ApprovedFileRefused(Exception):
 
 
 class NotApproved(Exception):
-    """A received text that differs from its approved file: the received file left beside it, and the unified diff of
+    """A received text its approved file does not approve: the received file left beside it, and the unified diff of
     the approved file and the received text."""
 
+    reason = "not as approved"
+
     def __init__(self, received: Path, diff: str) -> None:
-        super().__init__(f"{received}: not as approved")
+        super().__init__(f"{received}: {self.reason}")
         self.received = received
         self.diff = diff
+
+
+class NoApprovedFile(NotApproved):
+    """A received text with no approved file to compare with: the received file left where the approved file goes, and
+    the unified diff of a file with the check's sections and nothing approved and the received text."""
+
+    reason = "no approved file to compare with"
 
 
 def received_path(approved: Path) -> Path:
@@ -556,16 +567,17 @@ def verify_check(
     placeholders: Mapping[str, str] | None = None,
     errors: Errors | None = None,
 ) -> None:
-    """Compare the values of the received text of `readings` (`render`) with those of `approved`, first writing
-    `approved` with the check's sections and nothing approved when it does not exist, and writing the changes its rules
-    took to `ruled`. Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are read, and
-    NotApproved on a difference, the received file then left beside it; on a match, a received file an earlier run
-    left is removed."""
+    """Compare the values of the received text of `readings` (`render`) with those of `approved`, writing the changes
+    its rules took to `ruled`. Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are
+    read; NoApprovedFile when it does not exist, the received text rendered as against a file with the check's sections
+    and nothing approved, which is not written; and NotApproved on a difference. Each leaves the received file beside
+    `approved`; on a match, a received file an earlier run left is removed."""
     if ".approved." not in approved.name:
         raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
-    if not approved.exists():
-        approved.write_text("\n".join(f"{word} = [\n]\n" for word in (*SECTIONS, *readings.execution)))
-    held = approved.read_text()
+    missing = not approved.exists()
+    held = (
+        "\n".join(f"{word} = [\n]\n" for word in (*SECTIONS, *readings.execution)) if missing else approved.read_text()
+    )
     found = problems(held, {word: kind.fields for word, kind in readings.execution.items()})
     if found:
         raise ApprovedFileRefused(approved, found)
@@ -573,9 +585,12 @@ def verify_check(
     ruled.write_text(rendered.ruled)
     text = rendered.text
     received = received_path(approved)
-    if tomllib.loads(held) == tomllib.loads(text):
+    if not missing and tomllib.loads(held) == tomllib.loads(text):
         received.unlink(missing_ok=True)
         return
     received.write_text(text)
     lines = (held.splitlines(keepends=True), text.splitlines(keepends=True))
-    raise NotApproved(received, "".join(difflib.unified_diff(*lines, str(approved), str(received))))
+    diff = "".join(difflib.unified_diff(*lines, str(approved), str(received)))
+    if missing:
+        raise NoApprovedFile(received, diff)
+    raise NotApproved(received, diff)

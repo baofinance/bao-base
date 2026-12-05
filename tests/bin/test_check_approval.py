@@ -923,21 +923,36 @@ def test_an_approved_file_with_problems_is_refused_before_it_is_read_each_proble
     )
 
 
-# With no approved file, one is written with the check's sections, the names, the rules, the state and a section for
-# each kind of execution line, and nothing approved; the comparison then fails, leaving the received text, every
-# change, beside it, until the reviewer approves it.
-def test_a_missing_approved_file_is_written_empty_and_every_change_is_received(tmp_path: Path):
+# With no approved file the comparison fails, leaving the received text, every change, where the reviewer approves it
+# by moving it to the approved file's name; nothing writes the approved file.
+def test_a_missing_approved_file_fails_with_every_change_received_and_is_not_written(tmp_path: Path):
     approved = tmp_path / "check.approved.toml"
     readings = _batch([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t0"])
 
     with pytest.raises(check_approval.NotApproved) as differs:
         check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv", proposals={MINTER: "minter"})
 
-    assert approved.read_text() == "names = [\n]\n\nrules = [\n]\n\nstate = [\n]\n\ntransfers = [\n]\n"
+    assert not approved.exists()
+    assert isinstance(differs.value, check_approval.NoApprovedFile)
     assert differs.value.received.read_text() == (
         f"{NAMES}\n{_entry('minter', MINTER)} # proposed\n]\n\n{RULES}\n]\n\n{STATE}\n"
         f"{_entry('minter', 'peggedTokenBalance()', '5', '0')}\n]\n\n"
         "transfers = [ # token, from, to, amount in wei\n]\n"
+    )
+
+
+# With no approved file the comparison fails even when the check read no change: no change is approved until a reviewer
+# approves the received text, its sections empty.
+def test_a_missing_approved_file_fails_when_nothing_changed(tmp_path: Path):
+    approved = tmp_path / "check.approved.toml"
+    readings = _batch([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t5"])
+
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+
+    assert not approved.exists()
+    assert differs.value.received.read_text() == (
+        f"{NAMES}\n]\n\n{RULES}\n]\n\n{STATE}\n]\n\ntransfers = [ # token, from, to, amount in wei\n]\n"
     )
 
 

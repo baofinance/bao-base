@@ -137,19 +137,20 @@ does it alone. A failed deploy or batch stops it; a failed check does not, so on
 review. It ends with each step's result, and fails when any step did; a local run ends with the command that does the
 same on the network. What the node holds already is not run again, read from the node: the deploy, when it holds a
 receipt of each transaction of one of forge's records of the script's broadcasts, every record read, as a local run's
-and a network run's share the chain's folder (a deploy that sent none is run again); a batch, when a block after the
-deploy's holds its execution, searched only in the blocks where the batch's signer acts, found by bisection on its
-transaction count on the local node and on its Safe's nonce on a network. So a second run after approving the received
-files, or after the signers executed a batch, runs what is left.
+and a network run's share the chain's folder; a batch, when a block after the deploy's holds its execution, searched
+only in the blocks where the batch's signer acts, found by bisection on its transaction count on the local node and on
+its Safe's nonce on a network. A script forge holds no record of, neither a broadcast nor a dry run, sends no
+transaction. Its deploy is its newest save of batches, at the block stamped with the time they were built at (their
+`createdAt`), found by bisection on block timestamps. So a second run after approving the received files, or after the
+signers executed a batch, runs what is left.
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
 test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at the block verify-script's
 `--block` names, the one the deploy left the node at, or at its head without (`selectTheDeployBlock`), or
-`checkTheBatch(check, referenceBlock)`, which reads it at the batch's block. Each reads mainnet at a block of the
-fork-block registry it compares with (`DeploymentCheckLib.checkAt`): the deploy's check at `comparedWith`, the state
-the deploy found; the batch's at `referenceBlock`, the state before the activity began. The code check reads the
-implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlock`.
+`checkTheBatch(check, restoredFrom, comparedWith)`, which reads it at the batch's block. Each reads mainnet at a block
+of the fork-block registry it compares with (`DeploymentCheckLib.checkAt`), `comparedWith`: the state the deploy found,
+or the state the batch found. The code check reads the implementation each proxy ran at `restoredFrom`.
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the execution's
@@ -186,8 +187,9 @@ implementation each proxy ran at `restoredFrom`, or at the batch's `referenceBlo
   not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted, with how
   its entry is written. A difference fails the command, prints the unified diff, and leaves
   `<Check>.<folder>.received.toml` beside the approved file for the reviewer's diff tool; git ignores it, which
-  `yarn doctor` checks. With no approved file, one is first written with nothing approved, so the first diff is every
-  change. A role update is seen by its `RolesUpdated` log: a holder's
+  `yarn doctor` checks. With no approved file the command fails, even when the check read no change, and leaves the
+  received file to approve by moving it to the approved file's name: nothing writes an approved file. A role update is
+  seen by its `RolesUpdated` log: a holder's
   roles are kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's
   code of the type the listing names it by (`DeployedCodeLib`): compared exactly, but for the immutables, the

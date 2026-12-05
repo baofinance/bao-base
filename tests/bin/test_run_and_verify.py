@@ -35,14 +35,17 @@ RULE = "-" * 54
 
 ALWAYS = "  Always run: a check reads the node and changes nothing."
 
+# What the node holds after a deploy run, unless a test says otherwise: the run, its last transaction at `DEPLOYED`
+LANDS = object()
+
 
 class _Steps:
     """Stands in for the four steps and for what the node holds, recording each call in order. The node holds the deploy
-    `found`, or none, before a deploy runs, and `landed`, or none, after; each batch in the block `held` maps it to, or
-    none; each answer comes with `DEPLOY_HOW` or `BATCH_HOW`. A deploy run saves `saved`, or fails when `deploy_fails`,
-    and leaves the node's head at `DEPLOYED`; each batch run lands in the next of `blocks`, None for a batch of which
-    nothing is applied; the deploy's check answers `deploy_check`, and each batch's check the next of `batch_checks`.
-    The steps print nothing."""
+    `found`, or none, before a deploy runs, and `landed`, or none, after, by default the run with its last transaction
+    at `DEPLOYED` and the batches it saved; each batch in the block `held` maps it to, or none; each answer comes with
+    `DEPLOY_HOW` or `BATCH_HOW`. A deploy run saves `saved`, or fails when `deploy_fails`, and leaves the node's head at
+    `DEPLOYED`; each batch run lands in the next of `blocks`, None for a batch of which nothing is applied; the deploy's
+    check answers `deploy_check`, and each batch's check the next of `batch_checks`. The steps print nothing."""
 
     def __init__(
         self,
@@ -50,7 +53,7 @@ class _Steps:
         saved=(),
         blocks=(),
         found=None,
-        landed=None,
+        landed=LANDS,
         held=None,
         deploy_fails=False,
         deploy_check=0,
@@ -60,7 +63,7 @@ class _Steps:
         self.saved = list(saved)
         self.blocks = iter(blocks)
         self.found = found
-        self.landed = landed
+        self.landed = run_and_verify.Deployed(RECORD, DEPLOYED, self.saved) if landed is LANDS else landed
         self.ran = False
         self.held = held or {}
         self.deploy_fails = deploy_fails
@@ -227,8 +230,7 @@ def test_each_step_is_a_section_naming_its_command_whether_it_ran_and_how_that_i
     assert capsys.readouterr().err.splitlines()[: len(expected)] == expected
 
 
-# A deploy the node does not hold is run, saying so and how that is known. One that sent no transaction leaves no
-# receipt to find after it, so its check reads the node's head.
+# A deploy the node does not hold is run, saying so and how that is known.
 def test_a_deploy_run_says_why_and_ends_with_its_result(monkeypatch, capsys):
     _Steps(monkeypatch, saved=[FIRST], blocks=[DEPLOYED + 1])
 
@@ -239,9 +241,34 @@ def test_a_deploy_run_says_why_and_ends_with_its_result(monkeypatch, capsys):
         f"  Command: $ run-script {' '.join(OPTIONS)} --local --broadcast",
         "  Run: the local node does not hold this deploy.",
         f"  How it knows: {DEPLOY_HOW}",
-        f"  Result: deployed, sending no transaction, the local node then at block {DEPLOYED}; batches saved: 1",
+        f"  Result: deployed, its last transaction in block {DEPLOYED}; batches saved: 1",
     ]
     assert capsys.readouterr().err.splitlines()[: len(expected)] == expected
+
+
+# A deploy run that sends no transaction is found after it by the batches it saved, and is checked at the block they
+# were built at.
+def test_a_deploy_run_that_sends_nothing_is_checked_at_the_block_its_batches_were_built_at(monkeypatch, capsys):
+    built = run_and_verify.Deployed(None, 77, [FIRST])
+    steps = _Steps(monkeypatch, saved=[FIRST], landed=built, blocks=[78])
+
+    assert run_and_verify.main(LOCAL) == 0
+    assert steps.steps()[1] == _deploy_check(77)
+    assert _summary(capsys.readouterr().err)[0] == (
+        f"  ✅ run-script {SCRIPT}: deployed, sending no transaction, its batches built at block 77; batches saved: 1"
+    )
+
+
+# A broadcast whose deploy the node does not hold afterwards stops the run, failing, with how that is known: there is no
+# block to check it at, and its batches would run on a node without it.
+def test_a_broadcast_whose_deploy_is_not_found_afterwards_stops_the_run(monkeypatch, capsys):
+    steps = _Steps(monkeypatch, saved=[FIRST], landed=None, blocks=[78])
+
+    assert run_and_verify.main(LOCAL) == 1
+    assert [call[0] for call in steps.steps()] == ["run-script"]
+    assert _summary(capsys.readouterr().err)[0] == (
+        f"  ❌ run-script {SCRIPT}: the local node does not hold it after the run: {DEPLOY_HOW}"
+    )
 
 
 # A deploy that fails stops the run with its own failure: nothing after it has a deploy to check or a batch to run.
@@ -273,8 +300,7 @@ def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
     assert run_and_verify.main(LOCAL) == 1
     assert [call[0] for call in steps.steps()] == ["run-script", "verify-script", "run-batch", "verify-batch"]
     assert _summary(capsys.readouterr().err)[:4] == [
-        f"  ✅ run-script {SCRIPT}: deployed, sending no transaction, the local node then at block {DEPLOYED}; "
-        "batches saved: 1",
+        f"  ✅ run-script {SCRIPT}: deployed, its last transaction in block {DEPLOYED}; batches saved: 1",
         f"  ❌ verify-script {SCRIPT} --block {DEPLOYED}: failed, as printed above",
         f"  ✅ run-batch {FIRST}: landed in block 101",
         f"  ❌ verify-batch {FIRST} --block 101: failed, as printed above",
@@ -412,14 +438,15 @@ def _project(tmp_path, monkeypatch, receipts, records=None):
     return asked
 
 
-def _saved(tmp_path, time, *suffixes, script=SCRIPT, folder="deployments/local/mainnet/batch"):
-    """Batch files of `script` a run at `time` saved in `folder`, one second apart in the order given."""
+def _saved(tmp_path, time, *suffixes, script=SCRIPT, folder="deployments/local/mainnet/batch", built=None):
+    """Batch files of `script` a run at `time` saved in `folder`, one second apart in the order given, each built at the
+    time `built`, its createdAt, in seconds, by default `time`."""
     folder = tmp_path / folder
     folder.mkdir(parents=True, exist_ok=True)
     files = []
     for order, suffix in enumerate(suffixes):
         file = folder / f"{script}_{time:%Y-%m-%dT%H:%M:%SZ}_{suffix}.json"
-        file.write_text("{}")
+        file.write_text(json.dumps({"createdAt": (built if built is not None else int(time.timestamp())) * 1000}))
         os.utime(file, (time.timestamp() + order, time.timestamp() + order))
         files.append(file.relative_to(tmp_path))
     return files
@@ -468,24 +495,23 @@ def test_deployed_passes_over_newer_records_the_node_holds_no_receipt_of(tmp_pat
     assert set(asked) == {"mainnet"}
 
 
-# No deploy when forge recorded no broadcast of the script, when its records name no transaction (a deploy that sent
-# nothing), or when the node holds no receipt of one of each record's transactions; how that is known says which.
+# No deploy when forge's records of the script's broadcasts name no transaction, or when the node holds no receipt of
+# one of each record's transactions; how that is known says which.
 def test_deployed_is_none_without_a_broadcast_the_node_holds(tmp_path, monkeypatch):
     for name, records, receipts, how in (
-        ("no record", [], {}, f"forge holds no record of a broadcast of the script in broadcast/{SCRIPT}.s.sol"),
         (
             "no transaction",
             [("1", [], RECORDED)],
             {},
             f"none of forge's 1 records of the script's broadcasts in broadcast/{SCRIPT}.s.sol names transactions the "
-            "node holds a receipt of each; a deploy that sends none leaves nothing on the node to find",
+            "node holds a receipt of each",
         ),
         (
             "a receipt missing",
             [("1", ["0xa", "0xb"], RECORDED), ("1", ["0xc"], LATER)],
             {"0xa": _receipt(11)},
             f"none of forge's 2 records of the script's broadcasts in broadcast/{SCRIPT}.s.sol names transactions the "
-            "node holds a receipt of each; a deploy that sends none leaves nothing on the node to find",
+            "node holds a receipt of each",
         ),
     ):
         case = tmp_path / name
@@ -521,6 +547,101 @@ def test_deployed_on_a_network_takes_its_batches_from_the_networks_folder(tmp_pa
     found, _ = run_and_verify._deployed(SCRIPT, "mainnet", False)
 
     assert found.saved == files
+
+
+def _stamped(monkeypatch, blocks):
+    """A node whose blocks stamped with the times `blocks` names are the blocks it maps them to, and no other block has
+    a time named here; each node asked is recorded in the list returned."""
+    asked = []
+
+    def block_at(node, time):
+        asked.append(node)
+        return blocks.get(time)
+
+    monkeypatch.setattr(run_and_verify.batch_execution, "block_at", block_at)
+    return asked
+
+
+# A script forge holds no record of, a broadcast or a dry run, sends nothing: its deploy is its newest save of batches
+# in the node's batch folder, in the order saved, at the block stamped with their createdAt, the head the script built
+# them at. An earlier save, and another script's newer one, are not among them.
+def test_deployed_takes_the_newest_save_of_a_script_forge_holds_no_record_of(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {}, records=[])
+    _saved(tmp_path, datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone.utc), "MCAP@harbor_multisig")
+    run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+    built = int(run.timestamp()) - 7
+    files = _saved(tmp_path, run, "seed@harbor_multisig", "configure@harbor_multisig", built=built)
+    _saved(tmp_path, LATER, "MCAP@harbor_multisig", script="EmptyMarkets_GOLD_mainnet")
+    asked = _stamped(monkeypatch, {built: 77})
+
+    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
+        run_and_verify.Deployed(None, 77, files),
+        f"forge holds no record of the script in broadcast/{SCRIPT}.s.sol, a broadcast or a dry run, so it sends "
+        "nothing: its deploy is its newest save of batches in deployments/local/mainnet/batch, at "
+        "2026-12-04T10:00:00Z, built at block 77, the block stamped with their createdAt",
+    )
+    assert asked == ["local"]
+
+
+# A script forge holds a dry run's record of sends transactions, so its saved batches are no deploy: with no record of a
+# broadcast there is none.
+def test_deployed_takes_no_save_of_a_script_forge_recorded_a_dry_run_of(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {}, records=[])
+    dry = tmp_path / "broadcast" / f"{SCRIPT}.s.sol" / "1" / "dry-run" / "run-latest.json"
+    dry.parent.mkdir(parents=True)
+    dry.write_text(json.dumps({"transactions": [{"hash": None}], "timestamp": 0}))
+    _saved(tmp_path, RECORDED, "SILVER@harbor_multisig")
+    _stamped(monkeypatch, {int(RECORDED.timestamp()): 77})
+
+    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
+        None,
+        f"forge holds no record of a broadcast of the script in broadcast/{SCRIPT}.s.sol",
+    )
+
+
+# A script forge holds no record of that saved no batch in the node's batch folder has no deploy; how that is known says
+# both.
+def test_deployed_is_none_when_the_script_left_no_record_and_saved_no_batch(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {}, records=[])
+    _saved(tmp_path, RECORDED, "SILVER@harbor_multisig", script="EmptyMarkets_GOLD_mainnet")
+    _saved(tmp_path, RECORDED, "SILVER@harbor_multisig", folder="deployments/mainnet/batch")
+
+    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
+        None,
+        f"forge holds no record of the script in broadcast/{SCRIPT}.s.sol, a broadcast or a dry run, and "
+        "deployments/local/mainnet/batch holds no batch it saved",
+    )
+
+
+# A save whose batches were built at different times stops the run, naming each file and its time.
+def test_deployed_stops_at_a_save_whose_files_differ_in_time(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {}, records=[])
+    first, second = _saved(tmp_path, RECORDED, "seed@harbor_multisig", "configure@harbor_multisig")
+    built = int(RECORDED.timestamp())
+    (tmp_path / second).write_text(json.dumps({"createdAt": (built + 12) * 1000}))
+    _stamped(monkeypatch, {built: 77, built + 12: 78})
+
+    with pytest.raises(SystemExit) as raised:
+        run_and_verify._deployed(SCRIPT, "mainnet", True)
+
+    assert str(raised.value) == (
+        f"❌ the batches {SCRIPT} saved at 2026-12-04T10:00:30Z were built at different times: {first} at {built}, "
+        f"{second} at {built + 12}"
+    )
+
+
+# A save built at a time no block of the node is stamped with stops the run, naming the file, the time and the node.
+def test_deployed_stops_at_a_save_no_block_is_stamped_with(tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, {}, records=[])
+    (file,) = _saved(tmp_path, RECORDED, "SILVER@harbor_multisig")
+    _stamped(monkeypatch, {})
+
+    with pytest.raises(SystemExit) as raised:
+        run_and_verify._deployed(SCRIPT, "mainnet", True)
+
+    assert str(raised.value) == (
+        f"❌ no block of local is stamped {int(RECORDED.timestamp())}, the time {file} was built at (its createdAt)"
+    )
 
 
 SIGNER = "0x" + "99" * 20

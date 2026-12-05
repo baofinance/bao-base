@@ -192,6 +192,21 @@ def head(node: str) -> int:
     return int(_rpc(node, "eth_blockNumber"), 16)  # type: ignore[arg-type]
 
 
+def block_at(node: str, time: int) -> int | None:
+    """The block of `node` stamped `time`, in seconds since the epoch; None when no block is. A block's time rises with
+    its number, so the first block stamped `time` or later is found by bisection (`first_block_above`), from the
+    genesis, stamped 0, to the head."""
+
+    def stamped(block: int) -> int:
+        return int(_rpc(node, "eth_getBlockByNumber", hex(block), "false")["timestamp"], 16)  # type: ignore[index]
+
+    last = head(node)
+    if stamped(last) < time:
+        return None
+    found = first_block_above(stamped, time - 1, 0, last)
+    return found if stamped(found) == time else None
+
+
 def block_transactions(node: str, block: int) -> list[dict]:
     """The transactions of block `block` on `node`, in full. A block the node does not hold stops the run."""
     found = _rpc(node, "eth_getBlockByNumber", hex(block), "true")

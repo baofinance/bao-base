@@ -919,17 +919,17 @@ def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
     assert "gold: no names.tsv, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
 
 
-# With no approved file beside the check's source, verify writes it with a deploy's three sections, the names, the
-# rules and the state, and nothing approved, and fails, leaving the received text beside it: the changes from the
-# check folder's before state to its after state, the block's time as its placeholder.
-def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_received(tmp_path):
+# With no approved file beside the check's source, verify fails, leaving the received text beside where it goes: the
+# changes from the check folder's before state to its after state, the block's time as its placeholder. It writes no
+# approved file, and names the move that approves the received text in place of a diff tool's review.
+def test_verify_fails_without_an_approved_file_naming_the_move_that_approves_it(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert seen["status"] == 1
-    assert approved.read_text() == "names = [\n]\n\nrules = [\n]\n\nstate = [\n]\n"
+    assert not approved.exists()
     assert received.read_text() == (
         f"{_NAMES_LINE}\n]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n  ['GOLD::pool', 'count()', '5', '7'],\n"
         "  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
@@ -937,7 +937,8 @@ def test_verify_writes_an_empty_approved_file_and_fails_with_the_changes_receive
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
     assert "+  ['GOLD::pool', 'count()', '5', '7']," in lines, seen["stderr"]
-    assert f"  review: git difftool --no-index --no-prompt {shown[0]} {shown[1]}" in lines, seen["stderr"]
+    assert f"  approve, once reviewed: mv {shown[0]} {shown[1]}" in lines, seen["stderr"]
+    assert not [line for line in lines if "difftool" in line], seen["stderr"]
 
 
 # An approved file holding the received text, notes aside, passes.

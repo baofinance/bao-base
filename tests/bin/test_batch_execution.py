@@ -147,6 +147,48 @@ def test_first_block_above_is_the_first_block_whose_count_passes(low, high, rise
     assert len(read) <= reads
 
 
+# A chain of 41 blocks: the genesis stamped 0, then a block every 12 seconds, the head the last
+STAMPS = [0, *(1_796_000_000 + 12 * number for number in range(1, 41))]
+
+
+def _stamped_chain(monkeypatch):
+    """A node holding the blocks `STAMPS` stamps, block n with STAMPS[n], its head the last; each block asked for is
+    recorded in the list returned."""
+    asked = []
+
+    def answer(command, **_):
+        if command[2] == "eth_blockNumber":
+            stdout = json.dumps(hex(len(STAMPS) - 1))
+        else:
+            method, number, full = command[2:5]
+            assert (method, full) == ("eth_getBlockByNumber", "false"), command
+            block = int(number, 16)
+            asked.append(block)
+            stdout = json.dumps({"number": number, "timestamp": hex(STAMPS[block])})
+        return subprocess.CompletedProcess(command, 0, stdout=stdout + "\n", stderr="")
+
+    monkeypatch.setattr(batch_execution.subprocess, "run", answer)
+    return asked
+
+
+# The block a time stamps is found by bisection on the blocks' times, which rise with their numbers: the head, the block
+# before it, and one far below it, reading no more blocks than bisection needs.
+@pytest.mark.parametrize("block", [40, 39, 5])
+def test_block_at_is_the_block_whose_timestamp_is_the_time(monkeypatch, block):
+    asked = _stamped_chain(monkeypatch)
+
+    assert batch_execution.block_at("local", STAMPS[block]) == block
+    assert len(asked) <= 8
+
+
+# A time no block is stamped with has no block: one between two blocks' times, and one after the head's.
+def test_block_at_is_none_when_no_block_has_the_time(monkeypatch):
+    _stamped_chain(monkeypatch)
+
+    assert batch_execution.block_at("local", STAMPS[5] + 6) is None
+    assert batch_execution.block_at("local", STAMPS[40] + 12) is None
+
+
 # ── the Safe's form ───────────────────────────────────────────────────────────────────────────────
 
 

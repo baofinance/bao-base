@@ -485,7 +485,7 @@ def _approve(
     named: Mapping[str, str],
 ) -> int:
     """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.toml` beside
-    the check's source (which forge's `results` name), written with nothing approved when there is none: the changes
+    the check's source (which forge's `results` name), a folder with none failing until a reviewer approves: the changes
     from the folder's before state to its after state, and the lines of each of `execution`'s files in a section of
     their own, named by the kind and opened by what its fields hold. Every
     address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
@@ -532,6 +532,11 @@ def _approve(
             print(f"❌ {refused}", file=sys.stderr)
             status = 1
             continue
+        except check_approval.NoApprovedFile as unapproved:
+            print(f"❌ {check}: no approved file {approved}; this run's is {unapproved.received}", file=sys.stderr)
+            print(unapproved.diff, end="", file=sys.stderr)
+            print(f"  approve, once reviewed: mv {unapproved.received} {approved}", file=sys.stderr)
+            status = 1
         except check_approval.NotApproved as differs:
             print(f"❌ {check}: not as {approved} approves; this run's is {differs.received}", file=sys.stderr)
             print(differs.diff, end="", file=sys.stderr)
