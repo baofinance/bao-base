@@ -45,8 +45,8 @@ contract EtherTaker {
 }
 
 /// NodeCheck's reads of what the verify commands give it: the transfers and role updates files, the code the node
-/// holds, the code of the implementations a batch file installs, and the replay of a batch's execution. Its checks
-/// fork the node, and are run where a node is (harbor's rehearsals).
+/// holds, the code of the implementations a batch file installs, and the replay of a batch's execution and of a
+/// deploy's transactions. Its checks fork the node, and are run where a node is (harbor's rehearsals).
 contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     /// WETH on mainnet: a contract forge does not place in a test's environment.
     address private constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
@@ -69,8 +69,26 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     address private constant EXECUTOR = 0xf1674FE69b2920b4de51E909cbf060dd78724CD8;
     uint64 private constant EXECUTOR_NONCE = 332;
 
+    /// A mined deploy, harbor's v3 upgrade's (`Upgrade_MarketsToV3_mainnet`, from forge's record of its broadcast): its
+    /// first two transactions, each a creation from one sender, in consecutive blocks; the second's block; and the
+    /// Minter_v3 the second created.
+    bytes32 private constant DEPLOY_FIRST = 0x96dc1f658ba4028f644a4d20a93460db8d709fbcb7598585143b052f95830c86;
+    bytes32 private constant DEPLOY_SECOND = 0x10b903b4b8c99a78f40e215764d9a37abb6c340a34f8072045e7fba4189f8568;
+    uint256 private constant DEPLOY_SECOND_BLOCK = 26_399_092;
+    address private constant DEPLOYED_MINTER = 0x3b92861c54Eb6627672F33033D54b1A77Bb610D9;
+
+    /// OpenZeppelin's `Initializable` slot (its `INITIALIZABLE_STORAGE`, the ERC-7201 slot of
+    /// `openzeppelin.storage.Initializable`), and what `_disableInitializers()` leaves in it: the largest uint64, not
+    /// initializing.
+    bytes32 private constant INITIALIZABLE_SLOT = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
+    bytes32 private constant INITIALIZERS_DISABLED = bytes32(uint256(type(uint64).max));
+
     /// The execution taken as ending its block: no transaction named as following it.
     bool private _endsTheBlock;
+
+    /// The transactions replayed in place of the Safe execution, when a test names them (`_replaying`).
+    bytes32[] private _replayed;
+    bool private _namesOthers;
 
     /// The replay's node, block and transactions: the Safe execution's, on mainnet.
     function _node() internal pure override returns (string memory) {
@@ -86,9 +104,25 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         return (true, SAFE_EXECUTION_BLOCK);
     }
 
-    function _executionTransactions() internal pure override returns (bytes32[] memory hashes) {
+    /// The Safe execution, unless a test names other transactions.
+    function _transactions() internal view override returns (bytes32[] memory hashes) {
+        if (_namesOthers) {
+            return _replayed;
+        }
         hashes = new bytes32[](1);
         hashes[0] = SAFE_EXECUTION;
+    }
+
+    /// Replay `hashes` in place of the Safe execution.
+    function _replaying(bytes32[] memory hashes) private {
+        _namesOthers = true;
+        _replayed = hashes;
+    }
+
+    /// The deploy's first two transactions, in the order sent.
+    function _deploysFirstTwo() private pure returns (bytes32[] memory hashes) {
+        hashes = new bytes32[](2);
+        (hashes[0], hashes[1]) = (DEPLOY_FIRST, DEPLOY_SECOND);
     }
 
     /// The transaction after the Safe execution in its block, unless the test takes the execution as ending it.
@@ -340,10 +374,11 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         assertEq(block.number, SAFE_EXECUTION_BLOCK, "the block named");
     }
 
-    /// The node just before the batch's execution has its block's earlier transactions applied, and not the
-    /// execution: the 141st transaction's sender has sent it, and the execution's sender has not sent the execution.
-    function test_forkBeforeTheBatch_isJustBeforeTheExecution() public {
-        vm.selectFork(forkBeforeTheBatch());
+    /// The node just before the transactions replayed, a batch's execution, has its block's earlier transactions
+    /// applied, and not the execution: the 141st transaction's sender has sent it, and the execution's sender has not
+    /// sent the execution.
+    function test_forkBeforeTheTransactions_isJustBeforeTheFirst() public {
+        vm.selectFork(forkBeforeTheTransactions());
 
         assertEq(block.number, SAFE_EXECUTION_BLOCK, "the execution's block");
         assertEq(vm.getNonce(SENDER_BEFORE), NONCE_BEFORE + 1, "the transaction before the execution has run");
@@ -385,5 +420,68 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         }
         assertTrue(upgraded, "the replay wrote the upgraded contract's implementation slot");
         assertEq(replayFailures(written, values), "");
+    }
+
+    // ── a deploy's transactions ───────────────────────────────────────────────────────────────────
+
+    /// A deploy's transactions in two blocks, replayed in order on one fork of the node just before the first: the
+    /// second, from the later block, runs there too, and leaves what the chain holds after its block in the slot it
+    /// wrote, the initializer slot of the Minter_v3 it created.
+    function test_replay_ofADeploysTransactionsInLaterBlocksLeavesWhatTheChainHolds() public {
+        _replaying(_deploysFirstTwo());
+        address[] memory on = new address[](1);
+        on[0] = DEPLOYED_MINTER;
+        vm.createSelectFork(_node(), DEPLOY_SECOND_BLOCK);
+
+        (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, ) = _replay(on);
+
+        assertEq(written.length, 1, "one slot of the Minter_v3 written");
+        assertEq(written[0].account, DEPLOYED_MINTER);
+        assertEq(written[0].slot, INITIALIZABLE_SLOT);
+        assertEq(values[0], INITIALIZERS_DISABLED);
+        assertEq(replayFailures(written, values), "");
+    }
+
+    /// A deploy whose transactions wrote no slot of an account named passes: the v3 deploy's wrote none of WETH's. The
+    /// node is selected where the deploy left it, as the check selects it.
+    function test_requireTheDeployWroteNone_passesWhenItWroteNoAccountNamed() public {
+        _replaying(_deploysFirstTwo());
+        address[] memory on = new address[](1);
+        on[0] = WETH;
+        vm.createSelectFork(_node(), DEPLOY_SECOND_BLOCK);
+
+        requireTheDeployWroteNone(on);
+    }
+
+    /// A deploy whose transactions wrote a slot of an account named stops the check, each slot written a line with the
+    /// value written last: the Minter_v3 the second transaction created, its initializers disabled. WETH, also named,
+    /// is not written.
+    /// forge-config: default.allow_internal_expect_revert = true
+    function test_requireTheDeployWroteNone_reportsEachSlotItWroteOnAnAccountNamed() public {
+        _replaying(_deploysFirstTwo());
+        address[] memory on = new address[](2);
+        (on[0], on[1]) = (WETH, DEPLOYED_MINTER);
+        string memory report = string.concat(
+            "slot ",
+            vm.toString(INITIALIZABLE_SLOT),
+            " of ",
+            vm.toString(DEPLOYED_MINTER),
+            ": the deploy wrote ",
+            vm.toString(INITIALIZERS_DISABLED)
+        );
+        vm.createSelectFork(_node(), DEPLOY_SECOND_BLOCK);
+
+        vm.expectRevert(abi.encodeWithSelector(DeployWroteAListedProxy.selector, report));
+        requireTheDeployWroteNone(on);
+    }
+
+    /// A deploy that sent no transaction wrote nothing: it passes, with nothing replayed and no fork before a first
+    /// transaction.
+    function test_requireTheDeployWroteNone_passesWhenItSentNothing() public {
+        _replaying(new bytes32[](0));
+        address[] memory on = new address[](1);
+        on[0] = WETH;
+
+        requireTheDeployWroteNone(on);
     }
 }

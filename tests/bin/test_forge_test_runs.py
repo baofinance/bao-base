@@ -30,12 +30,14 @@ _EVERY_RUN = [
     "script/**/*.t.sol",
 ]
 
-# records each call forge gets - its environment and its arguments, and what the run had made for it - as a
+# answers `forge config --json` with a broadcast folder named `broadcast`, recording nothing; records each other call
+# forge gets - its environment and its arguments, and what the run had made for it - as a
 # line of JSON, prints a line, writes the results STUB_FORGE_RESULTS holds where --json-file says
 # (STUB_FORGE_RERUN_RESULTS from its second call on, when set), writes the reads STUB_FORGE_CHECK holds as a
 # check named `gold` would, runs nothing, and exits with the status STUB_FORGE_STATUS names, or
 # STUB_FORGE_RERUN_STATUS from its second call on
 _STUB_FORGE = """#!/usr/bin/env bash
+if [[ "$1 $2" == "config --json" ]]; then echo '{"broadcast": "broadcast"}'; exit 0; fi
 python3 - "$@" <<'EOF'
 import json, os, shutil, sys
 argv = sys.argv[1:]
@@ -438,7 +440,8 @@ def test_a_clean_run_prints_no_summary(tmp_path):
 
 # ── verify-script and verify-batch ───────────────────────────────────────────────────────────────────
 # Each runs from a throwaway project with a stub forge and a stub cast on PATH. The stub cast answers
-# eth_getBlockByNumber and eth_getTransactionReceipt from a node held in a file, as the real one prints them.
+# eth_blockNumber, eth_getBlockByNumber and eth_getTransactionReceipt from a node held in a file, as the real one prints
+# them: null for a block or a receipt the node does not hold.
 
 _STATE = {"proxies": {"GOLD::pool": {"address": "0x00000000000000000000000000000000000000A1"}}, "implementations": {}}
 _SCRIPT = "EmptyMarkets_SILVER_mainnet"
@@ -449,6 +452,11 @@ _TARGET_A = "0x" + "a1" * 20
 _TARGET_B = "0x" + "b2" * 20
 _SIGNER = "0x" + "5e" * 20
 _TOKEN = "0x" + "70" * 20
+# The transaction of the script's deploy forge records by default, the time it wrote the record, after every batch
+# saved here, and the block the node holds the deploy's transactions in
+_DEPLOY_TRANSACTION = "0x" + "d1" * 32
+_RECORDED_MS = 1796378430000
+_DEPLOY_BLOCK = 90
 _TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 _ROLES_UPDATED_TOPIC = "0x715ad5ce61fc9595c7b415289d59cf203f23a94fa06f04af7e489a0a76e1fe26"
 _STUB_CAST = """#!/usr/bin/env python3
@@ -457,10 +465,12 @@ arguments = sys.argv[1:]
 with open(os.environ["STUB_CAST_RECORD"], "a") as record:
     record.write(json.dumps(arguments) + "\\n")
 node = json.load(open(os.environ["STUB_NODE"]))
-if arguments[:2] == ["rpc", "eth_getBlockByNumber"]:
+if arguments[:2] == ["rpc", "eth_blockNumber"]:
+    print(json.dumps(node["head"]))
+elif arguments[:2] == ["rpc", "eth_getBlockByNumber"]:
     print(json.dumps(node["blocks"].get(str(int(arguments[2], 16)))))
 elif arguments[:2] == ["rpc", "eth_getTransactionReceipt"]:
-    print(json.dumps(node["receipts"][arguments[2]]))
+    print(json.dumps(node["receipts"].get(arguments[2])))
 elif arguments[0] == "code":
     print(node.get("code", {}).get(arguments[1].lower(), "0x"))
 else:
@@ -515,16 +525,25 @@ def _verify_run(
     status: int = 0,
     rerun_results: dict | None = None,
     local_state: dict | None = None,
+    sent: tuple[str, ...] | None = (_DEPLOY_TRANSACTION,),
 ) -> dict:
     """Run bin/<command> with `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
     its node's state folders (`local_state` in the node's), `batches` in the node's batch folder (name to content,
-    saved in the order given), and, with `bao_base_state`, bao-base's state file at lib/bao-base. The stub forge exits
-    with `status` on its first call, writes `results`, by default one test of the command's check passed, and
-    `rerun_results` from its second call on, and, with `readings`, a check's readings, a file each; the stub cast
-    answers from `node`, code only at the addresses its `code` holds. What forge and cast were called with, and the
-    run's status, output and working directory."""
+    saved in the order given), and, with `bao_base_state`, bao-base's state file at lib/bao-base. forge holds a record
+    of a broadcast of `_SCRIPT` naming the transactions `sent`, written at `_RECORDED_MS`, or none when `sent` is None.
+    The stub forge exits with `status` on its first call, writes `results`, by default one test of the command's check
+    passed, and `rerun_results` from its second call on, and, with `readings`, a check's readings, a file each; the
+    stub cast answers from `node`, code only at the addresses its `code` holds, and the receipt of each of `sent` in
+    block `_DEPLOY_BLOCK`. What forge and cast were called with, and the run's status, output and working directory."""
     work = tmp_path / "work"
     (work / "script" / "verify").mkdir(parents=True, exist_ok=True)
+    node = {"blocks": {}, "receipts": {}, **(node or {})}
+    if sent is not None:
+        record = work / "broadcast" / f"{_SCRIPT}.s.sol" / "1" / f"run-{_RECORDED_MS}.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"transactions": [{"hash": hash_} for hash_ in sent], "timestamp": _RECORDED_MS}))
+        receipt = {"blockNumber": hex(_DEPLOY_BLOCK), "status": "0x1", "logs": []}
+        node["receipts"] = {**{hash_: receipt for hash_ in sent}, **node["receipts"]}
     for folder, state in (
         (work / "deployments" / "mainnet", _STATE),
         (work / "deployments" / "local" / "mainnet", local_state or _STATE),
@@ -544,7 +563,7 @@ def _verify_run(
     for name, body in (("forge", _STUB_FORGE), ("cast", _STUB_CAST)):
         (stub_dir / name).write_text(body)
         (stub_dir / name).chmod(0o755)
-    (tmp_path / "node.json").write_text(json.dumps(node or {"blocks": {}, "receipts": {}}))
+    (tmp_path / "node.json").write_text(json.dumps(node))
     check = f"{_SCRIPT}_{'Deploy' if command == 'verify-script' else 'Batch'}"
     passed = _results(**{f"script/verify/emptying/Silver.t.sol:{check}": {"test_a()": None}})
     results_file = tmp_path / "results.json"
@@ -737,6 +756,57 @@ def test_verify_script_names_no_batch_when_the_script_saved_none(tmp_path):
 
     assert "BAO_CHECK_BATCH_FILE" not in seen["calls"][0]["env"]
     assert "  batch file: none in deployments/local/mainnet/batch" in seen["stderr"].splitlines()
+
+
+# verify-script gives the check the transactions of the script's deploy the node holds (`script_deploy.deployed`), in
+# the order sent, a hash a line in a file of its folder named in BAO_CHECK_TRANSACTIONS, which the check replays; it
+# prints how it knows the deploy, and the file.
+def test_verify_script_gives_the_check_the_deploys_transactions_in_the_order_sent(tmp_path):
+    first, second = "0x" + "d1" * 32, "0x" + "d2" * 32
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], sent=(first, second))
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    folder = f"tmp/verify/{_SCRIPT}_Deploy"
+    assert call["env"]["BAO_CHECK_TRANSACTIONS"] == f"{folder}/transactions.tsv"
+    assert (seen["work"] / folder / "transactions.tsv").read_text() == f"{first}\n{second}\n"
+    lines = seen["stderr"].splitlines()
+    record = f"broadcast/{_SCRIPT}.s.sol/1/run-{_RECORDED_MS}.json"
+    assert (
+        f"  deploy:     {record}, the newest of forge's 1 records of the script's broadcasts whose every transaction "
+        f"the node holds a receipt of, the last in block {_DEPLOY_BLOCK}"
+    ) in lines, lines
+    assert f"  transactions: {folder}/transactions.tsv, 2 transactions" in lines, lines
+
+
+# A deploy that sent nothing (forge holds no record of the script; its deploy is its saved batches, at the block stamped
+# with their createdAt) gives the check an empty file of transactions: the check replays none.
+def test_verify_script_gives_the_check_no_transaction_for_a_deploy_that_sent_nothing(tmp_path):
+    built = 1795710187  # 2026-11-26T16:23:07Z, the time the batch's name holds
+    node = {"head": hex(2), "blocks": {"1": {"timestamp": hex(built)}, "2": {"timestamp": hex(built + 12)}}}
+    batch = {**_batch([(_TARGET_A, "0x01")]), "createdAt": built * 1000}
+    seen = _verify_run(
+        tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches={_SILVER_BATCH: batch}, node=node, sent=None
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    folder = f"tmp/verify/{_SCRIPT}_Deploy"
+    assert seen["calls"][0]["env"]["BAO_CHECK_TRANSACTIONS"] == f"{folder}/transactions.tsv"
+    assert (seen["work"] / folder / "transactions.tsv").read_text() == ""
+    assert f"  transactions: {folder}/transactions.tsv, 0 transactions" in seen["stderr"].splitlines()
+
+
+# A node that holds no deploy of the script stops verify-script before forge runs, saying how that is known: a check of
+# the deploy reads what the deploy wrote.
+def test_verify_script_stops_before_forge_when_the_node_holds_no_deploy_of_the_script(tmp_path):
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], sent=None)
+
+    assert seen["status"] == 1
+    assert (
+        f"❌ local holds no deploy of {_SCRIPT}: forge holds no record of the script in broadcast/{_SCRIPT}.s.sol, a "
+        "broadcast or a dry run, and deployments/local/mainnet/batch holds no batch it saved"
+    ) in seen["stderr"].splitlines(), seen["stderr"]
+    assert seen["calls"] == []
 
 
 def test_verify_script_that_ran_no_test_fails_naming_the_contract(tmp_path):

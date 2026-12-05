@@ -44,8 +44,9 @@ Upgrade testing has two halves:
   maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` reads
   the node and a reference. The reference is mainnet at a registered block: the deploy's check at the state the
   deploy found, the batch's before the activity began. A batch on contracts users act on takes as its reference
-  the node just before its execution (`checkTheBatchAgainstTheNodeBefore`). `DeploymentCheckLib.checkAt` reads the
-  proxies under a prefix at both, views and storage by layout, and each slot the execution wrote. The
+  the node just before its execution (`checkTheBatchAgainstTheNodeBefore`); a deploy on them is checked by its own
+  transactions, replayed, writing no listed proxy (`checkTheDeployWroteNoListedProxy`). `DeploymentCheckLib.checkAt`
+  reads the proxies under a prefix at both, views and storage by layout, and each slot the execution wrote. The
   runner compares the changes between the two, with the execution's transfers, role updates and
   ether, every address named, with the file a reviewer approved, `<Check>.<folder>.approved.toml` beside the
   check (`bin/check_approval.py`): no expected value is computed in code. The file's rules take the changes their

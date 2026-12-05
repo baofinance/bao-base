@@ -154,6 +154,7 @@ import anvil_fork
 import batch_execution
 import check_approval
 import deployment_snap
+import script_deploy
 from provider_failures import reads_as_the_providers
 
 # where the test run has forge write each test's result, and where the gas run builds, which bin/gas_usd.py
@@ -176,8 +177,9 @@ CHECKS = Path("script/verify")
 
 # what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
 # check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer and the
-# RolesUpdated logs of its execution there, the execution's transactions, the transaction that follows the execution
-# in its block when one does, and the file the check writes the ether the execution moved to
+# RolesUpdated logs of its execution there; the transactions the check replays, a batch's execution's or a deploy's;
+# the transaction that follows a batch's execution in its block when one does, and the file the check writes the ether
+# the execution moved to
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
 NODE_VARIABLE = "BAO_CHECK_NODE"
@@ -553,7 +555,8 @@ def _approve(
 def verify_script(argv: Sequence[str]) -> int:
     """`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] <forge
     arguments>`: the checks of the script's deploy, the contract `<Script>_Deploy`, read on the node at block n, the
-    one the deploy left the node at, or at its head. The run's exit status."""
+    one the deploy left the node at, or at its head, given the deploy's transactions (`script_deploy.deployed`). A node
+    that holds no deploy of the script stops the run. The run's exit status."""
     usage = (
         "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] "
         "<forge arguments>..."
@@ -568,9 +571,24 @@ def verify_script(argv: Sequence[str]) -> int:
     if "--block" in values and not re.fullmatch(r"[0-9]+", values["--block"]):
         sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
     node, state_folder, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
+    found, how = script_deploy.deployed(script, values["--network"], "--local" in flags)
+    if found is None:
+        sys.exit(f"❌ {node} holds no deploy of {script}: {how}")
     contract = f"{script}_Deploy"
-    environ = {**os.environ, **invariant_settings(os.environ), NODE_VARIABLE: node}
+    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+    folder.mkdir(parents=True, exist_ok=True)
+    transactions = folder / "transactions.tsv"
+    transactions.write_text("".join(f"{transaction}\n" for transaction in found.transactions))
+    environ = {
+        **os.environ,
+        **invariant_settings(os.environ),
+        NODE_VARIABLE: node,
+        TRANSACTIONS_VARIABLE: str(transactions),
+    }
     print(f"verify-script {script}: {contract}, read on {node}", file=sys.stderr, flush=True)
+    print(f"  deploy:     {how}", file=sys.stderr, flush=True)
+    count = _some(len(found.transactions), "transaction")
+    print(f"  transactions: {transactions}, {count}", file=sys.stderr, flush=True)
     if "--block" in values:
         environ[BLOCK_VARIABLE] = values["--block"]
         print(f"  block:      {values['--block']}", file=sys.stderr, flush=True)
@@ -585,7 +603,6 @@ def verify_script(argv: Sequence[str]) -> int:
         print(f"  batch file: {newest}", file=sys.stderr, flush=True)
     else:
         print(f"  batch file: none in {state_folder / 'batch'}", file=sys.stderr, flush=True)
-    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
     return _verify(contract, environ, folder, state_files, arguments, {})
 
 

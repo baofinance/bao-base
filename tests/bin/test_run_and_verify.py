@@ -6,13 +6,12 @@ batch_execution, replaced here by what each test says the node holds. A command 
 writes it, replaced here by `$` and its arguments."""
 
 import json
-import os
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 import run_and_verify
+import script_deploy
 
 SCRIPT = "EmptyMarkets_SILVER_mainnet"
 FIRST, SECOND = (
@@ -20,6 +19,8 @@ FIRST, SECOND = (
     for suffix in ("SILVER", "GOLD")
 )
 RECORD = Path(f"broadcast/{SCRIPT}.s.sol/1/run-1796378430000.json")
+# The transaction the record names
+SENT = ["0x" + "aa" * 32]
 OPTIONS = [SCRIPT, "--salt", "harbor_v1", "--network", "mainnet"]
 LOCAL = [*OPTIONS, "--local", "--broadcast", "-vv"]
 NETWORK = [*OPTIONS, "--broadcast", "--account", "deployer", "-vv"]
@@ -63,7 +64,7 @@ class _Steps:
         self.saved = list(saved)
         self.blocks = iter(blocks)
         self.found = found
-        self.landed = run_and_verify.Deployed(RECORD, DEPLOYED, self.saved) if landed is LANDS else landed
+        self.landed = script_deploy.Deployed(RECORD, SENT,DEPLOYED, self.saved) if landed is LANDS else landed
         self.ran = False
         self.held = held or {}
         self.deploy_fails = deploy_fails
@@ -73,7 +74,7 @@ class _Steps:
         monkeypatch.setattr(run_and_verify.forge_test_runs, "verify_script", self.verify_script)
         monkeypatch.setattr(run_and_verify.run_batch, "execute", self.execute)
         monkeypatch.setattr(run_and_verify.forge_test_runs, "verify_batch", self.verify_batch)
-        monkeypatch.setattr(run_and_verify, "_deployed", self.deployed)
+        monkeypatch.setattr(run_and_verify.script_deploy, "deployed", self.deployed)
         monkeypatch.setattr(run_and_verify, "_executed", self.executed)
         monkeypatch.setattr(run_and_verify.batch_execution, "head", lambda node: DEPLOYED)
         monkeypatch.setattr(run_and_verify.bao_base_run, "typed", lambda arguments: "$ " + " ".join(arguments))
@@ -153,7 +154,7 @@ def test_executes_and_checks_each_batch_the_deploy_saved_in_order(monkeypatch):
 # A deploy the node holds is not run again: its check is at the block of its last transaction, and its batches are the
 # ones its run saved.
 def test_a_deploy_found_on_the_node_is_not_run_again(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, found=run_and_verify.Deployed(RECORD, 80, [FIRST]), blocks=[81])
+    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST]), blocks=[81])
 
     assert run_and_verify.main(LOCAL) == 0
     assert steps.steps() == [_deploy_check(80), ("run-batch", str(FIRST), "mainnet", None), _check(FIRST, 81)]
@@ -163,7 +164,7 @@ def test_a_deploy_found_on_the_node_is_not_run_again(monkeypatch, capsys):
 # A deploy run is checked at the block of its last transaction, which the node is searched for after the run: on a
 # network other transactions follow it.
 def test_a_deploy_run_is_checked_at_the_block_of_its_last_transaction(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, saved=[FIRST], landed=run_and_verify.Deployed(RECORD, 88, [FIRST]), held={FIRST: 95})
+    steps = _Steps(monkeypatch, saved=[FIRST], landed=script_deploy.Deployed(RECORD, SENT,88, [FIRST]), held={FIRST: 95})
 
     assert run_and_verify.main(NETWORK) == 0
     assert steps.steps()[1] == ("verify-script", *OPTIONS, "--block", "88", "-vv")
@@ -175,7 +176,7 @@ def test_a_deploy_run_is_checked_at_the_block_of_its_last_transaction(monkeypatc
 # A batch the node holds is not run again, and is checked at the block it is in. The node is searched for each batch
 # after the deploy's block, then after the block of the batch before.
 def test_a_batch_found_on_the_node_is_not_run_again_and_is_checked_at_its_block(monkeypatch, capsys):
-    deployed = run_and_verify.Deployed(RECORD, 80, [FIRST, SECOND])
+    deployed = script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND])
     steps = _Steps(monkeypatch, found=deployed, held={FIRST: 84}, blocks=[85])
 
     assert run_and_verify.main(LOCAL) == 0
@@ -195,7 +196,7 @@ def test_a_batch_found_on_the_node_is_not_run_again_and_is_checked_at_its_block(
 # is skipped and how that is known, the deploy naming the batches its run saved; a check says it always runs and the
 # block it reads; each step run ends with its result.
 def test_each_step_is_a_section_naming_its_command_whether_it_ran_and_how_that_is_known(monkeypatch, capsys):
-    _Steps(monkeypatch, found=run_and_verify.Deployed(RECORD, 80, [FIRST, SECOND]), held={FIRST: 84}, blocks=[85])
+    _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND]), held={FIRST: 84}, blocks=[85])
 
     run_and_verify.main(LOCAL)
 
@@ -249,7 +250,7 @@ def test_a_deploy_run_says_why_and_ends_with_its_result(monkeypatch, capsys):
 # A deploy run that sends no transaction is found after it by the batches it saved, and is checked at the block they
 # were built at.
 def test_a_deploy_run_that_sends_nothing_is_checked_at_the_block_its_batches_were_built_at(monkeypatch, capsys):
-    built = run_and_verify.Deployed(None, 77, [FIRST])
+    built = script_deploy.Deployed(None, [], 77, [FIRST])
     steps = _Steps(monkeypatch, saved=[FIRST], landed=built, blocks=[78])
 
     assert run_and_verify.main(LOCAL) == 0
@@ -337,7 +338,7 @@ def test_a_run_without_broadcast_is_a_dry_run_of_the_deploy_and_stops_after_it(m
 # Without --broadcast a batch the local node does not hold is not run, and the run stops there; what the node holds is
 # still checked.
 def test_a_run_without_broadcast_runs_no_batch_the_node_does_not_hold(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, found=run_and_verify.Deployed(RECORD, 80, [FIRST, SECOND]), blocks=[101])
+    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND]), blocks=[101])
 
     assert run_and_verify.main([*OPTIONS, "--local", "-vv"]) == 0
     assert steps.steps() == [_deploy_check(80)]
@@ -349,7 +350,7 @@ def test_a_run_without_broadcast_runs_no_batch_the_node_does_not_hold(monkeypatc
 # On a network each step runs without --local, the deploy with the account that signs it. The Safe's signers execute
 # each batch, so none is run: each is searched for on the network and checked at its block.
 def test_on_a_network_each_step_reads_the_network_and_no_batch_is_run(monkeypatch, capsys):
-    deployed = run_and_verify.Deployed(RECORD, 88, [FIRST, SECOND])
+    deployed = script_deploy.Deployed(RECORD, SENT,88, [FIRST, SECOND])
     steps = _Steps(monkeypatch, saved=[FIRST, SECOND], landed=deployed, held={FIRST: 95, SECOND: 97})
 
     assert run_and_verify.main(NETWORK) == 0
@@ -369,7 +370,7 @@ def test_on_a_network_each_step_reads_the_network_and_no_batch_is_run(monkeypatc
 # On a network a batch the Safe's signers have not executed stops the run, which does not fail: it says what the
 # signers do, and the command that, run again once they have, finds the batch and checks it. Later batches wait too.
 def test_a_network_run_stops_at_a_batch_not_executed_naming_the_command_to_run_again(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, found=run_and_verify.Deployed(RECORD, 80, [FIRST, SECOND]))
+    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND]))
 
     assert run_and_verify.main(NETWORK) == 0
     assert [call[:2] for call in steps.calls] == [("verify-script", SCRIPT), ("search", str(FIRST))]
@@ -397,254 +398,13 @@ def test_a_local_run_ends_with_the_command_that_does_the_same_on_the_network(mon
         f"  On mainnet, the same: $ run-and-verify {' '.join(OPTIONS)} --broadcast --account <name> -vv"
     )
 
-    _Steps(monkeypatch, saved=[FIRST], landed=run_and_verify.Deployed(RECORD, 88, [FIRST]), held={FIRST: 95})
+    _Steps(monkeypatch, saved=[FIRST], landed=script_deploy.Deployed(RECORD, SENT,88, [FIRST]), held={FIRST: 95})
     run_and_verify.main(NETWORK)
 
     assert not any("On mainnet" in line for line in _summary(capsys.readouterr().err, "mainnet"))
 
 
-# ── what the node holds ───────────────────────────────────────────────────────────────────────────
-
-RECORDED = datetime(2026, 12, 4, 10, 0, 30, tzinfo=timezone.utc)
-LATER = datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc)
-
-
-def _record_path(chain, written):
-    return Path("broadcast") / f"{SCRIPT}.s.sol" / chain / f"run-{int(written.timestamp() * 1000)}.json"
-
-
-def _project(tmp_path, monkeypatch, receipts, records=None):
-    """A project in `tmp_path` whose forge records broadcasts in broadcast/, a record of the script on chain 1 by default
-    (its chain, its transactions' hashes, the time written), the newest of each chain also as `run-latest.json`, as
-    forge writes them, and a node holding the receipt `receipts` maps each hash to; each node read is recorded in
-    `asked`, by the node read."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(run_and_verify, "forge_config", lambda root: {"broadcast": "broadcast"})
-    asked = []
-
-    def receipt(node, transaction):
-        asked.append(node)
-        return receipts.get(transaction)
-
-    monkeypatch.setattr(run_and_verify.batch_execution, "receipt", receipt)
-    for chain, hashes, written in records if records is not None else [("1", ["0xa", "0xb"], RECORDED)]:
-        path = tmp_path / _record_path(chain, written)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        record = json.dumps(
-            {"transactions": [{"hash": hash_} for hash_ in hashes], "timestamp": int(written.timestamp() * 1000)}
-        )
-        path.write_text(record)
-        (path.parent / "run-latest.json").write_text(record)
-    return asked
-
-
-def _saved(tmp_path, time, *suffixes, script=SCRIPT, folder="deployments/local/mainnet/batch", built=None):
-    """Batch files of `script` a run at `time` saved in `folder`, one second apart in the order given, each built at the
-    time `built`, its createdAt, in seconds, by default `time`."""
-    folder = tmp_path / folder
-    folder.mkdir(parents=True, exist_ok=True)
-    files = []
-    for order, suffix in enumerate(suffixes):
-        file = folder / f"{script}_{time:%Y-%m-%dT%H:%M:%SZ}_{suffix}.json"
-        file.write_text(json.dumps({"createdAt": (built if built is not None else int(time.timestamp())) * 1000}))
-        os.utime(file, (time.timestamp() + order, time.timestamp() + order))
-        files.append(file.relative_to(tmp_path))
-    return files
-
-
-def _receipt(block):
-    return {"blockNumber": hex(block)}
-
-
-# The deploy is forge's newest broadcast of the script whose every transaction the node holds a receipt of; its block is
-# that of its last transaction. How that is known names the record. A record of another chain, whose transaction the
-# node does not hold, is passed over.
-def test_deployed_is_the_newest_broadcast_whose_transactions_the_node_holds(tmp_path, monkeypatch):
-    _project(
-        tmp_path,
-        monkeypatch,
-        {"0xa": _receipt(11), "0xb": _receipt(12)},
-        records=[("1", ["0xa", "0xb"], RECORDED), ("11155111", ["0xc"], LATER)],
-    )
-    files = _saved(tmp_path, datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc), "SILVER@harbor_multisig")
-    record = _record_path("1", RECORDED)
-
-    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
-        run_and_verify.Deployed(record, 12, files),
-        f"{record}, the newest of forge's 2 records of the script's broadcasts whose every transaction the node holds "
-        "a receipt of, the last in block 12",
-    )
-
-
-# A local node is a fork with the network's chain id, so forge writes a local run's record and a network run's to one
-# folder. A newer record whose transactions the node holds no receipt of, `run-latest.json` among them, is passed over
-# for an older one it holds: a network run after a local rehearsal finds the network's deploy, and reads the network.
-def test_deployed_passes_over_newer_records_the_node_holds_no_receipt_of(tmp_path, monkeypatch):
-    asked = _project(
-        tmp_path,
-        monkeypatch,
-        {"0xa": _receipt(11), "0xb": _receipt(12)},
-        records=[("1", ["0xa", "0xb"], RECORDED), ("1", ["0xc"], LATER)],
-    )
-    run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
-    _saved(tmp_path, run, "SILVER@harbor_multisig", folder="deployments/mainnet/batch")
-
-    found, _ = run_and_verify._deployed(SCRIPT, "mainnet", False)
-
-    assert (found.record, found.block) == (_record_path("1", RECORDED), 12)
-    assert set(asked) == {"mainnet"}
-
-
-# No deploy when forge's records of the script's broadcasts name no transaction, or when the node holds no receipt of
-# one of each record's transactions; how that is known says which.
-def test_deployed_is_none_without_a_broadcast_the_node_holds(tmp_path, monkeypatch):
-    for name, records, receipts, how in (
-        (
-            "no transaction",
-            [("1", [], RECORDED)],
-            {},
-            f"none of forge's 1 records of the script's broadcasts in broadcast/{SCRIPT}.s.sol names transactions the "
-            "node holds a receipt of each",
-        ),
-        (
-            "a receipt missing",
-            [("1", ["0xa", "0xb"], RECORDED), ("1", ["0xc"], LATER)],
-            {"0xa": _receipt(11)},
-            f"none of forge's 2 records of the script's broadcasts in broadcast/{SCRIPT}.s.sol names transactions the "
-            "node holds a receipt of each",
-        ),
-    ):
-        case = tmp_path / name
-        case.mkdir()
-        _project(case, monkeypatch, receipts, records=records)
-
-        assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (None, how), name
-
-
-# The deploy's batches are those its run saved, in the order saved: the script's batch files of the newest save time not
-# after forge's record of the run. An earlier run's, a later dry run's, and another script's are not among them.
-def test_deployed_takes_the_batches_its_run_saved_in_order(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {"0xa": _receipt(11), "0xb": _receipt(12)})
-    _saved(tmp_path, datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone.utc), "SILVER@harbor_multisig")
-    run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
-    files = _saved(tmp_path, run, "seed@harbor_multisig", "configure@harbor_multisig")
-    _saved(tmp_path, run, "SILVER@harbor_multisig", script="EmptyMarkets_GOLD_mainnet")
-    _saved(tmp_path, datetime(2026, 12, 4, 11, 0, 0, tzinfo=timezone.utc), "SILVER@harbor_multisig")
-
-    found, _ = run_and_verify._deployed(SCRIPT, "mainnet", True)
-
-    assert found.saved == files
-
-
-# On a network the deploy's batches are in the network's batch folder, where run-script saves a network run's; the
-# local node's are not among them.
-def test_deployed_on_a_network_takes_its_batches_from_the_networks_folder(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {"0xa": _receipt(11), "0xb": _receipt(12)})
-    run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
-    _saved(tmp_path, run, "SILVER@harbor_multisig")
-    files = _saved(tmp_path, run, "SILVER@harbor_multisig", folder="deployments/mainnet/batch")
-
-    found, _ = run_and_verify._deployed(SCRIPT, "mainnet", False)
-
-    assert found.saved == files
-
-
-def _stamped(monkeypatch, blocks):
-    """A node whose blocks stamped with the times `blocks` names are the blocks it maps them to, and no other block has
-    a time named here; each node asked is recorded in the list returned."""
-    asked = []
-
-    def block_at(node, time):
-        asked.append(node)
-        return blocks.get(time)
-
-    monkeypatch.setattr(run_and_verify.batch_execution, "block_at", block_at)
-    return asked
-
-
-# A script forge holds no record of, a broadcast or a dry run, sends nothing: its deploy is its newest save of batches
-# in the node's batch folder, in the order saved, at the block stamped with their createdAt, the head the script built
-# them at. An earlier save, and another script's newer one, are not among them.
-def test_deployed_takes_the_newest_save_of_a_script_forge_holds_no_record_of(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {}, records=[])
-    _saved(tmp_path, datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone.utc), "MCAP@harbor_multisig")
-    run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
-    built = int(run.timestamp()) - 7
-    files = _saved(tmp_path, run, "seed@harbor_multisig", "configure@harbor_multisig", built=built)
-    _saved(tmp_path, LATER, "MCAP@harbor_multisig", script="EmptyMarkets_GOLD_mainnet")
-    asked = _stamped(monkeypatch, {built: 77})
-
-    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
-        run_and_verify.Deployed(None, 77, files),
-        f"forge holds no record of the script in broadcast/{SCRIPT}.s.sol, a broadcast or a dry run, so it sends "
-        "nothing: its deploy is its newest save of batches in deployments/local/mainnet/batch, at "
-        "2026-12-04T10:00:00Z, built at block 77, the block stamped with their createdAt",
-    )
-    assert asked == ["local"]
-
-
-# A script forge holds a dry run's record of sends transactions, so its saved batches are no deploy: with no record of a
-# broadcast there is none.
-def test_deployed_takes_no_save_of_a_script_forge_recorded_a_dry_run_of(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {}, records=[])
-    dry = tmp_path / "broadcast" / f"{SCRIPT}.s.sol" / "1" / "dry-run" / "run-latest.json"
-    dry.parent.mkdir(parents=True)
-    dry.write_text(json.dumps({"transactions": [{"hash": None}], "timestamp": 0}))
-    _saved(tmp_path, RECORDED, "SILVER@harbor_multisig")
-    _stamped(monkeypatch, {int(RECORDED.timestamp()): 77})
-
-    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
-        None,
-        f"forge holds no record of a broadcast of the script in broadcast/{SCRIPT}.s.sol",
-    )
-
-
-# A script forge holds no record of that saved no batch in the node's batch folder has no deploy; how that is known says
-# both.
-def test_deployed_is_none_when_the_script_left_no_record_and_saved_no_batch(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {}, records=[])
-    _saved(tmp_path, RECORDED, "SILVER@harbor_multisig", script="EmptyMarkets_GOLD_mainnet")
-    _saved(tmp_path, RECORDED, "SILVER@harbor_multisig", folder="deployments/mainnet/batch")
-
-    assert run_and_verify._deployed(SCRIPT, "mainnet", True) == (
-        None,
-        f"forge holds no record of the script in broadcast/{SCRIPT}.s.sol, a broadcast or a dry run, and "
-        "deployments/local/mainnet/batch holds no batch it saved",
-    )
-
-
-# A save whose batches were built at different times stops the run, naming each file and its time.
-def test_deployed_stops_at_a_save_whose_files_differ_in_time(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {}, records=[])
-    first, second = _saved(tmp_path, RECORDED, "seed@harbor_multisig", "configure@harbor_multisig")
-    built = int(RECORDED.timestamp())
-    (tmp_path / second).write_text(json.dumps({"createdAt": (built + 12) * 1000}))
-    _stamped(monkeypatch, {built: 77, built + 12: 78})
-
-    with pytest.raises(SystemExit) as raised:
-        run_and_verify._deployed(SCRIPT, "mainnet", True)
-
-    assert str(raised.value) == (
-        f"❌ the batches {SCRIPT} saved at 2026-12-04T10:00:30Z were built at different times: {first} at {built}, "
-        f"{second} at {built + 12}"
-    )
-
-
-# A save built at a time no block of the node is stamped with stops the run, naming the file, the time and the node.
-def test_deployed_stops_at_a_save_no_block_is_stamped_with(tmp_path, monkeypatch):
-    _project(tmp_path, monkeypatch, {}, records=[])
-    (file,) = _saved(tmp_path, RECORDED, "SILVER@harbor_multisig")
-    _stamped(monkeypatch, {})
-
-    with pytest.raises(SystemExit) as raised:
-        run_and_verify._deployed(SCRIPT, "mainnet", True)
-
-    assert str(raised.value) == (
-        f"❌ no block of local is stamped {int(RECORDED.timestamp())}, the time {file} was built at (its createdAt)"
-    )
-
-
-SIGNER = "0x" + "99" * 20
+SIGNER ="0x" + "99" * 20
 
 
 def _signer_acts(monkeypatch, rises, blocks, head=100):

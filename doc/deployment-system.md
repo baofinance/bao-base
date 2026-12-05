@@ -118,7 +118,9 @@ named after the script, `<Script>_Deploy` and `<Script>_Batch`, wherever `script
 none ran. They name for the check, in the environment, the node, the listing of the node's state files, and the
 batch file: for verify-script the newest the script saved, for verify-batch the one given. Each names the block
 checked: verify-script the one `--block` gives, the block the deploy left the node at, needed once a batch has run
-after it; without, the check reads the node's head. verify-batch first
+after it; without, the check reads the node's head. verify-script first finds the deploy the node holds, as
+run-and-verify finds it (`bin/script_deploy.py`, below), and stops when there is none; it names the deploy's
+transactions (`transactions.tsv`, none for a deploy that sent none), which a check may replay. verify-batch first
 finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
 It names the block; writes the `Transfer` and `RolesUpdated` logs of that execution to `transfers.tsv` and
@@ -154,8 +156,11 @@ or at its block when the execution ends it. Each reads mainnet at a block of the
 (`DeploymentCheckLib.checkAt`), `comparedWith`: the state the deploy found, or the state the batch found. A batch on
 contracts users act on, which no registered block holds as the batch found them, is checked by
 `checkTheBatchAgainstTheNodeBefore(check, restoredFrom)`: it compares with the node just before the execution,
-forked at the execution's first transaction (`forkBeforeTheBatch`), the block's earlier transactions applied. The code
-check reads the implementation each proxy ran at `restoredFrom`.
+forked at the execution's first transaction (`forkBeforeTheTransactions`), the block's earlier transactions applied. A
+deploy on such contracts is checked by `checkTheDeployWroteNoListedProxy(check, restoredFrom)`, with no comparison: its
+transactions, replayed in order on one fork just before the first, whatever blocks they span, write no slot of a proxy
+the listing names. It fits a deploy of implementations only. The code check reads the implementation each proxy ran at
+`restoredFrom`.
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the execution's
@@ -168,7 +173,8 @@ check reads the implementation each proxy ran at `restoredFrom`.
   `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a file.
 - **The replay.** verify-batch's check replays the execution's transactions on the node from just before the
   execution, recording the slots they wrote and the ether they moved; each slot must hold just after the execution
-  what the replay left in it, or the check stops.
+  what the replay left in it, or the check stops. `checkTheDeployWroteNoListedProxy` replays the deploy's the same
+  way, and stops on each slot of a listed proxy they wrote.
 - **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the changes
   between the two points, an entry a line per reading whose value differs, with its value at each (`(absent)` where
   a point has none), and the execution's transfers, role updates and ether, every address written as its name. A view
