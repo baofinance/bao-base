@@ -635,6 +635,46 @@ contract JsonSerializerTest is Test {
         assertContains(json, ',"implementations":{},"libraries":{},"proxies":{}}');
     }
 
+    /// @dev Rendering's memory grows in proportion to the entries: a state of 4N alike entries allocates at most 4 times
+    ///      what N take, plus the section buffers' spare capacity. Each entry renders alike whatever their number, so
+    ///      all the memory but the three section buffers' grows in proportion. A buffer at least doubles its capacity
+    ///      each time it fills, and keeps it under 3 times its length plus 32 bytes, so it allocates under 6 times its
+    ///      length plus 64 bytes, and 96 bytes for each of its reallocations, at most 32.
+    function test_renderState_memoryGrowsInProportionToTheEntries() public view {
+        (uint256 fewAllocated, ) = _renderedMemory(32);
+        (uint256 manyAllocated, uint256 manyLength) = _renderedMemory(128);
+
+        assertLe(manyAllocated, 4 * fewAllocated + 6 * manyLength + 3 * (64 + 32 * 96), "memory per entry");
+    }
+
+    /// @dev The memory `renderState` allocates for `count` alike implementations, each for a proxy of its own, and the
+    ///      length of what it renders.
+    function _renderedMemory(uint256 count) private view returns (uint256 allocated, uint256 length) {
+        DeploymentTypes.State memory state;
+        state.network = "mainnet";
+        state.saltPrefix = "test_v1";
+        state.implementations = new DeploymentTypes.ImplementationRecord[](count);
+        state.proxies = new DeploymentTypes.ProxyRecord[](count);
+        for (uint256 i = 0; i < count; ++i) {
+            // keys of one length while count is at most 9000
+            string memory key = string.concat("market", vm.toString(1000 + i));
+            address implementation = address(uint160(0x1000 + i));
+            // 2024-01-01T00:00:00Z
+            state.implementations[i] = _impl(key, "src/Minter.sol", "Minter_v1", implementation, 1704067200);
+            state.proxies[i] = _prox(key, address(uint160(0x2000 + i)), implementation, "", 1704067200);
+        }
+        uint256 before = _freeMemoryPointer();
+        length = bytes(JsonSerializer.renderState(state)).length;
+        allocated = _freeMemoryPointer() - before;
+    }
+
+    /// @dev Where the next allocation goes: every allocation moves it up, and nothing moves it down.
+    function _freeMemoryPointer() private pure returns (uint256 pointer) {
+        assembly {
+            pointer := mload(0x40)
+        }
+    }
+
     /// @dev One library sorts to itself.
     function test_sortedLibraries_oneLibrary() public pure {
         DeploymentTypes.LibraryRecord[] memory one = new DeploymentTypes.LibraryRecord[](1);

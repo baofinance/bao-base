@@ -3,11 +3,14 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {LibString} from "@solady/utils/LibString.sol";
 import {DateTimeLib} from "@solady/utils/DateTimeLib.sol";
+import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 
-/// @notice JSON serialization for deployment state.
+/// @notice JSON serialization for deployment state. Each list is appended to a buffer, so the memory a state takes grows
+///         in proportion to its entries.
 library JsonSerializer {
     using LibString for string;
+    using DynamicBufferLib for DynamicBufferLib.DynamicBuffer;
 
     uint256 internal constant SCHEMA_VERSION = 2;
 
@@ -152,12 +155,9 @@ library JsonSerializer {
     function renderImplementationsMap(
         DeploymentTypes.ImplementationRecord[] memory records,
         string[] memory implementationLabels
-    ) internal pure returns (string memory body) {
-        uint256 length = records.length;
-        if (length == 0) {
-            return "";
-        }
-        for (uint256 i = 0; i < length; ++i) {
+    ) internal pure returns (string memory) {
+        DynamicBufferLib.DynamicBuffer memory body;
+        for (uint256 i = 0; i < records.length; ++i) {
             DeploymentTypes.ImplementationRecord memory rec = records[i];
             string memory entry = string.concat(
                 '"',
@@ -176,8 +176,9 @@ library JsonSerializer {
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
             );
-            body = bytes(body).length == 0 ? entry : string.concat(body, ",", entry);
+            body.p(bytes(i == 0 ? "" : ","), bytes(entry));
         }
+        return body.s();
     }
 
     /// @notice The `libraries` section's entries, keyed by the checksummed address, in the order given, each with its
@@ -185,7 +186,8 @@ library JsonSerializer {
     function renderLibrariesMap(
         DeploymentTypes.LibraryRecord[] memory records,
         string[] memory libraryLabels
-    ) internal pure returns (string memory body) {
+    ) internal pure returns (string memory) {
+        DynamicBufferLib.DynamicBuffer memory body;
         for (uint256 i = 0; i < records.length; ++i) {
             DeploymentTypes.LibraryRecord memory rec = records[i];
             string memory entry = string.concat(
@@ -203,8 +205,9 @@ library JsonSerializer {
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
             );
-            body = bytes(body).length == 0 ? entry : string.concat(body, ",", entry);
+            body.p(bytes(i == 0 ? "" : ","), bytes(entry));
         }
+        return body.s();
     }
 
     /// @notice `,"libraries":[...]`, the addresses checksummed and in ascending order, where the libraries are recorded,
@@ -214,12 +217,11 @@ library JsonSerializer {
             return "";
         }
         address[] memory sorted = sortedAddresses(libraries);
-        string memory list;
+        DynamicBufferLib.DynamicBuffer memory list;
         for (uint256 i = 0; i < sorted.length; ++i) {
-            string memory item = _quote(LibString.toHexStringChecksummed(sorted[i]));
-            list = i == 0 ? item : string.concat(list, ",", item);
+            list.p(bytes(i == 0 ? "" : ","), bytes(_quote(LibString.toHexStringChecksummed(sorted[i]))));
         }
-        field = string.concat(',"libraries":[', list, "]");
+        field = string.concat(',"libraries":[', list.s(), "]");
     }
 
     /// @notice `,"commit":"..."` where the run named the commit it deployed from, and nothing where it did not.
@@ -265,10 +267,11 @@ library JsonSerializer {
         DeploymentTypes.ImplementationRecord[] memory implementations,
         string[] memory implementationLabels,
         string memory saltPrefix
-    ) internal pure returns (string memory body) {
+    ) internal pure returns (string memory) {
+        DynamicBufferLib.DynamicBuffer memory body;
         for (uint256 i = 0; i < records.length; ++i) {
             DeploymentTypes.ProxyRecord memory rec = records[i];
-            string memory history;
+            DynamicBufferLib.DynamicBuffer memory history;
             for (uint256 h = 0; h < rec.implementationHistory.length; ++h) {
                 DeploymentTypes.Installed memory installed = rec.implementationHistory[h];
                 uint256 at = implementations.length;
@@ -289,7 +292,7 @@ library JsonSerializer {
                     _quote(formatTimestamp(uint256(installed.since))),
                     "}"
                 );
-                history = h == 0 ? item : string.concat(history, ",", item);
+                history.p(bytes(h == 0 ? "" : ","), bytes(item));
             }
             string memory entry = string.concat(
                 '"',
@@ -297,7 +300,7 @@ library JsonSerializer {
                 '":{"address":',
                 _quote(LibString.toHexStringChecksummed(rec.proxy)),
                 ',"implementationHistory":[',
-                history,
+                history.s(),
                 '],"salt":',
                 _quote(string.concat(saltPrefix, "::", rec.id)),
                 _commitField(rec.commit),
@@ -305,8 +308,9 @@ library JsonSerializer {
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
             );
-            body = i == 0 ? entry : string.concat(body, ",", entry);
+            body.p(bytes(i == 0 ? "" : ","), bytes(entry));
         }
+        return body.s();
     }
 
     /// @notice Count the number of fields in a salt (separated by ::).
