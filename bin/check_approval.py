@@ -8,11 +8,14 @@ section but the first. Every entry is a row of values, its columns named in the 
 '<after>', 2]`, a pattern for a change's contract, reading, value before and value after, each a Python regular
 expression that must match the whole field as the state section writes it, then the number of changes the rule takes.
 The four are one regular expression over the four fields, so a pattern can refer to a group an earlier one captures,
-`\\1` or `(?P=name)`: `['BTC::([^:]+)::minter', '…', 'Minter_v3\\(BTC::\\1::minter\\)', …]` takes each minter's own
+`\\1` or `(?P=name)`: `['BTC::(.*)::minter', '…', 'Minter_v3\\(BTC::\\1::minter\\)', …]` takes each minter's own
 upgrade, not one to another market's implementation.
 `state`: a change, its contract, its reading, its value at the reference point and its value at the point checked,
 `(absent)` at a point the reading has no value at, a blank line between one contract's changes and the next's, a view's
-revert as its error and arguments where the build has the error. Then a section for each kind of execution line, a
+revert as its error and arguments where the build has the error. A view's answer the listing reads raw, a struct or an
+array, is written a change a field where it decodes as the view's outputs in the build, each field named by its path
+after the reading, `config().redeem.ratios[0]`, a dynamic array by its `.length` and its elements; an answer that does
+not decode is written as read. Then a section for each kind of execution line, a
 line its fields: a batch's check reads `transfers`, `roles` and `ether`; a deploy's check reads none. A reading with the
 same value at both points is not written. A change the first matching rule takes is not written in the state: the rule
 is written with the number of changes it took, so a change more or fewer differs from the approved count, and the
@@ -41,12 +44,17 @@ import difflib
 import json
 import re
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
 
+import eth_abi
 from Crypto.Hash import keccak
+from eth_abi.exceptions import DecodingError
+
+import deployment_snap
 
 # The sections of every approved file, before those of the execution's kinds
 SECTIONS = ("names", "rules", "state")
@@ -102,13 +110,21 @@ STATIC = re.compile(r"address|bool|u?int\d*|bytes\d+")
 # An error of the build, by its selector (`0x` and 8 hex digits): its name and its arguments' types
 Errors = Mapping[str, tuple[str, tuple[str, ...]]]
 
+# A view of the build the listing reads raw, by its signature, `name()` or `name(address)`: its outputs (`_shape`)
+Views = Mapping[str, Sequence[Mapping]]
+
+# A view's reading as read: its name, then in brackets the address it takes, if it takes one
+VIEW = re.compile(r"(\w+)\((0x[0-9a-fA-F]{40})?\)")
+
+# A view's raw answer as the listing writes it: `0x`, then its bytes in hex
+RAW = re.compile(r"0x(?:[0-9a-fA-F]{2})*")
+
 # Values so many settings share that naming one setting would mislead
 TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
 
-# What a proposed rule captures where its changes differ: a part of the contract's name, between `::`s, the market in
-# `BTC::fxUSD::minter`; or the name of an address the reading names, whatever the name
-PART = "[^:]+"
-ARGUMENT = ".+"
+# The characters re treats as special outside a character class, as its documentation lists them: a proposed rule
+# escapes a field's text at these alone, so it reads as a rule written by hand
+SPECIAL = re.compile(r"[.^$*+?{}\[\]\\|()]")
 
 
 @dataclass(frozen=True)
@@ -265,6 +281,83 @@ def build_errors(artifacts: Path) -> dict[str, tuple[str, tuple[str, ...]]]:
     return errors
 
 
+def _shape(argument: Mapping, named: bool) -> dict:
+    """What of an ABI argument decodes its value and names its fields: its type, its name where `named`, and its
+    components, each with its name."""
+    shape: dict = {"type": argument["type"]}
+    if named:
+        shape["name"] = argument["name"]
+    if "components" in argument:
+        shape["components"] = [_shape(component, True) for component in argument["components"]]
+    return shape
+
+
+def build_views(artifacts: Path) -> dict[str, list[dict]]:
+    """Each view of the build's artifacts in `artifacts`, forge's out folder (`<source>.sol/<contract>.json`), that the
+    listing reads raw (`deployment_snap`), by its signature, `name()` or `name(address)`: its outputs, each its type and
+    components (`_shape`), its name too where there are several. A view whose outputs differ between the build's types
+    is left out."""
+    found: dict[str, list[list[dict]]] = {}
+    for artifact in sorted(artifacts.glob("*.sol/*.json")):
+        for signature, entry in deployment_snap.listed_views(json.loads(artifact.read_text()).get("abi", [])):
+            outputs = entry["outputs"]
+            if deployment_snap.view_outputs(outputs) == "raw":
+                found.setdefault(signature, []).append([_shape(output, len(outputs) > 1) for output in outputs])
+    return {signature: shapes[0] for signature, shapes in found.items() if all(shape == shapes[0] for shape in shapes)}
+
+
+def _field(kind: str, value: object) -> str:
+    """A decoded value of the elementary ABI type `kind` as the check writes one: a bool as `true` or `false`, bytes in
+    hex after `0x`, a string in double quotes, escaped as JSON escapes it; an address, checksummed, and a number as
+    Python writes them."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, bytes):
+        return "0x" + value.hex()
+    if kind == "string":
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _leaves(path: str, argument: Mapping, value: object) -> Iterator[tuple[str, str]]:
+    """Each elementary field of `value`, decoded as `argument`, by its path after `path`, and its value (`_field`): a
+    tuple's components by `.` and their names, or `[i]` for one with none; a dynamic array by `.length`, then each
+    element by `[i]`; a fixed array by its elements."""
+    kind = argument["type"]
+    if kind.endswith("]"):
+        element = {**argument, "type": kind[: kind.rindex("[")]}
+        if kind.endswith("[]"):
+            yield f"{path}.length", str(len(value))
+        for index, item in enumerate(value):
+            yield from _leaves(f"{path}[{index}]", element, item)
+    elif kind == "tuple":
+        for index, (component, item) in enumerate(zip(argument["components"], value)):
+            name = component.get("name")
+            yield from _leaves(f"{path}.{name}" if name else f"{path}[{index}]", component, item)
+    else:
+        yield path, _field(kind, value)
+
+
+def _expanded(lines: list[str], views: Views) -> list[str]:
+    """`lines`, each a contract, a reading and its value, tab-separated, with a view's raw answer that decodes as its
+    outputs in `views` written a line a field (`_leaves`), the field's path after the reading: a single output is the
+    answer, several are the components of a tuple. An answer that does not decode as them is kept as read: one too
+    short, or one whose string is not UTF-8 text."""
+    expanded: list[str] = []
+    for line in lines:
+        contract, reading, value = line.split("\t", 2)
+        view = VIEW.fullmatch(reading)
+        outputs = views.get(f"{view[1]}({'address' if view[2] else ''})") if view is not None else None
+        fields = [(reading, value)]
+        if outputs is not None and RAW.fullmatch(value) is not None:
+            whole = outputs[0] if len(outputs) == 1 else {"type": "tuple", "components": outputs}
+            with suppress(DecodingError, UnicodeDecodeError):
+                answer = eth_abi.decode([_canonical(output) for output in outputs], bytes.fromhex(value[2:]))
+                fields = list(_leaves(reading, whole, answer[0] if len(outputs) == 1 else answer))
+        expanded.extend(f"{contract}\t{path}\t{written}" for path, written in fields)
+    return expanded
+
+
 def _argument(kind: str, word: str) -> str:
     """The value of the static argument type `kind` that the ABI word `word` (64 hex digits) encodes."""
     number = int(word, 16)
@@ -296,20 +389,19 @@ def _decoded(value: str, errors: Errors) -> str:
     return f"reverted {name}({arguments})"
 
 
-def _described(fields: Sequence[str], varying: str, group: str) -> tuple[str, ...]:
+def _described(fields: Sequence[str], varying: str) -> tuple[str, ...]:
     """Patterns for `fields`, and for fields that differ from them only in the text in place of `varying`, the same text
-    wherever `varying` occurs as a word of its own: each field escaped (`re.escape`), `varying` captured by `group`
-    where it first occurs, and referred to as `\\1` where it occurs after."""
+    wherever `varying` occurs as a word of its own: each field's text escaped where re treats a character as special
+    (`SPECIAL`), and `varying` as `.*`; where it occurs more than once, captured `(.*)` where it first occurs and
+    referred to as `\\1` after."""
     word = re.compile(rf"(?<!\w){re.escape(varying)}(?!\w)")
+    split = [word.split(field) for field in fields]
+    occurrences = sum(len(pieces) - 1 for pieces in split)
+    stands = ["(.*)" if occurrences > 1 else ".*", *[r"\1"] * (occurrences - 1)]
     patterns: list[str] = []
-    captured = False
-    for field in fields:
-        pieces = word.split(field)
-        pattern = re.escape(pieces[0])
-        for piece in pieces[1:]:
-            pattern += (r"\1" if captured else f"({group})") + re.escape(piece)
-            captured = True
-        patterns.append(pattern)
+    for pieces in split:
+        escaped = [SPECIAL.sub(r"\\\g<0>", piece) for piece in pieces]
+        patterns.append(escaped[0] + "".join(stands.pop(0) + piece for piece in escaped[1:]))
     return tuple(patterns)
 
 
@@ -321,12 +413,14 @@ def render(
     suggestions: Mapping[str, str] | None = None,
     errors: Errors | None = None,
     propose_rules: bool = False,
+    views: Views | None = None,
 ) -> Received:
     """The received text of `readings`: the approved file's names, then a proposed name for each address they lack
     in the changes and the execution (its name in `proposals`, `-2`, `-3` after it while that name is taken;
     `address(0)` for the zero address; otherwise `address(` and its first four hex digits `)`, a digit more while that
-    name is taken); the approved file's rules; each reading whose value differs between the two
-    points, in the order of its contract and reading as read, and the execution, with every address named, each whole
+    name is taken); the approved file's rules; each reading whose value differs between the two points, a view's raw
+    answer read a field a reading where `views` has its outputs (`_expanded`), in the order of its contract and reading
+    as read, and the execution, with every address named, each whole
     number in `placeholders` written as its placeholder in a value at the point checked, in decimal or as a 32-byte
     word; each revert as the error `errors` has for it (`_decoded`); each other number in a value or an execution line
     as forge prints it (`_readable`); each line with the notes `approved` holds for it,
@@ -335,8 +429,8 @@ def render(
     fields joined by line breaks, each match its field in full, and left out of the state; each rule is written with the
     number of changes it took, which `ruled` lists. With `propose_rules`, a rule is proposed after the approved ones,
     noted `# proposed`, for each set of two or more changes no approved rule takes that the same patterns describe
-    (`_described`) where one thing varies: a part of the contract's name, captured `PART`; or the name of an address the
-    reading as read holds, captured `ARGUMENT`. The set of the most changes is proposed first, then by its first change;
+    (`_described`) where one thing varies: a part of the contract's name; or the name of an address the reading as read
+    holds. The set of the most changes is proposed first, then by its first change;
     a change goes to the first set proposed that holds it. The approved and the proposed rules take the changes in one
     pass. Each kind of execution line follows in a section of its own. Each section's opening line is followed by what
     its entries' fields hold (`FIELDS`, an execution kind's its own), whatever note the approved file holds after it."""
@@ -347,7 +441,7 @@ def render(
     used = set(name_of.values())
     proposed = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
 
-    was, now = _values(readings.before), _values(readings.after)
+    was, now = (_values(_expanded(lines, views or {})) for lines in (readings.before, readings.after))
     changes = [
         (key, _decoded(was.get(key, ABSENT), errors or {}), _decoded(now.get(key, ABSENT), errors or {}))
         for key in sorted(was.keys() | now.keys())
@@ -414,9 +508,9 @@ def render(
         groups: dict[tuple[str, ...], list[int]] = {}
         for index, (key, fields) in enumerate(taking([rule[:-1] for rule in approved_rules])[1]):
             parts = fields[0].split("::")
-            varying = [(part, PART) for part in parts if len(parts) > 1]
-            varying += [(name_of[address.lower()], ARGUMENT) for address in ADDRESS.findall(key.split("\t", 1)[1])]
-            for patterns in dict.fromkeys(_described(fields, text, group) for text, group in varying):
+            varying = [part for part in parts if len(parts) > 1]
+            varying += [name_of[address.lower()] for address in ADDRESS.findall(key.split("\t", 1)[1])]
+            for patterns in dict.fromkeys(_described(fields, text) for text in varying):
                 groups.setdefault(patterns, []).append(index)
         grouped: set[int] = set()
         for patterns, members in sorted(groups.items(), key=lambda group: (-len(group[1]), group[1][0])):
@@ -633,6 +727,7 @@ def verify_check(
     proposals: Mapping[str, str] | None = None,
     placeholders: Mapping[str, str] | None = None,
     errors: Errors | None = None,
+    views: Views | None = None,
 ) -> None:
     """Compare the values of the received text of `readings` (`render`) with those of `approved`, writing the changes
     its rules took to `ruled`. Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are
@@ -649,7 +744,7 @@ def verify_check(
     found = problems(held, {word: kind.fields for word, kind in readings.execution.items()})
     if found:
         raise ApprovedFileRefused(approved, found)
-    rendered = render(readings, held, proposals, placeholders, errors=errors, propose_rules=missing)
+    rendered = render(readings, held, proposals, placeholders, errors=errors, propose_rules=missing, views=views)
     ruled.write_text(rendered.ruled)
     text = rendered.text
     received = received_path(approved)

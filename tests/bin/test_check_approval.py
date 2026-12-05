@@ -6,6 +6,7 @@ import json
 import tomllib
 from pathlib import Path
 
+import eth_abi
 import pytest
 
 import check_approval
@@ -606,6 +607,173 @@ def test_the_builds_errors_are_keyed_by_their_selectors(tmp_path: Path):
     assert ("Rejected", ("(uint256,address)[]",)) in errors.values()
 
 
+def _answer(types: list[str], *values: object) -> str:
+    """`values` ABI-encoded as `types`, as the check writes a view's raw answer: `0x` and its bytes in hex."""
+    return "0x" + eth_abi.encode(types, list(values)).hex()
+
+
+# A schedule, as Minter's IncentiveConfig, and a view answering two, as Minter's config(), in a build's ABI
+SCHEDULE = [{"type": "uint256[]", "name": "bounds"}, {"type": "int256[]", "name": "ratios"}]
+SCHEDULES = [
+    {
+        "type": "tuple",
+        "name": "config_",
+        "components": [
+            {"type": "tuple", "name": "mint", "components": SCHEDULE},
+            {"type": "tuple", "name": "redeem", "components": SCHEDULE},
+        ],
+    }
+]
+SCHEDULES_TYPES = ["((uint256[],int256[]),(uint256[],int256[]))"]
+
+
+# A view's answer the listing reads raw, a struct here, is decoded by its outputs in the build and written a reading a
+# field, each named by its path: of two schedules whose one ratio changed, the change is that ratio alone.
+def test_a_views_struct_answer_is_written_a_reading_a_field():
+    before = _answer(SCHEDULES_TYPES, (([10, 20], [1, 2, 3]), ([10, 20], [-4, 5, 6])))
+    after = _answer(SCHEDULES_TYPES, (([10, 20], [1, 2, 3]), ([10, 20], [0, 5, 6])))
+    text = check_approval.render(
+        _readings([f"{MINTER}\tconfig()\t{before}"], [f"{MINTER}\tconfig()\t{after}"]),
+        approved=NAMES_ONLY,
+        views={"config()": SCHEDULES},
+    ).text
+
+    assert _section(text, "state") == [_entry("minter", "config().redeem.ratios[0]", "-4", "0")]
+
+
+# A dynamic array is written by its length, then each element; an element only one point has is absent at the other.
+def test_a_views_array_of_another_length_is_written_by_its_length_and_its_elements():
+    before = _answer(SCHEDULES_TYPES, (([10], [1, 2]), ([10], [3, 4])))
+    after = _answer(SCHEDULES_TYPES, (([10], [1, 2, 7]), ([10], [3, 4])))
+    text = check_approval.render(
+        _readings([f"{MINTER}\tconfig()\t{before}"], [f"{MINTER}\tconfig()\t{after}"]),
+        approved=NAMES_ONLY,
+        views={"config()": SCHEDULES},
+    ).text
+
+    assert _section(text, "state") == [
+        _entry("minter", "config().mint.ratios.length", "2", "3"),
+        _entry("minter", "config().mint.ratios[2]", "(absent)", "7"),
+    ]
+
+
+# A view's several outputs are each named by its name, or by its position where it has none, as ethers reads a result.
+def test_a_views_outputs_are_named_by_their_names_else_their_positions():
+    outputs = [{"type": "uint256", "name": "count"}, {"type": "address[]", "name": ""}]
+    after = _answer(["uint256", "address[]"], 2, [HOLDER])
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\tinfo()\t{after}"]), approved=NAMES_ONLY, views={"info()": outputs}
+    ).text
+
+    assert _section(text, "state") == [
+        _entry("minter", "info().count", "(absent)", "2"),
+        _entry("minter", "info()[1].length", "(absent)", "1"),
+        _entry("minter", "info()[1][0]", "(absent)", "address(3c3c)"),
+    ]
+
+
+# Each field is written as the check writes a value of its kind: an address as its name, a bool, a number as forge
+# prints it, fixed and dynamic bytes in hex, a string in double quotes, its quotes escaped.
+def test_a_views_fields_are_written_as_the_check_writes_each_kind():
+    kinds = (("holder", "address"), ("open", "bool"), ("cap", "int256"), ("tag", "bytes4"), ("data", "bytes"))
+    components = [{"type": kind, "name": name} for name, kind in (*kinds, ("label", "string"))]
+    after = _answer(
+        ["(address,bool,int256,bytes4,bytes,string)"],
+        (HOLDER, True, -(10**18), bytes.fromhex("12345678"), bytes.fromhex("abcd"), 'a "b"'),
+    )
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\tterms()\t{after}"]),
+        approved=NAMES_ONLY,
+        views={"terms()": [{"type": "tuple", "name": "", "components": components}]},
+    ).text
+
+    assert _section(text, "state") == [
+        _entry("minter", "terms().cap", "(absent)", "-1e18"),
+        _entry("minter", "terms().data", "(absent)", "0xabcd"),
+        _entry("minter", "terms().holder", "(absent)", "address(3c3c)"),
+        _entry("minter", "terms().label", "(absent)", '"a \\"b\\""'),
+        _entry("minter", "terms().open", "(absent)", "true"),
+        _entry("minter", "terms().tag", "(absent)", "0x12345678"),
+    ]
+
+
+# An answer its outputs do not decode is written as read: one too short for them, one whose string is not UTF-8 text.
+def test_a_views_answer_its_outputs_do_not_decode_is_written_as_read():
+    not_text = _answer(["(bytes)"], (b"\xff",))
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\tconfig()\t0x1234", f"{MINTER}\tlabel()\t{not_text}"]),
+        approved=NAMES_ONLY,
+        views={
+            "config()": SCHEDULES,
+            "label()": [{"type": "tuple", "name": "", "components": [{"type": "string", "name": "text"}]}],
+        },
+    ).text
+
+    assert _section(text, "state") == [
+        _entry("minter", "config()", "(absent)", "0x1234"),
+        _entry("minter", "label()", "(absent)", not_text),
+    ]
+
+
+# A view taking an address is decoded by its signature, `name(address)`, the address in its reading named.
+def test_a_view_taking_an_address_is_decoded_by_its_signature():
+    fields = [{"type": "uint256", "name": "amount"}, {"type": "uint256", "name": "unlocks"}]
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\trequest({HOLDER})\t{_answer(['(uint256,uint256)'], (5, 9))}"]),
+        approved=NAMES_ONLY,
+        views={"request(address)": [{"type": "tuple", "name": "", "components": fields}]},
+    ).text
+
+    assert _section(text, "state") == [
+        _entry("minter", "request(address(3c3c)).amount", "(absent)", "5"),
+        _entry("minter", "request(address(3c3c)).unlocks", "(absent)", "9"),
+    ]
+
+
+# The build's views the listing reads raw, a struct or an array, are keyed by signature, `name()` or `name(address)`,
+# to their outputs, where every type that has one agrees on its outputs' types and field names: the declared type
+# and a single output's own name take no part. A view of plain kinds, one whose outputs differ between types, one
+# taking another argument, and a function that writes, are not among them.
+def test_the_builds_struct_views_are_keyed_by_signature_where_their_outputs_agree(tmp_path: Path):
+    def function(name, inputs, outputs, mutability="view"):
+        inputs = [{"type": kind, "name": "", "internalType": kind} for kind in inputs]
+        return {"type": "function", "name": name, "stateMutability": mutability, "inputs": inputs, "outputs": outputs}
+
+    def schedules(name, declared):
+        schedule = [{**field, "internalType": field["type"]} for field in SCHEDULE]
+        parts = [
+            {"type": "tuple", "name": part, "internalType": declared, "components": schedule}
+            for part in ("mint", "redeem")
+        ]
+        return [{"type": "tuple", "name": name, "internalType": f"struct {declared}", "components": parts}]
+
+    request = [{"type": "tuple", "name": "", "components": [{"type": "uint256", "name": "amount"}]}]
+    for name, abi in {
+        "Minter_v3": [
+            function("config", [], schedules("config_", "IMinter_v3.Config")),
+            function("owner", [], [{"type": "address", "name": ""}]),
+            function("info", [], [{"type": "uint256[]", "name": ""}]),
+            function("request", ["address"], request),
+            function("configure", [], request, "nonpayable"),
+        ],
+        "IMinter": [
+            function("config", [], schedules("", "IMinter.Config")),
+            function("info", [], [{"type": "int256[]", "name": ""}]),
+            function("quote", ["uint256"], request),
+        ],
+    }.items():
+        (tmp_path / f"{name}.sol").mkdir()
+        (tmp_path / f"{name}.sol" / f"{name}.json").write_text(json.dumps({"abi": abi}))
+
+    views = check_approval.build_views(tmp_path)
+
+    parts = [{"type": "tuple", "name": part, "components": SCHEDULE} for part in ("mint", "redeem")]
+    assert views == {
+        "config()": [{"type": "tuple", "components": parts}],
+        "request(address)": [{"type": "tuple", "components": request[0]["components"]}],
+    }
+
+
 # A change whose contract, reading, value before and value after each match a rule's pattern is left out of the state;
 # the rule is written with the number of changes it took.
 def test_a_change_a_rule_matches_is_left_out_of_the_state_and_counted():
@@ -766,7 +934,8 @@ def test_the_changes_each_rule_took_are_listed(tmp_path: Path):
 
 
 # Changes that differ only in one address their reading names, the rest the same, are proposed as one rule: each field
-# escaped, the address's name captured. A change of the same reading to another value stays a line.
+# escaped, the address's name as `.*`, as a rule written by hand has it. A change of the same reading to another value
+# stays a line.
 def test_changes_that_differ_in_one_address_their_reading_names_are_proposed_as_one_rule():
     holders = (HOLDER, OTHER, KEEPER)
     text = check_approval.render(
@@ -775,38 +944,62 @@ def test_changes_that_differ_in_one_address_their_reading_names_are_proposed_as_
         propose_rules=True,
     ).text
 
-    assert _section(text, "rules") == [_rule("anchor", r"mintedBy\((.+)\)", r"\(absent\)", "0", 3) + " # proposed"]
+    assert _section(text, "rules") == [_rule("anchor", r"mintedBy\(.*\)", r"\(absent\)", "0", 3) + " # proposed"]
     assert _section(text, "state") == [_entry("anchor", "mintedBy(minter)", "(absent)", "5")]
 
 
-# Changes that differ only in one part of their contract's name are proposed as one rule: the part captured where it
-# first occurs, in the contract, and referred to as `\1` where it occurs again as a word of its own, in a value. The
-# rule taking more changes is proposed first.
+# Changes that differ only in one part of their contract's name are proposed as one rule: the part as `.*`; where it
+# occurs again as a word of its own, in a value, captured `(.*)` where it first occurs, in the contract, and referred
+# to as `\1` after. The rule taking more changes is proposed first.
 def test_changes_that_differ_in_one_part_of_their_contracts_name_are_proposed_as_one_rule():
     markets = {MINTER: "fxUSD", OTHER: "stETH", KEEPER: "wBTC"}
     names = "".join(f"{_entry(f'BTC::{market}::minter', address)}\n" for address, market in markets.items())
     upgraded = {MINTER: "fxUSD", OTHER: "stETH"}
-    before = [f"{address}\timplementation\tMinter_v3(BTC::{market}::minter)" for address, market in upgraded.items()]
-    after = [f"{address}\timplementation\tMinter_v4(BTC::{market}::minter)" for address, market in upgraded.items()]
+    implementation = "ERC-1967 implementation"
+
+    def upgraded_to(version: int) -> list[str]:
+        """Each upgraded minter's implementation, of `version`, as its reading."""
+        return [
+            f"{address}\t{implementation}\tMinter_v{version}(BTC::{market}::minter) (Minter_v{version})"
+            for address, market in upgraded.items()
+        ]
+
     text = check_approval.render(
         _readings(
-            [*before, *(f"{address}\tpaused()\tfalse" for address in markets)],
-            [*after, *(f"{address}\tpaused()\ttrue" for address in markets)],
+            [*upgraded_to(3), *(f"{address}\tpaused()\tfalse" for address in markets)],
+            [*upgraded_to(4), *(f"{address}\tpaused()\ttrue" for address in markets)],
         ),
         approved=f"names = [\n{names}]\n\nrules = [\n]\n\nstate = [\n]\n",
         propose_rules=True,
     ).text
 
     assert _section(text, "rules") == [
-        _rule(r"BTC::([^:]+)::minter", r"paused\(\)", "false", "true", 3) + " # proposed",
+        _rule("BTC::.*::minter", r"paused\(\)", "false", "true", 3) + " # proposed",
         _rule(
-            r"BTC::([^:]+)::minter",
-            "implementation",
-            r"Minter_v3\(BTC::\1::minter\)",
-            r"Minter_v4\(BTC::\1::minter\)",
+            "BTC::(.*)::minter",
+            implementation,
+            r"Minter_v3\(BTC::\1::minter\) \(Minter_v3\)",
+            r"Minter_v4\(BTC::\1::minter\) \(Minter_v4\)",
             2,
         )
         + " # proposed",
+    ]
+    assert _section(text, "state") == []
+
+
+# A proposed rule escapes a field's text only where re treats a character as special, `. ^ $ * + ? { } [ ] \ | ( )`, as
+# its documentation lists them: a space, a hyphen, a `#` and the rest are written as they are, and the rule takes
+# the changes it was proposed for.
+def test_a_proposed_rule_escapes_only_the_characters_re_treats_as_special():
+    reading = r"a.b^c$d*e+f?g{h}i[j]k\l|m n-o#p~q&r"
+    text = check_approval.render(
+        _readings([], [f"{TOKEN}\t{reading}({holder})\t1" for holder in (HOLDER, OTHER)]),
+        approved=NAMES_ONLY,
+        propose_rules=True,
+    ).text
+
+    assert _section(text, "rules") == [
+        _rule("anchor", r"a\.b\^c\$d\*e\+f\?g\{h\}i\[j\]k\\l\|m n-o#p~q&r\(.*\)", r"\(absent\)", "1", 2) + " # proposed"
     ]
     assert _section(text, "state") == []
 
@@ -824,7 +1017,7 @@ def test_a_change_two_proposals_describe_goes_to_the_larger():
         propose_rules=True,
     ).text
 
-    assert _section(text, "rules") == [_rule("P::a::pool", r"balanceOf\((.+)\)", "5", "0", 3) + " # proposed"]
+    assert _section(text, "rules") == [_rule("P::a::pool", r"balanceOf\(.*\)", "5", "0", 3) + " # proposed"]
     assert _section(text, "state") == [_entry("P::b::pool", "balanceOf(address(3c3c))", "5", "0")]
 
 
@@ -1124,7 +1317,7 @@ def test_rules_are_proposed_only_with_no_approved_file(tmp_path: Path):
         check_approval.verify_check(readings, held, tmp_path / "ruled.tsv")
 
     proposed = missing.value.received.read_text()
-    assert _section(proposed, "rules") == [_rule("anchor", r"mintedBy\((.+)\)", r"\(absent\)", "0", 2) + " # proposed"]
+    assert _section(proposed, "rules") == [_rule("anchor", r"mintedBy\(.*\)", r"\(absent\)", "0", 2) + " # proposed"]
     assert _section(proposed, "state") == []
     assert _section(differs.value.received.read_text(), "rules") == []
     assert _section(differs.value.received.read_text(), "state") == [
@@ -1148,6 +1341,6 @@ def test_the_received_file_with_its_proposals_moved_to_the_approved_file_passes(
     check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
 
     assert _section(approved.read_text(), "rules") == [
-        _rule("anchor", r"mintedBy\((.+)\)", r"\(absent\)", "0", 3) + " # proposed"
+        _rule("anchor", r"mintedBy\(.*\)", r"\(absent\)", "0", 3) + " # proposed"
     ]
     assert not missing.value.received.exists()

@@ -184,10 +184,13 @@ the listing names. It fits a deploy of implementations only. The code check read
   between the two points, an entry a line per reading whose value differs, with its value at each (`(absent)` where
   a point has none), and the execution's transfers, role updates and ether, every address written as its name. A view
   that reverts is written as the error of the check's build (`out/_verify`) its selector names, its static arguments
-  decoded; other revert data stays in hex. An address the approved file does not name is proposed one, marked
-  `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own (`PointCheck.named`,
-  written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four hex digits `)`, a
-  digit more while that name is taken. It compares the changes with the file a reviewer approved,
+  decoded; other revert data stays in hex. A view whose answer the listing reads raw, a struct or an array, is decoded
+  by its outputs in that build, with eth-abi, and written an entry a field, named by its path after the reading:
+  `config().redeemPeggedIncentiveConfig.incentiveRatios[0]`, a dynamic array by its `.length` and its elements. An
+  answer that does not decode as the build's outputs stays in hex. An address the approved file does not name is
+  proposed one, marked `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own
+  (`PointCheck.named`, written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four
+  hex digits `)`, a digit more while that name is taken. It compares the changes with the file a reviewer approved,
   `<Check>.<folder>.approved.toml` beside the check: a TOML array for each section, `names`, `rules`, `state`, then
   one for each kind of execution line the check reads (a batch's `transfers`, `roles` and `ether`; a deploy's none).
   Every entry is a row of values on a line of its own, ending with a comma, so a line copied whole in a diff tool is a
@@ -199,16 +202,17 @@ the listing names. It fits a deploy of implementations only. The code check read
   line. A rule in the approved file's `rules` section, `['<contract>', '<reading>', '<before>', '<after>', <count>]`,
   takes the changes its four patterns match: Python regular expressions, each matching the whole field as written,
   the four one expression, so a pattern can refer to a group an earlier one captures (`\1`), the first matching rule
-  taking a change. The changes a rule takes are left out of the comparison; the rule's count of them is compared in their
-  place, and they are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A file that is
-  not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted, with how
-  its entry is written. A difference fails the command, prints the unified diff, and leaves
+  taking a change. The changes a rule takes are left out of the comparison; the rule's count of them is compared in
+  their place, and they are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A file
+  that is not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted,
+  with how its entry is written. A difference fails the command, prints the unified diff, and leaves
   `<Check>.<folder>.received.toml` beside the approved file for the reviewer's diff tool; git ignores it, which
   `yarn doctor` checks. With no approved file the command fails, even when the check read no change, and leaves the
   received file to approve by moving it to the approved file's name: nothing writes an approved file. Its `rules`
   section then proposes a rule, marked `# proposed`, for each set of two or more changes that differ only in a part of
-  the contract's name (the market in `BTC::fxUSD::minter`) or in an address the reading names, each field escaped, the
-  varying text captured where it first occurs and referred to as `\1` after; the reviewer keeps, edits or deletes
+  the contract's name (the market in `BTC::fxUSD::minter`) or in an address the reading names, as a rule written by
+  hand: each field escaped only where re treats a character as special, the varying text `.*`, and where it occurs
+  again, captured `(.*)` where it first occurs and referred to as `\1` after; the reviewer keeps, edits or deletes
   each. Against an approved file nothing is proposed: a deleted proposal's changes come back as lines. A role update is
   seen by its `RolesUpdated` log: a holder's
   roles are kept where no storage layout names them (BaoRoles' assembly).

@@ -76,7 +76,9 @@ def _abi_kind(abi_type: str) -> str | None:
     return None
 
 
-def _outputs(outputs: list[dict]) -> str:
+def view_outputs(outputs: list[dict]) -> str:
+    """The outputs of a `view` line: each output's kind, comma-separated; `raw` when one is not elementary; `-` when
+    there is none."""
     kinds = [_abi_kind(output["type"]) for output in outputs]
     if not kinds:
         return "-"
@@ -85,21 +87,28 @@ def _outputs(outputs: list[dict]) -> str:
     return ",".join(kinds)
 
 
-def view_lines(contract_type: str, abi: list[dict], method_identifiers: dict[str, str]) -> list[str]:
-    """The `view` line of each view or pure function of `abi` with no argument or one address argument."""
-    lines = []
+def listed_views(abi: list[dict]) -> list[tuple[str, dict]]:
+    """Each view or pure function of `abi` the listing reads, with no argument or one address argument: its signature,
+    `name()` or `name(address)`, and its ABI entry."""
+    views = []
     for entry in abi:
         if entry.get("type") != "function" or entry.get("stateMutability") not in ("view", "pure"):
             continue
         inputs = [argument["type"] for argument in entry["inputs"]]
-        if inputs not in ([], ["address"]):
-            continue
-        signature = f"{entry['name']}({','.join(inputs)})"
+        if inputs in ([], ["address"]):
+            views.append((f"{entry['name']}({','.join(inputs)})", entry))
+    return views
+
+
+def view_lines(contract_type: str, abi: list[dict], method_identifiers: dict[str, str]) -> list[str]:
+    """The `view` line of each view `abi` has that the listing reads (`listed_views`)."""
+    lines = []
+    for signature, entry in listed_views(abi):
         if signature not in method_identifiers:
             sys.exit(f"❌ forge inspect gives {contract_type} no selector for {signature}")
-        argument = "address" if inputs else "none"
+        argument = "address" if entry["inputs"] else "none"
         selector = f"0x{method_identifiers[signature]}"
-        lines.append("\t".join(["view", contract_type, signature, selector, argument, _outputs(entry["outputs"])]))
+        lines.append("\t".join(["view", contract_type, signature, selector, argument, view_outputs(entry["outputs"])]))
     return lines
 
 

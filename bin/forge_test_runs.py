@@ -524,6 +524,7 @@ def _approve(
         for word, (file, fields) in execution.items()
     }
     errors = check_approval.build_errors(Path(VERIFY_BUILD))
+    views = check_approval.build_views(Path(VERIFY_BUILD))
     status = 0
     steps: list[str] = []
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
@@ -547,6 +548,7 @@ def _approve(
                 {**own, **named},
                 {number: "<block>", time: "<block time>"},
                 errors,
+                views,
             )
         except check_approval.ApprovedFileRefused as refused:
             print(f"❌ {refused}", file=sys.stderr)

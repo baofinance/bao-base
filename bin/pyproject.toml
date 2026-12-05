@@ -19,6 +19,9 @@ dependencies = [
   # Stage timings for deployment recovery: a named timer per stage writes its own line and keeps
   # per-stage totals for the closing summary, so nothing is parsed back out of the log.
   "codetiming~=1.4",
+  # ABI decoding of a view's struct or array answer, for the approved file: the Ethereum Foundation's own library,
+  # the one web3.py decodes with
+  "eth-abi~=5.2",
   # [tool.pytest.ini_options]
   # testpaths = ["tests"]
   # python_files = "test_*.py"

@@ -1001,6 +1001,22 @@ def test_verify_names_a_revert_by_the_checks_build(tmp_path):
     )
 
 
+# A view's raw answer, a struct, is decoded by the view's outputs in the check's build, a reading a field.
+def test_verify_writes_a_views_struct_answer_by_the_checks_build(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    artifact = tmp_path / "work" / forge_test_runs.VERIFY_BUILD / "Pool_v1.sol" / "Pool_v1.json"
+    artifact.parent.mkdir(parents=True)
+    fields = [{"type": "uint256", "name": "amount"}, {"type": "uint256", "name": "unlocks"}]
+    outputs = [{"type": "tuple", "name": "", "components": fields}]
+    view = {"type": "function", "name": "terms", "stateMutability": "view", "inputs": [], "outputs": outputs}
+    artifact.write_text(json.dumps({"abi": [view]}))
+    readings = {**_GOLD_READINGS, "after.tsv": [f"GOLD::pool\tterms()\t0x{5:064x}{9:064x}"]}
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
+    assert "  ['GOLD::pool', 'terms().amount', '(absent)', '5']," in received.read_text().splitlines(), seen["stderr"]
+
+
 # A check folder without the names its check writes fails the command, naming the file.
 def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
