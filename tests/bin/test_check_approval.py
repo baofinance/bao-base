@@ -53,9 +53,9 @@ APPROVED = (
     "\n"
     "state = [\n"
     "  # the minter's records\n"
-    f"{_entry('minter', 'peggedTokenBalance()', '5', '0')}  # all redeemed\n"
+    f"{_entry('minter', 'peggedTokenBalance()', '5', '0')} # all redeemed\n"
     "  # nothing else moves\n"
-    "]  # the last section\n"
+    "] # the last section\n"
 )
 
 NAMES_ONLY = f"names = [\n{_entry('minter', MINTER)}\n{_entry('anchor', TOKEN)}\n]\n\nrules = [\n]\n\nstate = [\n]\n"
@@ -64,12 +64,12 @@ NAMES_ONLY = f"names = [\n{_entry('minter', MINTER)}\n{_entry('anchor', TOKEN)}\
 TRANSFERS = {"transfers": "token, from, to, amount in wei"}
 
 # Each section's opening line as the received text writes it: followed by what its entries' fields hold
-NAMES = "names = [  # name, address"
+NAMES = "names = [ # name, address"
 RULES = (
-    "rules = [  # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
+    "rules = [ # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
     " how many changes the rule took"
 )
-STATE = "state = [  # contract, reading, value before, value after"
+STATE = "state = [ # contract, reading, value before, value after"
 
 
 def _readings(before: list[str], after: list[str]) -> Readings:
@@ -221,10 +221,10 @@ def test_an_address_the_approved_file_lacks_gets_a_proposed_name():
     assert _section(text, "names") == [
         _entry("minter", MINTER),
         _entry("anchor", TOKEN),
-        _entry("address(3c3c)", HOLDER) + "  # proposed",
-        _entry("address(6666)", OTHER) + "  # proposed",
-        _entry("address(3c3c9)", NEAR_HOLDER) + "  # proposed",
-        _entry("Minter_v2(2026-03)", IMPLEMENTATION) + "  # proposed",
+        _entry("address(3c3c)", HOLDER) + " # proposed",
+        _entry("address(6666)", OTHER) + " # proposed",
+        _entry("address(3c3c9)", NEAR_HOLDER) + " # proposed",
+        _entry("Minter_v2(2026-03)", IMPLEMENTATION) + " # proposed",
     ]
     assert _section(text, "state") == [
         _entry("minter", "balanceOf(address(3c3c))", "1", "0"),
@@ -257,7 +257,7 @@ def test_the_zero_address_is_proposed_as_address_0():
         _readings([f"{MINTER}\towner()\t{TOKEN}"], [f"{MINTER}\towner()\t0x{'0' * 40}"]), approved=NAMES_ONLY
     ).text
 
-    assert _entry("address(0)", "0x" + "0" * 40) + "  # proposed" in text.splitlines()
+    assert _entry("address(0)", "0x" + "0" * 40) + " # proposed" in text.splitlines()
     assert _section(text, "state") == [_entry("minter", "owner()", "anchor", "address(0)")]
 
 
@@ -281,10 +281,40 @@ def test_the_received_text_carries_each_note_to_its_line():
         "\n"
         f"{STATE}\n"
         "  # the minter's records\n"
-        f"{_entry('minter', 'peggedTokenBalance()', '5', '3')}  # all redeemed\n"
+        f"{_entry('minter', 'peggedTokenBalance()', '5', '3')} # all redeemed\n"
         "  # nothing else moves\n"
-        "]  # the last section\n"
+        "] # the last section\n"
     )
+
+
+# A note after a line's content is written one space after it, as taplo, the TOML formatter VS Code saves approved files
+# with, lays out a comment after a value: a file saved in VS Code is written back as saved while its values match, so a
+# diff of the two shows only what changed.
+def test_a_file_saved_in_vs_code_is_written_back_as_saved():
+    approved = (
+        f"{NAMES}\n"
+        f"{_entry('minter', MINTER)} # proposed\n"
+        f"{_entry('anchor', TOKEN)}\n"
+        "]\n"
+        "\n"
+        f"{RULES}\n"
+        f"{_rule('minter', 'fee', '3', '4', 1)} # test_setsTheFee\n"
+        "]\n"
+        "\n"
+        f"{STATE}\n"
+        f"{_entry('minter', 'peggedTokenBalance()', '5', '0')} # all redeemed\n"
+        "] # the last section\n"
+    )
+
+    text = check_approval.render(
+        _readings(
+            [f"{MINTER}\tfee\t3", f"{MINTER}\tpeggedTokenBalance()\t5"],
+            [f"{MINTER}\tfee\t4", f"{MINTER}\tpeggedTokenBalance()\t0"],
+        ),
+        approved=approved,
+    ).text
+
+    assert text == approved
 
 
 # Each section's opening line but the first is set apart from the section before by a blank line, above the notes on
@@ -317,8 +347,8 @@ def test_each_kind_of_execution_line_has_a_section_opened_by_what_its_fields_hol
         NAMES,
         RULES,
         STATE,
-        "transfers = [  # token, from, to, amount in wei",
-        "ether = [  # from, to, amount in wei",
+        "transfers = [ # token, from, to, amount in wei",
+        "ether = [ # from, to, amount in wei",
     ]
     assert _section(executed, "transfers") == ["  # the fee", _entry("anchor", "minter", "anchor", "7")]
     assert _section(executed, "ether") == []
@@ -328,7 +358,7 @@ def test_each_kind_of_execution_line_has_a_section_opened_by_what_its_fields_hol
 # The note after a section's opening line is written afresh each run, whatever the approved file holds there, so it
 # never describes an older layout; the notes on their own lines before it are carried.
 def test_a_sections_fields_are_written_afresh_and_the_notes_before_it_carried():
-    approved = NAMES_ONLY.replace("state = [\n", "# what moved\nstate = [  # contract, reading, value\n")
+    approved = NAMES_ONLY.replace("state = [\n", "# what moved\nstate = [ # contract, reading, value\n")
 
     text = check_approval.render(_readings([], []), approved=approved).text
 
@@ -361,7 +391,7 @@ def test_a_value_is_written_as_a_toml_string_that_reads_back_as_the_value():
 # A `#` inside a value, in single quotes or double, is part of the value: the note starts at the first `#` outside a
 # string, and is carried with its entry.
 def test_a_hash_inside_a_value_does_not_start_a_note():
-    line = """  ['minter', 'label', '#1', "it's #2"],  # renumbered"""
+    line = """  ['minter', 'label', '#1', "it's #2"], # renumbered"""
 
     text = check_approval.render(
         _readings([f"{MINTER}\tlabel\t#1"], [f"{MINTER}\tlabel\tit's #2"]), approved=_with(NAMES_ONLY, "state", line)
@@ -647,7 +677,7 @@ def test_the_first_rule_that_matches_takes_a_change():
 # A rule carries its notes, before its line and after it, whatever its count.
 def test_a_rule_carries_its_notes_whatever_its_count():
     rule = ("minter", r"balanceOf\(.*\)", ".*", "0")
-    approved = _with(NAMES_ONLY, "rules", "  # each balance emptied", _rule(*rule, 1) + "  # test_emptiesEveryBalance")
+    approved = _with(NAMES_ONLY, "rules", "  # each balance emptied", _rule(*rule, 1) + " # test_emptiesEveryBalance")
     text = check_approval.render(
         _readings(
             [f"{MINTER}\tbalanceOf(a)\t5", f"{MINTER}\tbalanceOf(b)\t3"],
@@ -656,7 +686,7 @@ def test_a_rule_carries_its_notes_whatever_its_count():
         approved=approved,
     ).text
 
-    assert _section(text, "rules") == ["  # each balance emptied", _rule(*rule, 2) + "  # test_emptiesEveryBalance"]
+    assert _section(text, "rules") == ["  # each balance emptied", _rule(*rule, 2) + " # test_emptiesEveryBalance"]
 
 
 # A rule that takes a change more or fewer than its approved count fails the comparison, the diff showing the rule.
@@ -720,10 +750,10 @@ def test_a_changed_line_whose_value_the_config_names_gets_that_note():
     assert suggestions == {f"{MINTER}\tfee": "ConfigX.fee()", f"{MINTER}\tlimit": "ConfigX.limit()"}
     assert _section(text, "state") == [
         _entry("minter", "count", "9", "0"),
-        _entry("minter", "fee", "3", "4") + "  # = ConfigX.fee()",
-        _entry("minter", "limit", "2", "7") + "  # = ConfigX.limit()",
+        _entry("minter", "fee", "3", "4") + " # = ConfigX.fee()",
+        _entry("minter", "limit", "2", "7") + " # = ConfigX.limit()",
         "  # the minter's records",
-        _entry("minter", "peggedTokenBalance()", "5", "7") + "  # all redeemed",
+        _entry("minter", "peggedTokenBalance()", "5", "7") + " # all redeemed",
         "  # nothing else moves",
     ]
 
@@ -735,13 +765,13 @@ def test_notes_on_their_own_line_or_after_a_line_are_ignored(tmp_path: Path):
     readings = _readings([f"{MINTER}\tfee\t3"], [f"{MINTER}\tfee\t4"])
     approved.write_text(
         f"# a note\nnames = [\n{_entry('minter', MINTER)}\n\n]\nrules = [\n]\nstate = [\n  # why\n"
-        f"{_entry('minter', 'fee', '3', '4')}  # = ConfigX.fee()\n]\n"
+        f"{_entry('minter', 'fee', '3', '4')} # = ConfigX.fee()\n]\n"
     )
 
     check_approval.verify_check(readings, approved, ruled)
     approved.write_text(
         f"names = [\n{_entry('minter', MINTER)}\n]\nrules = [\n]\nstate = [\n"
-        f"{_entry('minter', 'fee', '3', '5')}  # = ConfigX.fee()\n]\n"
+        f"{_entry('minter', 'fee', '3', '5')} # = ConfigX.fee()\n]\n"
     )
     with pytest.raises(check_approval.NotApproved):
         check_approval.verify_check(readings, approved, ruled)
@@ -905,9 +935,9 @@ def test_a_missing_approved_file_is_written_empty_and_every_change_is_received(t
 
     assert approved.read_text() == "names = [\n]\n\nrules = [\n]\n\nstate = [\n]\n\ntransfers = [\n]\n"
     assert differs.value.received.read_text() == (
-        f"{NAMES}\n{_entry('minter', MINTER)}  # proposed\n]\n\n{RULES}\n]\n\n{STATE}\n"
+        f"{NAMES}\n{_entry('minter', MINTER)} # proposed\n]\n\n{RULES}\n]\n\n{STATE}\n"
         f"{_entry('minter', 'peggedTokenBalance()', '5', '0')}\n]\n\n"
-        "transfers = [  # token, from, to, amount in wei\n]\n"
+        "transfers = [ # token, from, to, amount in wei\n]\n"
     )
 
 
@@ -926,8 +956,8 @@ def test_verify_fails_on_a_difference_leaving_the_received_file(tmp_path: Path):
     assert received.read_text() == check_approval.render(readings, APPROVED).text
     diff = differs.value.diff.splitlines()
     assert diff[:2] == [f"--- {approved}", f"+++ {received}"]
-    assert "-" + _entry("minter", "peggedTokenBalance()", "5", "0") + "  # all redeemed" in diff
-    assert "+" + _entry("minter", "peggedTokenBalance()", "5", "3") + "  # all redeemed" in diff
+    assert "-" + _entry("minter", "peggedTokenBalance()", "5", "0") + " # all redeemed" in diff
+    assert "+" + _entry("minter", "peggedTokenBalance()", "5", "3") + " # all redeemed" in diff
 
 
 # An approved file holding the received lines passes whatever its notes, and the received file a failed run left is
@@ -936,7 +966,7 @@ def test_verify_passes_once_approved_whatever_the_notes(tmp_path: Path):
     approved = tmp_path / "check.approved.toml"
     readings = _readings([f"{MINTER}\tpeggedTokenBalance()\t5"], [f"{MINTER}\tpeggedTokenBalance()\t3"])
     text = check_approval.render(readings, APPROVED).text
-    approved.write_text(text.replace("'3'],  # all redeemed", "'3'],  # two redeemed, by design"))
+    approved.write_text(text.replace("'3'], # all redeemed", "'3'], # two redeemed, by design"))
     received = tmp_path / "check.received.toml"
     received.write_text(text)
 

@@ -866,12 +866,12 @@ _GOLD_READINGS = {
 }
 
 # The lines opening a received text's names, rules and state sections: each word, then what its entries' fields hold
-_NAMES_LINE = "names = [  # name, address"
+_NAMES_LINE = "names = [ # name, address"
 _RULES_LINE = (
-    "rules = [  # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
+    "rules = [ # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
     " how many changes the rule took"
 )
-_STATE_LINE = "state = [  # contract, reading, value before, value after"
+_STATE_LINE = "state = [ # contract, reading, value before, value after"
 
 
 # The received text proposes each address's name: the state files' (a proxy's key), else the check's own, from the
@@ -889,7 +889,7 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert received.read_text() == (
-        f"{_NAMES_LINE}\n  ['GOLD::pool', '{pool}'],  # proposed\n  ['harbor_multisig', '{multisig}'],  # proposed\n"
+        f"{_NAMES_LINE}\n  ['GOLD::pool', '{pool}'], # proposed\n  ['harbor_multisig', '{multisig}'], # proposed\n"
         f"]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n  ['GOLD::pool', 'owner()', 'GOLD::pool', 'harbor_multisig'],\n]\n"
     ), seen["stderr"]
 
@@ -945,7 +945,7 @@ def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
     approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     approved.parent.mkdir(parents=True)
     approved.write_text(
-        "names = [\n]\nrules = [\n]\nstate = [\n  ['GOLD::pool', 'count()', '5', '7'],  # the batch's count\n"
+        "names = [\n]\nrules = [\n]\nstate = [\n  ['GOLD::pool', 'count()', '5', '7'], # the batch's count\n"
         "  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
     )
 
@@ -989,9 +989,9 @@ def test_verify_batch_approves_the_executions_transfers_and_role_updates(tmp_pat
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Batch.gold.received.toml"
     text = received.read_text()
     assert [line for line in text.splitlines() if " = [" in line][3:] == [
-        "transfers = [  # token, from, to, amount in wei",
-        "roles = [  # contract, holder, its roles after the update",
-        "ether = [  # from, to, amount in wei",
+        "transfers = [ # token, from, to, amount in wei",
+        "roles = [ # contract, holder, its roles after the update",
+        "ether = [ # from, to, amount in wei",
     ], text
     read = tomllib.loads(text)
     assert [len(read[word]) for word in ("transfers", "roles", "ether")] == [2, 1, 0]

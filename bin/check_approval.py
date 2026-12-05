@@ -202,6 +202,12 @@ def _array(fields: Sequence[str | int]) -> str:
     return "  [" + ", ".join(_string(value) if isinstance(value, str) else str(value) for value in fields) + "],"
 
 
+def _noted(content: str, note: str) -> str:
+    """A line of `content` with `note` after it, one space between, as taplo, the TOML formatter VS Code saves the
+    approved files with, lays out a comment after a value."""
+    return f"{content} {note}"
+
+
 def _readable(value: str) -> str:
     """`value` with each whole number of `SHORT_FROM` or more written as forge and cast print it, its digits then its
     short form in brackets, `8711264274495421 [8.711e15]`: its first `SHORT_FIGURES` figures, cut, not rounded, their
@@ -371,9 +377,9 @@ def render(
         held = notes.get(key)
         if held is not None and (held.notes or held.trailing):
             out.extend(held.notes)
-            out.append(f"{content}  {held.trailing}" if held.trailing else content)
+            out.append(_noted(content, held.trailing) if held.trailing else content)
             return
-        out.append(f"{content}  # = {suggestion}" if suggestion else content)
+        out.append(_noted(content, f"# = {suggestion}") if suggestion else content)
 
     described = {**FIELDS, **{word: kind.fields for word, kind in readings.execution.items()}}
 
@@ -382,12 +388,12 @@ def render(
             out.append("")
         held = notes.get(("section", word))
         out.extend(held.notes if held is not None else [])
-        out.append(f"{word} = [  # {described[word]}")
+        out.append(_noted(f"{word} = [", f"# {described[word]}"))
 
     heading("names")
     for name, address in names:
         emit(("names", name), _array((name, address)))
-    out.extend(f"{_array((name, address))}  # proposed" for name, address in added)
+    out.extend(_noted(_array((name, address)), "# proposed") for name, address in added)
     emit(("end", "names"), "]")
     heading("rules")
     for rule, took in zip(rules, taken):
