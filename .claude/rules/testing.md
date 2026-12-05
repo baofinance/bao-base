@@ -35,17 +35,18 @@ Upgrade testing has two halves:
 - **The script builds the batch and holds no logic.** The `.s.sol` names its inputs and calls a builder
   in `script/src/`. Tests call the same builder.
 - **The end state is asserted once, with the batch's checks in `script/verify/`**, reached through one
-  virtual seam (harbor's `_afterTheBatch`, `_upgraded`). The check selects the block the batch ran in. The
-  test in `test/` imports the same assertions and executes the batch on a fork at a pinned block. A check
-  of what the batch is built from (a refusal, a derived amount) reads the state before it, in a contract
-  of its own.
+  virtual seam (harbor's `_afterTheBatch`, `_upgraded`). The check selects the node just after the batch's
+  execution (`selectAfterTheBatch`). The test in `test/` imports the same assertions and executes the batch on a
+  fork at a pinned block. A check of what the batch is built from (a refusal, a derived amount) reads the state
+  before it, in a contract of its own.
 - **A check reads, and runs nothing**: it never deploys, builds or executes the action. It replays the mined
   transactions only to discover the storage slots they changed, to map each to an expected change; a write that
   maps to none is an error, approved or disapproved like any other difference. bao-base's `NodeCheck` reads
-  the node and mainnet at a registered block: the deploy's check at the state the deploy found, the batch's
-  before the activity began. `DeploymentCheckLib.checkAt` reads the
-  proxies under a prefix at both blocks, views and storage by layout, and each slot the execution wrote. The
-  runner compares the changes between the two blocks, with the execution's transfers, role updates and
+  the node and a reference. The reference is mainnet at a registered block: the deploy's check at the state the
+  deploy found, the batch's before the activity began. A batch on contracts users act on takes as its reference
+  the node just before its execution (`checkTheBatchAgainstTheNodeBefore`). `DeploymentCheckLib.checkAt` reads the
+  proxies under a prefix at both, views and storage by layout, and each slot the execution wrote. The
+  runner compares the changes between the two, with the execution's transfers, role updates and
   ether, every address named, with the file a reviewer approved, `<Check>.<folder>.approved.toml` beside the
   check (`bin/check_approval.py`): no expected value is computed in code. The file's rules take the changes their
   patterns match, and only their counts are compared; a fact that needs logic is a forge test's, which the rule's note

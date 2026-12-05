@@ -1019,6 +1019,55 @@ def test_verify_batch_gives_the_check_the_executions_transactions(tmp_path):
     assert (seen["work"] / folder / "transactions.tsv").read_text() == f"{'0x' + 'a' * 64}\n{'0x' + 'b' * 64}\n"
 
 
+# verify-batch names the transaction that follows the execution in its block, where the check reads the state just
+# after the execution: a Safe execution between two other transactions is followed by the later one.
+def test_verify_batch_gives_the_check_the_transaction_after_the_execution_in_its_block(tmp_path):
+    content = json.loads((_SAFE_EXECUTION / _MEASURED_BATCH).read_text())
+    measured = (_SAFE_EXECUTION / "execution-input.hex").read_text().strip()
+    execution, following = "0x" + "e" * 64, "0x" + "2" * 64
+    node = {
+        "blocks": {
+            "26427184": {
+                "transactions": [
+                    _sent("0x" + "1" * 64, _TARGET_A, "0x", sender=_TARGET_B),
+                    _sent(execution, "0x9babfc1a1952a6ed2cac1922bffe80c0506364a2", measured),
+                    _sent(following, _TARGET_B, "0x", sender=_TARGET_A),
+                ]
+            }
+        },
+        "receipts": {execution: _receipt()},
+    }
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_MEASURED_BATCH}", "--network", "mainnet", "--block", "26427184"],
+        batches={_MEASURED_BATCH: content},
+        node=node,
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    assert seen["calls"][0]["env"]["BAO_CHECK_FOLLOWING"] == following
+    assert f"  following:  {following}" in seen["stderr"].splitlines()
+
+
+# run-batch's execution is its block's every transaction: verify-batch names no following one, and drops one the
+# caller's environment names, which is not this execution's.
+def test_verify_batch_names_no_following_transaction_when_the_execution_ends_its_block(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAO_CHECK_FOLLOWING", "0x" + "f" * 64)
+    batch, node = _local_execution()
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", "--network", "mainnet", "--local", "--block", "101"],
+        batches={_SILVER_BATCH: batch},
+        node=node,
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    assert "BAO_CHECK_FOLLOWING" not in seen["calls"][0]["env"]
+    assert "  following:  none, the execution ends block 101" in seen["stderr"].splitlines()
+
+
 def test_verify_batch_stops_before_forge_when_the_block_holds_no_execution_of_the_batch(tmp_path):
     batch, node = _local_execution(differing=True)
     file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"

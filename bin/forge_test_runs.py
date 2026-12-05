@@ -176,8 +176,8 @@ CHECKS = Path("script/verify")
 
 # what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
 # check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer and the
-# RolesUpdated logs of its execution there, the execution's transactions, and the file the check writes the ether the
-# execution moved to
+# RolesUpdated logs of its execution there, the execution's transactions, the transaction that follows the execution
+# in its block when one does, and the file the check writes the ether the execution moved to
 LISTING_VARIABLE = "BAO_CHECK_LISTING"
 FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
 NODE_VARIABLE = "BAO_CHECK_NODE"
@@ -185,6 +185,7 @@ BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
 BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
 PARTIES_VARIABLE = "BAO_CHECK_PARTIES"
 TRANSACTIONS_VARIABLE = "BAO_CHECK_TRANSACTIONS"
+FOLLOWING_VARIABLE = "BAO_CHECK_FOLLOWING"
 ETHER_VARIABLE = "BAO_CHECK_ETHER"
 
 # What the fields of a line the check writes to the ether file hold, in order (NodeCheck's `checkTheBatch`)
@@ -590,7 +591,8 @@ def verify_script(argv: Sequence[str]) -> int:
 
 def verify_batch(argv: Sequence[str]) -> int:
     """`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>`: the checks
-    of the batch, the contract `<Script>_Batch`, read on the node at the block it ran in. The run's exit status."""
+    of the batch, the contract `<Script>_Batch`, read on the node just after its execution in block `<n>`. The run's
+    exit status."""
     usage = "❌ verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>..."
     if not argv or argv[0].startswith("-"):
         sys.exit(usage)
@@ -628,6 +630,12 @@ def verify_batch(argv: Sequence[str]) -> int:
         if receipt["status"] != "0x1":
             sys.exit(f"❌ transaction {transaction}, of the batch's execution in block {block}, reverted")
     print(f"  execution:  {', '.join(executed)}", file=sys.stderr, flush=True)
+    hashes = [transaction["hash"] for transaction in transactions]
+    following = hashes[hashes.index(executed[-1]) + 1 :]
+    if following:
+        print(f"  following:  {following[0]}", file=sys.stderr, flush=True)
+    else:
+        print(f"  following:  none, the execution ends block {block}", file=sys.stderr, flush=True)
     folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
     folder.mkdir(parents=True, exist_ok=True)
     transactions = folder / "transactions.tsv"
@@ -657,6 +665,10 @@ def verify_batch(argv: Sequence[str]) -> int:
         TRANSACTIONS_VARIABLE: str(transactions),
         ETHER_VARIABLE: str(ether),
     }
+    # the check reads just after the execution; a following transaction the caller's environment names is not this one's
+    environ.pop(FOLLOWING_VARIABLE, None)
+    if following:
+        environ[FOLLOWING_VARIABLE] = following[0]
     execution = {
         "transfers": (transfers, batch_execution.TRANSFER_FIELDS),
         "roles": (role_updates, batch_execution.ROLE_UPDATE_FIELDS),

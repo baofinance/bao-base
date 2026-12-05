@@ -58,6 +58,20 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     string private constant SAFE_BATCH =
         "tests/bin/fixtures/safe-execution/Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json";
 
+    /// The transactions on either side of the Safe execution in its block, each by its sender and the nonce it was
+    /// sent at: the 141st (index 140), and the 143rd (index 142), which follows it. The execution's own sender and
+    /// nonce.
+    address private constant SENDER_BEFORE = 0x3ff8d98fe2cd35a641E10aC4965E5CD7c5dd25cA;
+    uint64 private constant NONCE_BEFORE = 27_552;
+    bytes32 private constant FOLLOWING_TRANSACTION = 0x5ce61cf8a4721d5db79c14cb335c80db06b84f4b5689fda0409d9ac9bf962100;
+    address private constant SENDER_AFTER = 0x6dfE2B7695029DEeF976c7fD90972a3Ad7B2b5D1;
+    uint64 private constant NONCE_AFTER = 21_998;
+    address private constant EXECUTOR = 0xf1674FE69b2920b4de51E909cbf060dd78724CD8;
+    uint64 private constant EXECUTOR_NONCE = 332;
+
+    /// The execution taken as ending its block: no transaction named as following it.
+    bool private _endsTheBlock;
+
     /// The replay's node, block and transactions: the Safe execution's, on mainnet.
     function _node() internal pure override returns (string memory) {
         return "mainnet";
@@ -75,6 +89,14 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     function _executionTransactions() internal pure override returns (bytes32[] memory hashes) {
         hashes = new bytes32[](1);
         hashes[0] = SAFE_EXECUTION;
+    }
+
+    /// The transaction after the Safe execution in its block, unless the test takes the execution as ending it.
+    function _followingTransaction() internal view override returns (bool named, bytes32 hash) {
+        if (_endsTheBlock) {
+            return (false, bytes32(0));
+        }
+        return (true, FOLLOWING_TRANSACTION);
     }
 
     /// An `implementation` line of a listing.
@@ -318,12 +340,42 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         assertEq(block.number, SAFE_EXECUTION_BLOCK, "the block named");
     }
 
-    /// A mined Safe execution, replayed at the block before its own, leaves in each slot it wrote what the chain holds
-    /// after its block; among them, the implementation slot of the contract its first call upgrades.
+    /// The node just before the batch's execution has its block's earlier transactions applied, and not the
+    /// execution: the 141st transaction's sender has sent it, and the execution's sender has not sent the execution.
+    function test_forkBeforeTheBatch_isJustBeforeTheExecution() public {
+        vm.selectFork(forkBeforeTheBatch());
+
+        assertEq(block.number, SAFE_EXECUTION_BLOCK, "the execution's block");
+        assertEq(vm.getNonce(SENDER_BEFORE), NONCE_BEFORE + 1, "the transaction before the execution has run");
+        assertEq(vm.getNonce(EXECUTOR), EXECUTOR_NONCE, "the execution has not run");
+    }
+
+    /// The node just after the batch's execution has the execution applied, and not the transaction that follows it in
+    /// its block.
+    function test_selectAfterTheBatch_isJustAfterTheExecution() public {
+        selectAfterTheBatch();
+
+        assertEq(vm.getNonce(EXECUTOR), EXECUTOR_NONCE + 1, "the execution has run");
+        assertEq(vm.getNonce(SENDER_AFTER), NONCE_AFTER, "the transaction after the execution has not run");
+    }
+
+    /// An execution that ends its block is checked at its block: every transaction of it has run, the one after the
+    /// execution included.
+    function test_selectAfterTheBatch_isItsBlockWhenTheExecutionEndsIt() public {
+        _endsTheBlock = true;
+
+        selectAfterTheBatch();
+
+        assertEq(block.number, SAFE_EXECUTION_BLOCK, "the execution's block");
+        assertGt(vm.getNonce(SENDER_AFTER), NONCE_AFTER, "the block's later transactions have run");
+    }
+
+    /// A mined Safe execution, replayed from the node just before it, leaves in each slot it wrote what the node holds
+    /// just after it; among them, the implementation slot of the contract its first call upgrades.
     function test_replay_ofAMinedSafeExecutionLeavesWhatTheChainHolds() public {
         address[] memory on = new address[](1);
         on[0] = vm.parseJsonAddress(vm.readFile(SAFE_BATCH), ".transactions[0].to");
-        selectTheBatchBlock();
+        selectAfterTheBatch();
 
         (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, ) = _replay(on);
 

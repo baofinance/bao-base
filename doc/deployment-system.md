@@ -148,9 +148,14 @@ Their checks read, and run nothing: the deploy and the batch are on the node alr
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
 test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at the block verify-script's
 `--block` names, the one the deploy left the node at, or at its head without (`selectTheDeployBlock`), or
-`checkTheBatch(check, restoredFrom, comparedWith)`, which reads it at the batch's block. Each reads mainnet at a block
-of the fork-block registry it compares with (`DeploymentCheckLib.checkAt`), `comparedWith`: the state the deploy found,
-or the state the batch found. The code check reads the implementation each proxy ran at `restoredFrom`.
+`checkTheBatch(check, restoredFrom, comparedWith)`, which reads it just after the batch's execution
+(`selectAfterTheBatch`): forked at the transaction that follows the execution in its block, which verify-batch names,
+or at its block when the execution ends it. Each reads mainnet at a block of the fork-block registry it compares with
+(`DeploymentCheckLib.checkAt`), `comparedWith`: the state the deploy found, or the state the batch found. A batch on
+contracts users act on, which no registered block holds as the batch found them, is checked by
+`checkTheBatchAgainstTheNodeBefore(check, restoredFrom)`: it compares with the node just before the execution,
+forked at the execution's first transaction (`forkBeforeTheBatch`), the block's earlier transactions applied. The code
+check reads the implementation each proxy ran at `restoredFrom`.
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the execution's
@@ -161,9 +166,9 @@ or the state the batch found. The code check reads the implementation each proxy
   implementation, and by the other block's layout. Each slot the execution wrote that no layout names is read by
   its slot, so an entry of a mapping at an address no reading names is seen when the execution writes it.
   `DeploymentSnapLib` makes the reads; `snap` writes one at any block to a file.
-- **The replay.** verify-batch's check replays the execution's transactions on the node from the block before the
-  batch's, recording the slots they wrote and the ether they moved; each slot must hold at the batch's block what
-  the replay left in it, or the check stops.
+- **The replay.** verify-batch's check replays the execution's transactions on the node from just before the
+  execution, recording the slots they wrote and the ether they moved; each slot must hold just after the execution
+  what the replay left in it, or the check stops.
 - **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the changes
   between the two points, an entry a line per reading whose value differs, with its value at each (`(absent)` where
   a point has none), and the execution's transfers, role updates and ether, every address written as its name. A view
@@ -203,9 +208,9 @@ or the state the batch found. The code check reads the implementation each proxy
   restores code its proxy ran, whatever today's build makes of its source. One that goes into any other proxy is
   compared.
 
-The readings at both blocks and the block checked are written to the check's folder, and the check ends on the
-block it checked, for the test to read more there. A test that reads the node itself selects the block first:
-`selectTheNodeHead()` or `selectTheBatchBlock()`.
+The readings at both points and the block checked are written to the check's folder, and the check ends on the
+state it checked, for the test to read more there. A test that reads the node itself selects that state first:
+`selectTheDeployBlock()` or `selectAfterTheBatch()`.
 
 ## Context Gates: Production vs Test
 

@@ -10,15 +10,17 @@ import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 
 /// @title NodeCheck
-/// @notice The check of a deploy, or of a Safe batch, read on the node it ran on: the state at one block of the node
-///         and the state at a reference block of the fork-block registry, read on mainnet, written for the runner to
-///         compare with the file a reviewer approved. A check deploys, builds and executes nothing.
+/// @notice The check of a deploy, or of a Safe batch, read on the node it ran on: the state the deploy left, or the
+///         state just after the batch's execution, against a reference state, written for the runner to compare with
+///         the file a reviewer approved. The reference is a block of the fork-block registry, read on mainnet; or, for
+///         a batch on contracts that users act on, the node just before the batch's execution. A check deploys, builds
+///         and executes nothing.
 /// @dev verify-script runs a script's `<Script>_Deploy`, and verify-batch a batch's `<Script>_Batch`
 ///      (bin/forge_test_runs.py), each in `script/verify/`, each naming in the environment what the check reads. A
-///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`
-///      or `checkTheBatch` with what to read (DeploymentCheckLib's `PointCheck`). The check ends on the block it
-///      checked, for the test to read more there. A test that reads the node itself selects that block first:
-///      `selectTheDeployBlock` for a deploy, `selectTheBatchBlock` for a batch.
+///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`,
+///      `checkTheBatch` or `checkTheBatchAgainstTheNodeBefore` with what to read (DeploymentCheckLib's `PointCheck`).
+///      The check ends on the state it checked, for the test to read more there. A test that reads the node itself
+///      selects that state first: `selectTheDeployBlock` for a deploy, `selectAfterTheBatch` for a batch.
 ///      The node's fork is at a block no registry holds, so it is taken by the cheatcode. Each code a check compares
 ///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
 ///      deterministic address, whatever the node holds there.
@@ -26,13 +28,15 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
     /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block checked, the one a batch
     /// ran in, or the one a deploy left the node at when verify-script names one; the parties of a batch's execution, an
-    /// address a line; its transactions, a hash a line in the block's order, which the check replays; and the file the
-    /// check writes the ether the replay moved to.
+    /// address a line; its transactions, a hash a line in the block's order, which the check replays; the transaction
+    /// that follows the execution in its block, when one does; and the file the check writes the ether the replay moved
+    /// to.
     string internal constant NODE = "BAO_CHECK_NODE";
     string internal constant BATCH_FILE = "BAO_CHECK_BATCH_FILE";
     string internal constant BLOCK = "BAO_CHECK_BLOCK";
     string internal constant PARTIES = "BAO_CHECK_PARTIES";
     string internal constant TRANSACTIONS = "BAO_CHECK_TRANSACTIONS";
+    string internal constant FOLLOWING = "BAO_CHECK_FOLLOWING";
     string internal constant ETHER = "BAO_CHECK_ETHER";
 
     /// Ether a call moved, from the account that called to the account called.
@@ -96,6 +100,15 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         hashes = new bytes32[](lines.length);
         for (uint256 i = 0; i < lines.length; ++i) {
             hashes[i] = vm.parseBytes32(lines[i]);
+        }
+    }
+
+    /// The transaction that follows the batch's execution in its block: `named` false when the execution ends the
+    /// block.
+    function _followingTransaction() internal view virtual returns (bool named, bytes32 hash) {
+        named = vm.envExists(FOLLOWING);
+        if (named) {
+            hash = vm.envBytes32(FOLLOWING);
         }
     }
 
@@ -169,14 +182,14 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     }
 
     /// The slots of `on` the batch's execution wrote, the values it left in them, and the ether it moved: its
-    /// transactions replayed on a fork of the node at the block before the batch's, which is then left for the fork
-    /// active before.
+    /// transactions replayed on a fork of the node just before the execution (`forkBeforeTheBatch`), which is then left
+    /// for the fork active before.
     function _replay(
         address[] memory on
     ) internal returns (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, EtherMoved[] memory moved) {
         uint256 back = vm.activeFork();
         bytes32[] memory hashes = _executionTransactions();
-        vm.createSelectFork(_node(), _batchBlock() - 1);
+        vm.selectFork(forkBeforeTheBatch());
         vm.startStateDiffRecording();
         for (uint256 i = 0; i < hashes.length; ++i) {
             vm.transact(hashes[i]);
@@ -224,8 +237,19 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return vm.createSelectFork(_node());
     }
 
-    /// Selects the node at the block the batch ran in, where the batch is checked; returns the fork.
-    function selectTheBatchBlock() internal returns (uint256 forkId) {
+    /// A fork of the node just before the batch's execution, not selected: at its first transaction, the transactions
+    /// before it in its block applied.
+    function forkBeforeTheBatch() internal returns (uint256 forkId) {
+        return vm.createFork(_node(), _executionTransactions()[0]);
+    }
+
+    /// Selects the node just after the batch's execution, where the batch is checked: at the transaction that follows
+    /// it in its block, or at its block when it ends the block. Returns the fork.
+    function selectAfterTheBatch() internal returns (uint256 forkId) {
+        (bool named, bytes32 following) = _followingTransaction();
+        if (named) {
+            return vm.createSelectFork(_node(), following);
+        }
         return vm.createSelectFork(_node(), _batchBlock());
     }
 
@@ -250,18 +274,38 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         DeploymentCheckLib.checkAt(check, referencePoint, checked, none, _selectFork);
     }
 
-    /// Checks the batch at the block it ran in against `comparedWith` of mainnet, the state the batch found: each
-    /// implementation the batch file installs is the build's code, read on the node, as the deploy check finds it,
-    /// unless each proxy it goes into ran it at `restoredFrom` of mainnet; the execution, replayed, leaves in each slot
-    /// of a listed proxy it wrote what the node holds there, and the ether it moved is written to `BAO_CHECK_ETHER`;
-    /// then `check` reads the block it ran in and `comparedWith`, at the execution's parties too, and the slots it
-    /// wrote. The code is checked first, then the replay, and a failure of either stops the check.
+    /// Checks the batch just after its execution against `comparedWith` of mainnet, the state the batch found, for
+    /// contracts nothing but the batch changes after that block: as `_checkTheBatch`.
     function checkTheBatch(
         DeploymentCheckLib.PointCheck memory check,
         uint256 restoredFrom,
         uint256 comparedWith
     ) internal {
-        uint256 checked = selectTheBatchBlock();
+        _checkTheBatch(check, restoredFrom, _reference(comparedWith));
+    }
+
+    /// Checks the batch just after its execution against the node just before it (`forkBeforeTheBatch`), for contracts
+    /// users act on, which no registered block holds as the batch found them: as `_checkTheBatch`.
+    function checkTheBatchAgainstTheNodeBefore(
+        DeploymentCheckLib.PointCheck memory check,
+        uint256 restoredFrom
+    ) internal {
+        _checkTheBatch(check, restoredFrom, forkBeforeTheBatch());
+    }
+
+    /// Checks the batch just after its execution (`selectAfterTheBatch`) against the fork `referencePoint`: each
+    /// implementation the batch file installs is the build's code, read on the node, as the deploy check finds it,
+    /// unless each proxy it goes into ran it at `restoredFrom` of mainnet; the execution, replayed, leaves in each slot
+    /// of a listed proxy it wrote what the node holds just after it, and the ether it moved is written to
+    /// `BAO_CHECK_ETHER`; then `check` reads the state just after the execution and `referencePoint`, at the
+    /// execution's parties too, and the slots it wrote. The code is checked first, then the replay, and a failure of
+    /// either stops the check.
+    function _checkTheBatch(
+        DeploymentCheckLib.PointCheck memory check,
+        uint256 restoredFrom,
+        uint256 referencePoint
+    ) private {
+        uint256 checked = selectAfterTheBatch();
         _requireTheBuildsCode(check.listing, restoredFrom);
         DeploymentSnapLib.Proxy[] memory listed = DeploymentSnapLib.parse(check.listing).proxies;
         address[] memory on = new address[](listed.length);
@@ -285,7 +329,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
             string memory parties = string.concat(vm.toString(moved[i].from), "\t", vm.toString(moved[i].to));
             vm.writeLine(etherFile, string.concat(parties, "\t", vm.toString(moved[i].amount)));
         }
-        DeploymentCheckLib.checkAt(check, _reference(comparedWith), checked, execution, _selectFork);
+        DeploymentCheckLib.checkAt(check, referencePoint, checked, execution, _selectFork);
     }
 
     /// What is wrong with each implementation the batch `batch` installs, as the build's code of the type `listing`
