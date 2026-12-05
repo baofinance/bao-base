@@ -72,7 +72,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return vm.envString(DeploymentCheckLib.FOLDER);
     }
 
-    /// The content of the batch file: for a deploy, the newest the script saved; for a batch, the one executed.
+    /// The content of the batch file: for a deploy, the last its run saved; for a batch, the one executed.
     function _batch() internal view virtual returns (string memory) {
         return vm.readFile(vm.envString(BATCH_FILE));
     }
@@ -102,7 +102,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     /// The transactions the check replays: the batch's execution's, in its block's order; or the deploy's, in the order
     /// sent, none for a deploy that sent none.
-    function _transactions() internal view virtual returns (bytes32[] memory hashes) {
+    function _replayedTransactions() internal view virtual returns (bytes32[] memory hashes) {
         string[] memory lines = linesOf(vm.readFile(vm.envString(TRANSACTIONS)));
         hashes = new bytes32[](lines.length);
         for (uint256 i = 0; i < lines.length; ++i) {
@@ -195,7 +195,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         address[] memory on
     ) internal returns (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, EtherMoved[] memory moved) {
         uint256 back = vm.activeFork();
-        bytes32[] memory hashes = _transactions();
+        bytes32[] memory hashes = _replayedTransactions();
         vm.selectFork(forkBeforeTheTransactions());
         vm.startStateDiffRecording();
         for (uint256 i = 0; i < hashes.length; ++i) {
@@ -249,7 +249,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// A fork of the node just before the transactions the check replays, not selected: at the first, the transactions
     /// before it in its block applied. For a batch, the node just before its execution.
     function forkBeforeTheTransactions() internal returns (uint256 forkId) {
-        return vm.createFork(_node(), _transactions()[0]);
+        return vm.createFork(_node(), _replayedTransactions()[0]);
     }
 
     /// Selects the node just after the batch's execution, where the batch is checked: at the transaction that follows
@@ -302,7 +302,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// report a line a slot, with the value written last. A deploy that sent no transaction wrote none, and nothing is
     /// replayed.
     function requireTheDeployWroteNone(address[] memory on) internal {
-        if (_transactions().length == 0) {
+        if (_replayedTransactions().length == 0) {
             return;
         }
         (DeploymentSnapLib.Slot[] memory written, bytes32[] memory values, ) = _replay(on);

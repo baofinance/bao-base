@@ -27,8 +27,8 @@ same command, run again, finds it and checks it.
 
 Each step is a section of the run's output, headed by the step: the command that does it alone; whether it runs, and
 how that is known; a check always runs, and says the block it reads; then what the step's own command prints, and the
-step's result. A summary of each step's result ends the run; a local run's ends with the command that does the same on
-the network.
+step's result. A summary of each step's result ends the run, under a failed check each step that acts on its failures,
+as the check printed it; a local run's ends with the command that does the same on the network.
 
 A step that changes the node stops the run when it fails, as what follows needs it: the deploy, a deploy the node does
 not hold after its run, or a batch of which nothing is applied. A check that fails does not: the batch still runs and
@@ -103,10 +103,13 @@ def _result(summary: list[str], title: str, mark: str, result: str) -> None:
     summary.append(f"{mark} {title}: {result}")
 
 
-def _checked(summary: list[str], title: str, status: int) -> bool:
-    """A check's result, from its exit status, printed and added to `summary`: whether it failed."""
-    _result(summary, title, PASSED if status == 0 else FAILED, "passed" if status == 0 else "failed, as printed above")
-    return status != 0
+def _checked(summary: list[str], title: str, verified: forge_test_runs.Verified) -> bool:
+    """A check's result, from its run, printed and added to `summary`, each step that acts on a failure under it:
+    whether it failed."""
+    passed = verified.status == 0
+    _result(summary, title, PASSED if passed else FAILED, "passed" if passed else "failed, as printed above")
+    summary.extend(f"   {step}" for step in verified.next_steps)
+    return not passed
 
 
 def _summarize(script: str, where: str, lines: list[str]) -> None:

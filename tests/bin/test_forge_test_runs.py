@@ -526,8 +526,10 @@ def _verify_run(
     rerun_results: dict | None = None,
     local_state: dict | None = None,
     sent: tuple[str, ...] | None = (_DEPLOY_TRANSACTION,),
+    monkeypatch: pytest.MonkeyPatch | None = None,
 ) -> dict:
-    """Run bin/<command> with `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
+    """Run bin/<command>, or with `monkeypatch` its function in this process, for what it returns (`verified`), with
+    `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
     its node's state folders (`local_state` in the node's), `batches` in the node's batch folder (name to content,
     saved in the order given), and, with `bao_base_state`, bao-base's state file at lib/bao-base. forge holds a record
     of a broadcast of `_SCRIPT` naming the transactions `sent`, written at `_RECORDED_MS`, or none when `sent` is None.
@@ -583,6 +585,16 @@ def _verify_run(
         env["STUB_FORGE_RERUN_RESULTS"] = str(rerun_file)
     if readings is not None:
         env["STUB_FORGE_CHECK"] = json.dumps(readings)
+    record, cast_record = tmp_path / "forge.json", tmp_path / "cast.json"
+    if monkeypatch is not None:
+        for name in _INVARIANT_SETTINGS:
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.chdir(work)
+        verified = getattr(forge_test_runs, command.replace("-", "_"))(arguments)
+        calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+        return {"verified": verified, "calls": calls, "work": work}
     done = subprocess.run(
         [sys.executable, str(_BIN / command), *arguments],
         cwd=work,
@@ -591,7 +603,6 @@ def _verify_run(
         text=True,
         check=False,
     )
-    record, cast_record = tmp_path / "forge.json", tmp_path / "cast.json"
     calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
     casts = [json.loads(line) for line in cast_record.read_text().splitlines()] if cast_record.exists() else []
     return {
@@ -731,31 +742,33 @@ def test_verify_script_on_a_network_reads_its_state_folder_and_bao_bases(tmp_pat
     assert f"  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
 
 
-def test_verify_script_names_the_newest_batch_the_script_saved(tmp_path):
-    # a dry run's and the broadcast's, the later saved last; another script's newer one, and one of a script whose name
-    # starts with this one's, are not the script's
-    older = f"{_SCRIPT}_2026-11-26T16:22:14Z_SILVER@harbor_multisig.json"
+# verify-script names the last batch the deploy's run saved (`script_deploy.deployed`), the batch its transactions
+# queued: a dry run after the broadcast saves newer batches, which are not the deploy's.
+_LATER_DRY_RUN_BATCH = f"{_SCRIPT}_2026-12-04T11:00:00Z_SILVER@harbor_multisig.json"
+
+
+def test_verify_script_names_the_last_batch_the_deploys_run_saved(tmp_path):
+    first = f"{_SCRIPT}_2026-11-26T16:23:07Z_GOLD@harbor_multisig.json"
     batches = {
-        older: _batch([(_TARGET_A, "0x01")]),
-        _SILVER_BATCH: _batch([(_TARGET_A, "0x01")]),
-        "EmptyMarkets_SILVER_mainnet_Again_2026-11-27T00:00:00Z_SILVER@harbor_multisig.json": _batch(
-            [(_TARGET_A, "0x02")]
-        ),
-        "EmptyMarkets_GOLD_mainnet_2026-11-27T00:00:00Z_GOLD@harbor_multisig.json": _batch([(_TARGET_A, "0x03")]),
+        first: _batch([(_TARGET_A, "0x01")]),
+        _SILVER_BATCH: _batch([(_TARGET_A, "0x02")]),
+        _LATER_DRY_RUN_BATCH: _batch([(_TARGET_A, "0x03")]),
     }
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches=batches)
 
     assert seen["status"] == 0, seen["stderr"]
-    newest = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
-    assert seen["calls"][0]["env"]["BAO_CHECK_BATCH_FILE"] == newest
-    assert f"  batch file: {newest}" in seen["stderr"].splitlines()
+    last = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    assert seen["calls"][0]["env"]["BAO_CHECK_BATCH_FILE"] == last
+    assert f"  batch file: {last}" in seen["stderr"].splitlines()
 
 
-def test_verify_script_names_no_batch_when_the_script_saved_none(tmp_path):
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE])
+def test_verify_script_names_no_batch_when_the_deploys_run_saved_none(tmp_path):
+    batches = {_LATER_DRY_RUN_BATCH: _batch([(_TARGET_A, "0x03")])}
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches=batches)
 
+    assert seen["status"] == 0, seen["stderr"]
     assert "BAO_CHECK_BATCH_FILE" not in seen["calls"][0]["env"]
-    assert "  batch file: none in deployments/local/mainnet/batch" in seen["stderr"].splitlines()
+    assert "  batch file: none: the deploy's run saved none" in seen["stderr"].splitlines(), seen["stderr"]
 
 
 # verify-script gives the check the transactions of the script's deploy the node holds (`script_deploy.deployed`), in
@@ -817,6 +830,15 @@ def test_verify_script_that_ran_no_test_fails_naming_the_contract(tmp_path):
         f"❌ forge ran no test of {_SCRIPT}_Deploy in script/verify/: nothing was checked"
         in seen["stderr"].splitlines()
     )
+    assert f"  write: {_SCRIPT}_Deploy, a contract with a test, in script/verify/" in seen["stderr"].splitlines()
+
+
+# A check run that ran no test gives its caller, as the step that acts on it, the check contract to write.
+def test_verify_script_that_ran_no_test_gives_the_contract_to_write_as_the_next_step(tmp_path, monkeypatch):
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results={}, monkeypatch=monkeypatch)
+
+    step = f"write: {_SCRIPT}_Deploy, a contract with a test, in script/verify/"
+    assert seen["verified"] == forge_test_runs.Verified(1, [step])
 
 
 @pytest.mark.parametrize(
@@ -1009,6 +1031,43 @@ def test_verify_fails_without_an_approved_file_naming_the_move_that_approves_it(
     assert "+  ['GOLD::pool', 'count()', '5', '7']," in lines, seen["stderr"]
     assert f"  approve, once reviewed: mv {shown[0]} {shown[1]}" in lines, seen["stderr"]
     assert not [line for line in lines if "difftool" in line], seen["stderr"]
+
+
+# Each check folder not as approved gives verify's caller the step that acts on it, as printed beside it: with no
+# approved file, the move that approves the received file once reviewed; with one that holds other changes, the diff
+# tool's review of the two; with one refused, the approved file to fix. A run that passes gives none.
+def test_verify_gives_its_caller_the_step_that_acts_on_each_check_not_as_approved(tmp_path, monkeypatch):
+    held = {
+        "none": None,
+        "other": "names = [\n]\nrules = [\n]\nstate = [\n  ['GOLD::pool', 'count()', '5', '8'],\n]\n",
+        "refused": "names = [\n",
+        "same": (
+            "names = [\n]\nrules = [\n]\nstate = [\n  ['GOLD::pool', 'count()', '5', '7'],\n"
+            "  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
+        ),
+    }
+    approved = f"{_APPROVED_FOLDER}/{_SCRIPT}_Deploy.gold.approved.toml"
+    received = f"{_APPROVED_FOLDER}/{_SCRIPT}_Deploy.gold.received.toml"
+    verified = {}
+    for case, text in held.items():
+        (tmp_path / case / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+        if text is not None:
+            (tmp_path / case / "work" / approved).write_text(text)
+        run = _verify_run(
+            tmp_path / case,
+            "verify-script",
+            [_SCRIPT, *_ON_THE_NODE],
+            readings=_GOLD_READINGS,
+            monkeypatch=monkeypatch,
+        )
+        verified[case] = run["verified"]
+
+    assert verified == {
+        "none": forge_test_runs.Verified(1, [f"approve, once reviewed: mv {received} {approved}"]),
+        "other": forge_test_runs.Verified(1, [f"review: git difftool --no-index --no-prompt {received} {approved}"]),
+        "refused": forge_test_runs.Verified(1, [f"fix: {approved}"]),
+        "same": forge_test_runs.Verified(0, []),
+    }
 
 
 # An approved file holding the received text, notes aside, passes.

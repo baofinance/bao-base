@@ -8,4 +8,4 @@ import sys
 
 from forge_test_runs import verify_batch
 
-sys.exit(verify_batch(sys.argv[1:]))
+sys.exit(verify_batch(sys.argv[1:]).status)

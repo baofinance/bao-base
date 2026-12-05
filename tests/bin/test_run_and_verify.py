@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import forge_test_runs
 import run_and_verify
 import script_deploy
 
@@ -39,6 +40,9 @@ ALWAYS = "  Always run: a check reads the node and changes nothing."
 # What the node holds after a deploy run, unless a test says otherwise: the run, its last transaction at `DEPLOYED`
 LANDS = object()
 
+# What a check that passes answers
+PASSES = forge_test_runs.Verified(0, [])
+
 
 class _Steps:
     """Stands in for the four steps and for what the node holds, recording each call in order. The node holds the deploy
@@ -57,7 +61,7 @@ class _Steps:
         landed=LANDS,
         held=None,
         deploy_fails=False,
-        deploy_check=0,
+        deploy_check=PASSES,
         batch_checks=None,
     ):
         self.calls = []
@@ -69,7 +73,7 @@ class _Steps:
         self.held = held or {}
         self.deploy_fails = deploy_fails
         self.deploy_check = deploy_check
-        self.batch_checks = iter(batch_checks if batch_checks is not None else [0] * 2)
+        self.batch_checks = iter(batch_checks if batch_checks is not None else [PASSES] * 2)
         monkeypatch.setattr(run_and_verify.run_script, "main", self.deploy)
         monkeypatch.setattr(run_and_verify.forge_test_runs, "verify_script", self.verify_script)
         monkeypatch.setattr(run_and_verify.run_batch, "execute", self.execute)
@@ -294,15 +298,24 @@ def test_stops_when_a_batch_fails_its_check_not_run(monkeypatch, capsys):
 
 
 # A check that fails does not stop the run: the batch still runs and its check writes its received file. The run fails,
-# its summary giving each step's result.
+# its summary giving each step's result, and under a failed check each step that acts on its failures.
 def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, saved=[FIRST], blocks=[101], deploy_check=1, batch_checks=[1])
+    approve, review = "approve, once reviewed: mv a.received.toml a.approved.toml", "review: git difftool b c"
+    steps = _Steps(
+        monkeypatch,
+        saved=[FIRST],
+        blocks=[101],
+        deploy_check=forge_test_runs.Verified(1, [approve, review]),
+        batch_checks=[forge_test_runs.Verified(1, [])],
+    )
 
     assert run_and_verify.main(LOCAL) == 1
     assert [call[0] for call in steps.steps()] == ["run-script", "verify-script", "run-batch", "verify-batch"]
-    assert _summary(capsys.readouterr().err)[:4] == [
+    assert _summary(capsys.readouterr().err)[:6] == [
         f"  ✅ run-script {SCRIPT}: deployed, its last transaction in block {DEPLOYED}; batches saved: 1",
         f"  ❌ verify-script {SCRIPT} --block {DEPLOYED}: failed, as printed above",
+        f"     {approve}",
+        f"     {review}",
         f"  ✅ run-batch {FIRST}: landed in block 101",
         f"  ❌ verify-batch {FIRST} --block 101: failed, as printed above",
     ]

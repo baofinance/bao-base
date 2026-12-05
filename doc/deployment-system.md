@@ -121,7 +121,7 @@ each feed past its heartbeat.
 <net> [--local] --block <n>` run the checks of a deploy and of a batch, read on the node they ran on: the contracts
 named after the script, `<Script>_Deploy` and `<Script>_Batch`, wherever `script/verify/` holds them, failing when
 none ran. They name for the check, in the environment, the node, the listing of the node's state files, and the
-batch file: for verify-script the newest the script saved, for verify-batch the one given. Each names the block
+batch file: for verify-script the last the deploy's run saved, for verify-batch the one given. Each names the block
 checked: verify-script the one `--block` gives, the block the deploy left the node at, needed once a batch has run
 after it; without, the check reads the node's head. verify-script first finds the deploy the node holds, as
 run-and-verify finds it (`bin/script_deploy.py`, below), and stops when there is none; it names the deploy's

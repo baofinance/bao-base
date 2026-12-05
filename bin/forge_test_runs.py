@@ -128,13 +128,16 @@ report would be partial.
   network when the project's lib/bao-base has one (bin/deployment_snap.py's), is written before forge runs and
   named as BAO_CHECK_LISTING; the folder of each check's readings is BAO_CHECK_FOLDER, which a run removes
   first, so the readings in it are this run's, and sorts after forge, for a person to compare; the batch file
-  is BAO_CHECK_BATCH_FILE, for verify-script the newest the script saved in the node's batch folder, none when
+  is BAO_CHECK_BATCH_FILE, for verify-script the last the deploy's run saved in the node's batch folder, none when
   it saved none. verify-batch first finds the batch's execution in the block (bin/batch_execution.py),
   stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK;
   writes the Transfer logs of the execution to transfers.tsv and its RolesUpdated logs to role-updates.tsv; and
   names their parties, parties.tsv, BAO_CHECK_PARTIES, for the check to read their entries. Each run prints what it
   names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
   test's result there (results.json), and a failure the provider caused is re-run once, as the test run's are.
+  Each failure a step acts on is printed with it: a check contract to write, the move that approves a received file,
+  the diff tool's review of a received file and its approved file, or an approved file to fix. The run returns the
+  steps with its exit status (`Verified`), for run-and-verify's summary.
 """
 
 from __future__ import annotations
@@ -148,6 +151,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import anvil_fork
@@ -192,6 +196,15 @@ ETHER_VARIABLE = "BAO_CHECK_ETHER"
 
 # What the fields of a line the check writes to the ether file hold, in order (NodeCheck's `checkTheBatch`)
 ETHER_FIELDS = "from, to, amount in wei"
+
+
+@dataclass(frozen=True)
+class Verified:
+    """What a check's run ends with: its exit status, and the step that acts on each failure that has one, a line each,
+    in the order found, as printed beside the failure."""
+
+    status: int
+    next_steps: list[str]
 
 
 def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
@@ -422,9 +435,9 @@ def front_options(
     return values, given, rest
 
 
-def _node_state(network: str, local: bool, salt: str) -> tuple[str, Path, list[Path]]:
-    """The node a check reads, by its foundry.toml alias; the node's state folder; and the state files a check's listing
-    is written from: the node's of the salt, and bao-base's of the network when the project's bao-base has one. A node
+def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
+    """The node a check reads, by its foundry.toml alias, and the state files a check's listing is written from: the
+    node's of the salt, and bao-base's of the network when the project's bao-base has one. A node
     state file that is not there stops the run, and so does a local state folder that does not describe the local node
     (`anvil_fork.local_state_refusal`)."""
     node = "local" if local else network
@@ -440,7 +453,7 @@ def _node_state(network: str, local: bool, salt: str) -> tuple[str, Path, list[P
     bao_base = Path("lib") / "bao-base" / "deployments" / network / "state.json"
     if bao_base.is_file():
         files.append(bao_base)
-    return node, folder, files
+    return node, files
 
 
 def _verify(
@@ -450,12 +463,12 @@ def _verify(
     state_files: Sequence[Path],
     arguments: Sequence[str],
     execution: Mapping[str, tuple[Path, str]],
-) -> int:
+) -> Verified:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
     files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
     each check folder forge wrote, its changes and the lines of `execution` (each kind's section word to its file, as
     forge leaves it, and what its fields hold). The run's exit status, a failure when no test ran or a check folder is
-    not as approved."""
+    not as approved, with the step that acts on each: the contract to write, or the approval's (`_approve`)."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -471,12 +484,14 @@ def _verify(
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
     _sort_readings(checks)
     named = deployment_snap.state_names(states)
-    approval = _approve(contract, folder, results, execution, named) if checks.is_dir() else 0
+    approval = _approve(contract, folder, results, execution, named) if checks.is_dir() else Verified(0, [])
     if status != 0:
-        return status
+        return Verified(status, approval.next_steps)
     if _tests_ran(results) == 0:
         print(f"❌ forge ran no test of {contract} in {CHECKS}/: nothing was checked", file=sys.stderr, flush=True)
-        return 1
+        step = f"write: {contract}, a contract with a test, in {CHECKS}/"
+        print(f"  {step}", file=sys.stderr, flush=True)
+        return Verified(1, [step])
     return approval
 
 
@@ -486,7 +501,7 @@ def _approve(
     results: Path,
     execution: Mapping[str, tuple[Path, str]],
     named: Mapping[str, str],
-) -> int:
+) -> Verified:
     """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.toml` beside
     the check's source (which forge's `results` name), a folder with none failing until a reviewer approves: the changes
     from the folder's before state to its after state, and the lines of each of `execution`'s files in a section of
@@ -496,12 +511,13 @@ def _approve(
     written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
     are listed in the folder's `ruled.tsv`. A folder not as
     approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
-    file has a problem."""
+    file has a problem, with the step that acts on each, printed beside it: the move that approves the received file,
+    the diff tool's review of the two, or the approved file to fix."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
     suites = [key for key in ran if key.endswith(f":{contract}")]
     if not suites:
         print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
-        return 1
+        return Verified(1, [])
     source = Path(suites[0].rsplit(":", 1)[0])
     kinds = {
         word: check_approval.Kind(fields, [line for line in file.read_text().splitlines() if line])
@@ -509,6 +525,7 @@ def _approve(
     }
     errors = check_approval.build_errors(Path(VERIFY_BUILD))
     status = 0
+    steps: list[str] = []
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
         missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
         if missing:
@@ -533,30 +550,35 @@ def _approve(
             )
         except check_approval.ApprovedFileRefused as refused:
             print(f"❌ {refused}", file=sys.stderr)
+            steps.append(f"fix: {refused.approved}")
+            print(f"  {steps[-1]}", file=sys.stderr)
             status = 1
             continue
         except check_approval.NoApprovedFile as unapproved:
             print(f"❌ {check}: no approved file {approved}; this run's is {unapproved.received}", file=sys.stderr)
             print(unapproved.diff, end="", file=sys.stderr)
-            print(f"  approve, once reviewed: mv {unapproved.received} {approved}", file=sys.stderr)
+            steps.append(f"approve, once reviewed: mv {unapproved.received} {approved}")
+            print(f"  {steps[-1]}", file=sys.stderr)
             status = 1
         except check_approval.NotApproved as differs:
             print(f"❌ {check}: not as {approved} approves; this run's is {differs.received}", file=sys.stderr)
             print(differs.diff, end="", file=sys.stderr)
             # the reviewer's own diff tool, as git is set to open it, on the files themselves
-            print(f"  review: git difftool --no-index --no-prompt {differs.received} {approved}", file=sys.stderr)
+            steps.append(f"review: git difftool --no-index --no-prompt {differs.received} {approved}")
+            print(f"  {steps[-1]}", file=sys.stderr)
             status = 1
         else:
             print(f"  approved:   {approved}", file=sys.stderr)
         print(f"  ruled:      {ruled}", file=sys.stderr)
-    return status
+    return Verified(status, steps)
 
 
-def verify_script(argv: Sequence[str]) -> int:
+def verify_script(argv: Sequence[str]) -> Verified:
     """`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] <forge
     arguments>`: the checks of the script's deploy, the contract `<Script>_Deploy`, read on the node at block n, the
     one the deploy left the node at, or at its head, given the deploy's transactions (`script_deploy.deployed`). A node
-    that holds no deploy of the script stops the run. The run's exit status."""
+    that holds no deploy of the script stops the run. The run's exit status, with the step that acts on each failure
+    (`_verify`)."""
     usage = (
         "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] "
         "<forge arguments>..."
@@ -570,7 +592,7 @@ def verify_script(argv: Sequence[str]) -> int:
             sys.exit(f"❌ {required} is required\n{usage}")
     if "--block" in values and not re.fullmatch(r"[0-9]+", values["--block"]):
         sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
-    node, state_folder, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
+    node, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
     found, how = script_deploy.deployed(script, values["--network"], "--local" in flags)
     if found is None:
         sys.exit(f"❌ {node} holds no deploy of {script}: {how}")
@@ -595,21 +617,19 @@ def verify_script(argv: Sequence[str]) -> int:
     else:
         # the check reads the node's head; a block the caller's environment names is not the deploy's
         environ.pop(BLOCK_VARIABLE, None)
-    # the newest batch the script saved: a dry run's and a broadcast's are both in the folder
-    saved = [path for path in (state_folder / "batch").glob("*.json") if batch_execution.script_of(path) == script]
-    if saved:
-        newest = max(saved, key=lambda path: path.stat().st_mtime_ns)
-        environ[BATCH_FILE_VARIABLE] = str(newest)
-        print(f"  batch file: {newest}", file=sys.stderr, flush=True)
+    # the last batch the deploy's run saved, the one its transactions queued: a later dry run's are not the deploy's
+    if found.saved:
+        environ[BATCH_FILE_VARIABLE] = str(found.saved[-1])
+        print(f"  batch file: {found.saved[-1]}", file=sys.stderr, flush=True)
     else:
-        print(f"  batch file: none in {state_folder / 'batch'}", file=sys.stderr, flush=True)
+        print("  batch file: none: the deploy's run saved none", file=sys.stderr, flush=True)
     return _verify(contract, environ, folder, state_files, arguments, {})
 
 
-def verify_batch(argv: Sequence[str]) -> int:
+def verify_batch(argv: Sequence[str]) -> Verified:
     """`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>`: the checks
     of the batch, the contract `<Script>_Batch`, read on the node just after its execution in block `<n>`. The run's
-    exit status."""
+    exit status, with the step that acts on each failure (`_verify`)."""
     usage = "❌ verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>..."
     if not argv or argv[0].startswith("-"):
         sys.exit(usage)
@@ -630,7 +650,7 @@ def verify_batch(argv: Sequence[str]) -> int:
     salt = content.get("meta", {}).get("name")
     if not salt:
         sys.exit(f"❌ {file} names no salt in meta.name")
-    node, _state_folder, state_files = _node_state(values["--network"], "--local" in flags, salt)
+    node, state_files = _node_state(values["--network"], "--local" in flags, salt)
     contract = f"{script}_Batch"
     calls = batch_execution.batch_calls(content)
     print(f"verify-batch {file}: {contract}, read on {node} at block {block}", file=sys.stderr, flush=True)

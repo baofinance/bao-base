@@ -4,6 +4,7 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {BaoForkBlocks} from "@bao-script/BaoForkBlocks.sol";
+import {Deployer} from "@bao-script/deployment/Deployer.sol";
 import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 import {NodeCheck} from "@bao-script/snap/NodeCheck.sol";
@@ -30,6 +31,10 @@ contract SlotWriter {
         revert("refused");
     }
 }
+
+/// A check that is also a deploy script's base, as harbor's batch checks are (`MarketHarvestCheck`'s `HarborDeployer`):
+/// the two compose, each name declared once, or this file does not compile.
+abstract contract NodeCheckBesideADeployer is NodeCheck, Deployer {}
 
 /// Takes ether, or refuses it.
 contract EtherTaker {
@@ -105,7 +110,7 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     }
 
     /// The Safe execution, unless a test names other transactions.
-    function _transactions() internal view override returns (bytes32[] memory hashes) {
+    function _replayedTransactions() internal view override returns (bytes32[] memory hashes) {
         if (_namesOthers) {
             return _replayed;
         }
