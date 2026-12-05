@@ -960,8 +960,8 @@ _GOLD_READINGS = {
 # The lines opening a received text's names, rules and state sections: each word, then what its entries' fields hold
 _NAMES_LINE = "names = [ # name, address"
 _RULES_LINE = (
-    "rules = [ # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
-    " how many changes the rule took"
+    "rules = [ # contract, reading, before, after: each a regular expression matching the whole field, which can refer"
+    " to a group an earlier one captures; then taken, how many changes the rule took"
 )
 _STATE_LINE = "state = [ # contract, reading, value before, value after"
 

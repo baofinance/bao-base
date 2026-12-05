@@ -36,12 +36,13 @@ class Deployed:
 def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, str]:
     """The deploy of `script` that the node holds, the local node or `network`'s, and how that is known, a sentence. It
     is the newest of forge's records of the script's broadcasts whose every transaction the node holds a receipt of,
-    each record read; its batch files are the script's in the node's batch folder, of the newest save time not after
-    the record. A script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its deploy is its
-    newest save in the node's batch folder, at the block stamped with the time the save's batches were built at, their
-    createdAt; a save whose batches differ in that time, or whose time no block is stamped with, stops the run. None
-    when there is none: forge recorded no broadcast of the script, or each record names no transaction, or one the node
-    holds no receipt of; or, for a script that sends nothing, it saved no batch."""
+    each record read; its batch files are the script's in the node's batch folder, of the newest save time after
+    forge's previous record of the script, a broadcast or a dry run, and not after this one: its own run's, none when
+    its run saved none. A script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its deploy
+    is its newest save in the node's batch folder, at the block stamped with the time the save's batches were built at,
+    their createdAt; a save whose batches differ in that time, or whose time no block is stamped with, stops the run.
+    None when there is none: forge recorded no broadcast of the script, or each record names no transaction, or one the
+    node holds no receipt of; or, for a script that sends nothing, it saved no batch."""
     node = "local" if local else network
     folder = Path(forge_config(Path.cwd())["broadcast"]) / f"{script}.s.sol"
     batches = (Path("deployments") / "local" / network if local else Path("deployments") / network) / "batch"
@@ -76,6 +77,12 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
     )
     if not records:
         return None, f"forge holds no record of a broadcast of the script in {folder}"
+    # when forge wrote each record of the script, a broadcast's or a dry run's, in milliseconds
+    written = [
+        json.loads(path.read_text())["timestamp"]
+        for path in [*folder.glob("*/run-*.json"), *folder.glob("*/dry-run/run-*.json")]
+        if not path.name.endswith("-latest.json")
+    ]
     for path in records:
         record = json.loads(path.read_text())
         receipts = []
@@ -88,7 +95,9 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
             continue
         block = max(int(receipt["blockNumber"], 16) for receipt in receipts)
         recorded = datetime.fromtimestamp(record["timestamp"] / 1000, timezone.utc)
-        run = max((time for time in times.values() if time <= recorded), default=None)
+        previous = max((time for time in written if time < record["timestamp"]), default=0)
+        since = datetime.fromtimestamp(previous / 1000, timezone.utc)
+        run = max((time for time in times.values() if since < time <= recorded), default=None)
         saved = sorted((file for file, time in times.items() if time == run), key=lambda file: file.stat().st_mtime_ns)
         how = (
             f"{path}, the newest of forge's {len(records)} records of the script's broadcasts whose every transaction "

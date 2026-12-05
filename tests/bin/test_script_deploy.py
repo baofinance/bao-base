@@ -144,6 +144,27 @@ def test_deployed_takes_the_batches_its_run_saved_in_order(tmp_path, monkeypatch
     assert found.saved == files
 
 
+# The deploy's batches are those its own run saved, after forge's previous record of the script, a broadcast or a dry
+# run: a broadcast whose run saved none has none, though an earlier broadcast, or a dry run between, saved some.
+def test_deployed_takes_no_batch_an_earlier_run_saved(tmp_path, monkeypatch):
+    dry_run = datetime(2026, 12, 4, 11, 0, 0, tzinfo=timezone.utc)
+    for name, dry_runs in (("an earlier broadcast", []), ("a dry run between", [dry_run])):
+        case = tmp_path / name
+        case.mkdir()
+        _project(case, monkeypatch, {"0xc": _receipt(13)}, records=[("1", ["0xa"], RECORDED), ("1", ["0xc"], LATER)])
+        _saved(case, datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc), "SILVER@harbor_multisig")
+        for saved in dry_runs:
+            _saved(case, saved, "SILVER@harbor_multisig")
+            written = int(saved.timestamp() * 1000) + 30_000
+            dry = case / "broadcast" / f"{SCRIPT}.s.sol" / "1" / "dry-run" / f"run-{written}.json"
+            dry.parent.mkdir(parents=True)
+            dry.write_text(json.dumps({"transactions": [{"hash": None}], "timestamp": written}))
+
+        found, _ = script_deploy.deployed(SCRIPT, "mainnet", True)
+
+        assert (found.record, found.saved) == (_record_path("1", LATER), []), name
+
+
 # On a network the deploy's batches are in the network's batch folder, where run-script saves a network run's; the
 # local node's are not among them.
 def test_deployed_on_a_network_takes_its_batches_from_the_networks_folder(tmp_path, monkeypatch):

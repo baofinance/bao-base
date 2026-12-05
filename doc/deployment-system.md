@@ -198,13 +198,18 @@ the listing names. It fits a deploy of implementations only. The code check read
   followed by a note naming its columns, written afresh each run, and set apart from the section before by a blank
   line. A rule in the approved file's `rules` section, `['<contract>', '<reading>', '<before>', '<after>', <count>]`,
   takes the changes its four patterns match: Python regular expressions, each matching the whole field as written,
-  the first matching rule taking a change. The changes a rule takes are left out of the comparison; the rule's count of them is compared in their
+  the four one expression, so a pattern can refer to a group an earlier one captures (`\1`), the first matching rule
+  taking a change. The changes a rule takes are left out of the comparison; the rule's count of them is compared in their
   place, and they are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A file that is
   not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted, with how
   its entry is written. A difference fails the command, prints the unified diff, and leaves
   `<Check>.<folder>.received.toml` beside the approved file for the reviewer's diff tool; git ignores it, which
   `yarn doctor` checks. With no approved file the command fails, even when the check read no change, and leaves the
-  received file to approve by moving it to the approved file's name: nothing writes an approved file. A role update is
+  received file to approve by moving it to the approved file's name: nothing writes an approved file. Its `rules`
+  section then proposes a rule, marked `# proposed`, for each set of two or more changes that differ only in a part of
+  the contract's name (the market in `BTC::fxUSD::minter`) or in an address the reading names, each field escaped, the
+  varying text captured where it first occurs and referred to as `\1` after; the reviewer keeps, edits or deletes
+  each. Against an approved file nothing is proposed: a deleted proposal's changes come back as lines. A role update is
   seen by its `RolesUpdated` log: a holder's
   roles are kept where no storage layout names them (BaoRoles' assembly).
 - **The code, in both checks.** Each implementation the batch file installs (`upgradeToAndCall`) is the build's

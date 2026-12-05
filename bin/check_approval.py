@@ -7,6 +7,9 @@ section but the first. Every entry is a row of values, its columns named in the 
 `names`: a name and its address, `['minter', '0x…']`. `rules`: a rule, `['<contract>', '<reading>', '<before>',
 '<after>', 2]`, a pattern for a change's contract, reading, value before and value after, each a Python regular
 expression that must match the whole field as the state section writes it, then the number of changes the rule takes.
+The four are one regular expression over the four fields, so a pattern can refer to a group an earlier one captures,
+`\\1` or `(?P=name)`: `['BTC::([^:]+)::minter', '…', 'Minter_v3\\(BTC::\\1::minter\\)', …]` takes each minter's own
+upgrade, not one to another market's implementation.
 `state`: a change, its contract, its reading, its value at the reference point and its value at the point checked,
 `(absent)` at a point the reading has no value at, a blank line between one contract's changes and the next's, a view's
 revert as its error and arguments where the build has the error. Then a section for each kind of execution line, a
@@ -27,7 +30,9 @@ On a difference the received text is left beside the approved file, `<name>.rece
 `<name>.approved.<extension>`, as approval testing names the two, for a reviewer to compare in a diff tool. With no
 approved file the comparison fails, even when the check read no change, as approval testing fails a missing approved
 file: the received text is left where the approved file goes, for a reviewer to approve by moving it to the approved
-file's name. Nothing here writes an approved file.
+file's name. Its rules section then proposes a rule, noted `# proposed`, for each set of changes that differ in one
+place only (`render`), which the reviewer keeps, edits or deletes; against an approved file nothing is proposed. Nothing
+here writes an approved file.
 """
 
 from __future__ import annotations
@@ -52,8 +57,8 @@ PATTERNS = ("contract", "reading", "before", "after")
 # What the fields of each section's entries hold, written after its opening line; an execution kind's are its own
 FIELDS = {
     "names": "name, address",
-    "rules": "contract, reading, before, after: each a regular expression matching the whole field; then taken, how "
-    "many changes the rule took",
+    "rules": "contract, reading, before, after: each a regular expression matching the whole field, which can refer to "
+    "a group an earlier one captures; then taken, how many changes the rule took",
     "state": "contract, reading, value before, value after",
 }
 
@@ -99,6 +104,11 @@ Errors = Mapping[str, tuple[str, tuple[str, ...]]]
 
 # Values so many settings share that naming one setting would mislead
 TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
+
+# What a proposed rule captures where its changes differ: a part of the contract's name, between `::`s, the market in
+# `BTC::fxUSD::minter`; or the name of an address the reading names, whatever the name
+PART = "[^:]+"
+ARGUMENT = ".+"
 
 
 @dataclass(frozen=True)
@@ -286,6 +296,23 @@ def _decoded(value: str, errors: Errors) -> str:
     return f"reverted {name}({arguments})"
 
 
+def _described(fields: Sequence[str], varying: str, group: str) -> tuple[str, ...]:
+    """Patterns for `fields`, and for fields that differ from them only in the text in place of `varying`, the same text
+    wherever `varying` occurs as a word of its own: each field escaped (`re.escape`), `varying` captured by `group`
+    where it first occurs, and referred to as `\\1` where it occurs after."""
+    word = re.compile(rf"(?<!\w){re.escape(varying)}(?!\w)")
+    patterns: list[str] = []
+    captured = False
+    for field in fields:
+        pieces = word.split(field)
+        pattern = re.escape(pieces[0])
+        for piece in pieces[1:]:
+            pattern += (r"\1" if captured else f"({group})") + re.escape(piece)
+            captured = True
+        patterns.append(pattern)
+    return tuple(patterns)
+
+
 def render(
     readings: Readings,
     approved: str | None = None,
@@ -293,6 +320,7 @@ def render(
     placeholders: Mapping[str, str] | None = None,
     suggestions: Mapping[str, str] | None = None,
     errors: Errors | None = None,
+    propose_rules: bool = False,
 ) -> Received:
     """The received text of `readings`: the approved file's names, then a proposed name for each address they lack
     in the changes and the execution (its name in `proposals`, `-2`, `-3` after it while that name is taken;
@@ -303,10 +331,15 @@ def render(
     word; each revert as the error `errors` has for it (`_decoded`); each other number in a value or an execution line
     as forge prints it (`_readable`); each line with the notes `approved` holds for it,
     or, for a change it holds none for, the config's name `suggestions` gives it (keyed by the contract and reading as
-    read). A change so written is taken by the first rule whose four patterns each match its field in full, and left
-    out of the state; each rule is written with the number of changes it took, which `ruled` lists. Each kind of
-    execution line follows in a section of its own. Each section's opening line is followed by what its entries' fields
-    hold (`FIELDS`, an execution kind's its own), whatever note the approved file holds after it."""
+    read). A change so written is taken by the first rule whose four patterns, one regular expression over its four
+    fields joined by line breaks, each match its field in full, and left out of the state; each rule is written with the
+    number of changes it took, which `ruled` lists. With `propose_rules`, a rule is proposed after the approved ones,
+    noted `# proposed`, for each set of two or more changes no approved rule takes that the same patterns describe
+    (`_described`) where one thing varies: a part of the contract's name, captured `PART`; or the name of an address the
+    reading as read holds, captured `ARGUMENT`. The set of the most changes is proposed first, then by its first change;
+    a change goes to the first set proposed that holds it. The approved and the proposed rules take the changes in one
+    pass. Each kind of execution line follows in a section of its own. Each section's opening line is followed by what
+    its entries' fields hold (`FIELDS`, an execution kind's its own), whatever note the approved file holds after it."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
     names = [line.entries[0] for line in approved_lines if line.section == "names" and line.entries]
@@ -354,24 +387,45 @@ def render(
                 )
         return value
 
-    rules = [line.entries[0] for line in approved_lines if line.section == "rules" and line.entries]
-    patterns = [[re.compile(pattern) for pattern in rule[:-1]] for rule in rules]
-    taken: list[list[tuple[str, ...]]] = [[] for _ in rules]
-    kept: list[tuple[str, tuple[str, ...]]] = []
-    for key, before, after in changes:
-        fields = (*named(key).split("\t", 1), _readable(named(before)), _readable(placed(named(after))))
-        rule = next(
-            (
-                index
-                for index, matchers in enumerate(patterns)
-                if all(matcher.fullmatch(value) for matcher, value in zip(matchers, fields))
-            ),
-            None,
-        )
-        if rule is None:
-            kept.append((key, fields))
-        else:
-            taken[rule].append(fields)
+    written = [
+        (key, (*named(key).split("\t", 1), _readable(named(before)), _readable(placed(named(after)))))
+        for key, before, after in changes
+    ]
+
+    def taking(rules: Sequence[Sequence[str]]) -> tuple[list[list[tuple[str, ...]]], list[tuple[str, tuple[str, ...]]]]:
+        """The changes each of `rules` takes, a change going to the first whose patterns match its fields; and the
+        changes none takes, each its key and its fields. A field holds no line break, each reading being a line, so
+        each pattern matches its field alone, `^` and `$` its ends."""
+        matchers = [re.compile("\n".join(f"(?:{pattern})" for pattern in rule), re.MULTILINE) for rule in rules]
+        taken: list[list[tuple[str, ...]]] = [[] for _ in rules]
+        kept: list[tuple[str, tuple[str, ...]]] = []
+        for key, fields in written:
+            joined = "\n".join(fields)
+            rule = next((index for index, matcher in enumerate(matchers) if matcher.fullmatch(joined)), None)
+            if rule is None:
+                kept.append((key, fields))
+            else:
+                taken[rule].append(fields)
+        return taken, kept
+
+    approved_rules = [line.entries[0] for line in approved_lines if line.section == "rules" and line.entries]
+    proposed: list[tuple[str, ...]] = []
+    if propose_rules:
+        groups: dict[tuple[str, ...], list[int]] = {}
+        for index, (key, fields) in enumerate(taking([rule[:-1] for rule in approved_rules])[1]):
+            parts = fields[0].split("::")
+            varying = [(part, PART) for part in parts if len(parts) > 1]
+            varying += [(name_of[address.lower()], ARGUMENT) for address in ADDRESS.findall(key.split("\t", 1)[1])]
+            for patterns in dict.fromkeys(_described(fields, text, group) for text, group in varying):
+                groups.setdefault(patterns, []).append(index)
+        grouped: set[int] = set()
+        for patterns, members in sorted(groups.items(), key=lambda group: (-len(group[1]), group[1][0])):
+            free = [member for member in members if member not in grouped]
+            if len(free) >= 2:
+                proposed.append(patterns)
+                grouped.update(free)
+    rules = [*(tuple(rule[:-1]) for rule in approved_rules), *proposed]
+    taken, kept = taking(rules)
 
     out: list[str] = []
 
@@ -398,8 +452,12 @@ def render(
     out.extend(_noted(_array((name, address)), "# proposed") for name, address in added)
     emit(("end", "names"), "]")
     heading("rules")
-    for rule, took in zip(rules, taken):
+    for rule, took in zip(approved_rules, taken):
         emit(("rules", tuple(rule[:-1])), _array((*rule[:-1], len(took))))
+    out.extend(
+        _noted(_array((*patterns, len(took))), "# proposed")
+        for patterns, took in zip(proposed, taken[len(approved_rules) :])
+    )
     emit(("end", "rules"), "]")
     heading("state")
     for index, (_contract, contracts_changes) in enumerate(groupby(kept, lambda change: change[0].split("\t")[0])):
@@ -420,7 +478,7 @@ def render(
     for index, (rule, took) in enumerate(zip(rules, taken)):
         if index:
             listing.append("")
-        listing.append("\t".join([*rule[:-1], str(len(took))]))
+        listing.append("\t".join([*rule, str(len(took))]))
         listing.extend("\t".join(fields) for fields in took)
     return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing))
 
@@ -447,8 +505,9 @@ def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
     """What makes `approved` no approved file of a check whose execution has `kinds`, each kind's section word to what
     its fields hold: not TOML, where the parser stopped; a section missing or not the check's; a line that is not one
     whole entry; a name that is not a name and an address, or a name or an address mapped twice; a rule that is not its
-    four patterns and its count, or whose pattern is no regular expression; a change that is not four strings; an
-    execution line that is not a string for each field its kind names; an address in the rules, the state or the
+    four patterns and its count, or the first of whose patterns that is no regular expression on its own after the
+    rule's earlier ones, so a group it refers to is one an earlier pattern captures; a change that is not four strings;
+    an execution line that is not a string for each field its kind names; an address in the rules, the state or the
     execution. A problem with a line's form quotes the line and says how its entry is written."""
     try:
         tomllib.loads(approved)
@@ -503,11 +562,19 @@ def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
                 )
                 continue
             entry = entry[:-1]
-            for pattern in entry:
+            for index, pattern in enumerate(entry):
+                # the earlier patterns as `render` joins them, after a line break, as the first is after its own: an
+                # inline flag stands only at the start of the whole
+                earlier = "".join(f"\n(?:{field})" for field in entry[:index]) + "\n"
                 try:
-                    re.compile(pattern)
+                    re.compile(earlier + pattern)
                 except re.error as error:
-                    found.append(f"line {line.number}: `{pattern}` is not a regular expression: {error}")
+                    at = None if error.pos is None else error.pos - len(earlier)
+                    found.append(
+                        f"line {line.number}: `{pattern}` is not a regular expression: "
+                        f"{re.error(error.msg, pattern, at)}"
+                    )
+                    break
         if line.section == "state" and not (_strings(entry) and len(entry) == 4):
             found.append(
                 f"{quoted}: a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
@@ -570,7 +637,8 @@ def verify_check(
     """Compare the values of the received text of `readings` (`render`) with those of `approved`, writing the changes
     its rules took to `ruled`. Raises ApprovedFileRefused when `approved` has a problem, before its names and notes are
     read; NoApprovedFile when it does not exist, the received text rendered as against a file with the check's sections
-    and nothing approved, which is not written; and NotApproved on a difference. Each leaves the received file beside
+    and nothing approved, which is not written, its rules proposed; and NotApproved on a difference. Each leaves the
+    received file beside
     `approved`; on a match, a received file an earlier run left is removed."""
     if ".approved." not in approved.name:
         raise ValueError(f"{approved}: an approved file is named <name>.approved.<extension>")
@@ -581,7 +649,7 @@ def verify_check(
     found = problems(held, {word: kind.fields for word, kind in readings.execution.items()})
     if found:
         raise ApprovedFileRefused(approved, found)
-    rendered = render(readings, held, proposals, placeholders, errors=errors)
+    rendered = render(readings, held, proposals, placeholders, errors=errors, propose_rules=missing)
     ruled.write_text(rendered.ruled)
     text = rendered.text
     received = received_path(approved)

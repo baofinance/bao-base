@@ -66,8 +66,8 @@ TRANSFERS = {"transfers": "token, from, to, amount in wei"}
 # Each section's opening line as the received text writes it: followed by what its entries' fields hold
 NAMES = "names = [ # name, address"
 RULES = (
-    "rules = [ # contract, reading, before, after: each a regular expression matching the whole field; then taken,"
-    " how many changes the rule took"
+    "rules = [ # contract, reading, before, after: each a regular expression matching the whole field, which can refer"
+    " to a group an earlier one captures; then taken, how many changes the rule took"
 )
 STATE = "state = [ # contract, reading, value before, value after"
 
@@ -674,6 +674,40 @@ def test_the_first_rule_that_matches_takes_a_change():
     assert _section(text, "rules") == [_rule(*first, 1), _rule(*second, 0)]
 
 
+# A rule's patterns are one regular expression over the change's fields: a group one pattern captures can be referred to
+# in a later one. A rule that captures the market in the contract and refers to it in both values takes each market's
+# own upgrade, and not a minter upgraded to another market's implementation.
+def test_a_rule_refers_in_a_later_field_to_a_group_an_earlier_field_captured():
+    rule = (r"BTC::([^:]+)::minter", "implementation", r"Minter_v3\(BTC::\1::minter\)", r"Minter_v4\(BTC::\1::minter\)")
+    markets = {MINTER: "fxUSD", OTHER: "stETH", KEEPER: "wBTC"}
+    names = "".join(f"{_entry(f'BTC::{market}::minter', address)}\n" for address, market in markets.items())
+    swapped = {MINTER: "fxUSD", OTHER: "stETH", KEEPER: "fxUSD"}
+    text = check_approval.render(
+        _readings(
+            [f"{address}\timplementation\tMinter_v3(BTC::{market}::minter)" for address, market in markets.items()],
+            [f"{address}\timplementation\tMinter_v4(BTC::{market}::minter)" for address, market in swapped.items()],
+        ),
+        approved=f"names = [\n{names}]\n\nrules = [\n{_rule(*rule, 0)}\n]\n\nstate = [\n]\n",
+    ).text
+
+    assert _section(text, "rules") == [_rule(*rule, 2)]
+    assert _section(text, "state") == [
+        _entry("BTC::wBTC::minter", "implementation", "Minter_v3(BTC::wBTC::minter)", "Minter_v4(BTC::fxUSD::minter)")
+    ]
+
+
+# Each pattern matches its own field in full, as alone: `^` and `$` mean the field's ends.
+def test_a_rules_anchored_patterns_match_each_its_own_field():
+    rule = ("^minter$", "^fee$", "^3$", "^0$")
+    text = check_approval.render(
+        _readings([f"{MINTER}\tfee\t3"], [f"{MINTER}\tfee\t0"]),
+        approved=_with(NAMES_ONLY, "rules", _rule(*rule, 0)),
+    ).text
+
+    assert _section(text, "rules") == [_rule(*rule, 1)]
+    assert _section(text, "state") == []
+
+
 # A rule carries its notes, before its line and after it, whatever its count.
 def test_a_rule_carries_its_notes_whatever_its_count():
     rule = ("minter", r"balanceOf\(.*\)", ".*", "0")
@@ -729,6 +763,69 @@ def test_the_changes_each_rule_took_are_listed(tmp_path: Path):
         + "\t".join([*unused, "0"])
         + "\n"
     )
+
+
+# Changes that differ only in one address their reading names, the rest the same, are proposed as one rule: each field
+# escaped, the address's name captured. A change of the same reading to another value stays a line.
+def test_changes_that_differ_in_one_address_their_reading_names_are_proposed_as_one_rule():
+    holders = (HOLDER, OTHER, KEEPER)
+    text = check_approval.render(
+        _readings([], [*(f"{TOKEN}\tmintedBy({holder})\t0" for holder in holders), f"{TOKEN}\tmintedBy({MINTER})\t5"]),
+        approved=NAMES_ONLY,
+        propose_rules=True,
+    ).text
+
+    assert _section(text, "rules") == [_rule("anchor", r"mintedBy\((.+)\)", r"\(absent\)", "0", 3) + " # proposed"]
+    assert _section(text, "state") == [_entry("anchor", "mintedBy(minter)", "(absent)", "5")]
+
+
+# Changes that differ only in one part of their contract's name are proposed as one rule: the part captured where it
+# first occurs, in the contract, and referred to as `\1` where it occurs again as a word of its own, in a value. The
+# rule taking more changes is proposed first.
+def test_changes_that_differ_in_one_part_of_their_contracts_name_are_proposed_as_one_rule():
+    markets = {MINTER: "fxUSD", OTHER: "stETH", KEEPER: "wBTC"}
+    names = "".join(f"{_entry(f'BTC::{market}::minter', address)}\n" for address, market in markets.items())
+    upgraded = {MINTER: "fxUSD", OTHER: "stETH"}
+    before = [f"{address}\timplementation\tMinter_v3(BTC::{market}::minter)" for address, market in upgraded.items()]
+    after = [f"{address}\timplementation\tMinter_v4(BTC::{market}::minter)" for address, market in upgraded.items()]
+    text = check_approval.render(
+        _readings(
+            [*before, *(f"{address}\tpaused()\tfalse" for address in markets)],
+            [*after, *(f"{address}\tpaused()\ttrue" for address in markets)],
+        ),
+        approved=f"names = [\n{names}]\n\nrules = [\n]\n\nstate = [\n]\n",
+        propose_rules=True,
+    ).text
+
+    assert _section(text, "rules") == [
+        _rule(r"BTC::([^:]+)::minter", r"paused\(\)", "false", "true", 3) + " # proposed",
+        _rule(
+            r"BTC::([^:]+)::minter",
+            "implementation",
+            r"Minter_v3\(BTC::\1::minter\)",
+            r"Minter_v4\(BTC::\1::minter\)",
+            2,
+        )
+        + " # proposed",
+    ]
+    assert _section(text, "state") == []
+
+
+# A change two proposals describe goes to the one taking more changes, proposed first; the other is proposed only while
+# two changes are left to it.
+def test_a_change_two_proposals_describe_goes_to_the_larger():
+    pools = {MINTER: "P::a::pool", OTHER: "P::b::pool"}
+    names = "".join(f"{_entry(pool, address)}\n" for address, pool in pools.items())
+    held = [f"{MINTER}\tbalanceOf({holder})" for holder in (HOLDER, KEEPER, NEAR_HOLDER)]
+    held.append(f"{OTHER}\tbalanceOf({HOLDER})")
+    text = check_approval.render(
+        _readings([f"{line}\t5" for line in held], [f"{line}\t0" for line in held]),
+        approved=f"names = [\n{names}]\n\nrules = [\n]\n\nstate = [\n]\n",
+        propose_rules=True,
+    ).text
+
+    assert _section(text, "rules") == [_rule("P::a::pool", r"balanceOf\((.+)\)", "5", "0", 3) + " # proposed"]
+    assert _section(text, "state") == [_entry("P::b::pool", "balanceOf(address(3c3c))", "5", "0")]
 
 
 # A change to a value the config names gets that name as a note, unless the approved file holds a note for it; values
@@ -905,6 +1002,28 @@ def test_an_approved_rules_pattern_that_is_not_a_regular_expression_is_refused()
     ]
 
 
+# A pattern can refer to a group an earlier pattern of its rule captured, by number or by name.
+def test_an_approved_rule_may_refer_to_a_group_an_earlier_pattern_captured():
+    approved = _with(
+        APPROVED,
+        "rules",
+        _rule("(min)ter", "fee", r"\1", ".*", 1),
+        _rule("(?P<contract>min)ter", "fee", ".*", "(?P=contract)", 1),
+    )
+
+    assert check_approval.problems(approved, {}) == []
+
+
+# Each pattern is a regular expression on its own, given its rule's earlier ones: one unbalanced alone is refused, at
+# its own position, though the rule's patterns together balance. The patterns after it are not read.
+def test_an_approved_rules_pattern_unbalanced_alone_is_refused_though_the_rule_balances():
+    approved = _with(APPROVED, "rules", _rule("minter", "fee(", ")", "0", 1))
+
+    assert check_approval.problems(approved, {}) == [
+        "line 8: `fee(` is not a regular expression: missing ), unterminated subpattern at position 3"
+    ]
+
+
 # An approved file with problems is refused before its names and notes are read, so a name without its address is
 # reported, not met as a crash; the refusal gives the file's path, then each problem on a line of its own.
 def test_an_approved_file_with_problems_is_refused_before_it_is_read_each_problem_listed(tmp_path: Path):
@@ -988,3 +1107,47 @@ def test_verify_passes_once_approved_whatever_the_notes(tmp_path: Path):
     check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
 
     assert not received.exists()
+
+
+# Rules are proposed only when there is no approved file: against an approved file each change is a line, so a
+# proposal the reviewer deleted is not proposed again.
+def test_rules_are_proposed_only_with_no_approved_file(tmp_path: Path):
+    readings = _readings([], [f"{TOKEN}\tmintedBy({HOLDER})\t0", f"{TOKEN}\tmintedBy({OTHER})\t0"])
+    held = tmp_path / "held.approved.toml"
+    held.write_text(NAMES_ONLY)
+
+    with pytest.raises(check_approval.NoApprovedFile) as missing:
+        check_approval.verify_check(
+            readings, tmp_path / "missing.approved.toml", tmp_path / "ruled.tsv", proposals={TOKEN: "anchor"}
+        )
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, held, tmp_path / "ruled.tsv")
+
+    proposed = missing.value.received.read_text()
+    assert _section(proposed, "rules") == [_rule("anchor", r"mintedBy\((.+)\)", r"\(absent\)", "0", 2) + " # proposed"]
+    assert _section(proposed, "state") == []
+    assert _section(differs.value.received.read_text(), "rules") == []
+    assert _section(differs.value.received.read_text(), "state") == [
+        _entry("anchor", "mintedBy(address(3c3c))", "(absent)", "0"),
+        _entry("anchor", "mintedBy(address(6666))", "(absent)", "0"),
+    ]
+
+
+# The received file, its proposals among its rules, moved to the approved file's name passes the next run: the
+# proposals, approved, take the same changes, and nothing is proposed again.
+def test_the_received_file_with_its_proposals_moved_to_the_approved_file_passes(tmp_path: Path):
+    approved = tmp_path / "check.approved.toml"
+    readings = _readings(
+        [],
+        [f"{TOKEN}\tmintedBy({holder})\t0" for holder in (HOLDER, OTHER, KEEPER)] + [f"{TOKEN}\tmintedBy({MINTER})\t5"],
+    )
+    with pytest.raises(check_approval.NoApprovedFile) as missing:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv", proposals={TOKEN: "anchor"})
+    missing.value.received.rename(approved)
+
+    check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+
+    assert _section(approved.read_text(), "rules") == [
+        _rule("anchor", r"mintedBy\((.+)\)", r"\(absent\)", "0", 3) + " # proposed"
+    ]
+    assert not missing.value.received.exists()
