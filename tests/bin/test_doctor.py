@@ -2159,12 +2159,131 @@ def test_bao_base_itself_has_nothing_to_extend(tmp_path):
     assert doctor.ruff_settings_problems(_BAO_BASE, _BAO_BASE) == []
 
 
+# ── .claude/rules/bao-base links to bao-base's rules ────────────────────────────────────────────────────
+#
+# Claude Code measures a rule's `paths` from the folder that holds the rule's .claude folder, so bao-base's rules
+# reach a project's files only through a link in the project's own .claude/rules. The link's text is what git
+# commits, so the text is what each clone gets.
+
+_RULES_LINK = ".claude/rules/bao-base"
+_RULES_TARGET = "../../lib/bao-base/.claude/rules"
+
+
+def _rules_consumer(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A git repository declaring bao-base at lib/bao-base, as `_consumer` builds it, with no .claude folder."""
+    repo = _consumer(tmp_path, None)
+    _git(repo, "init", "-q")
+    return repo
+
+
+def _with_rules_link(repo: pathlib.Path, target: str) -> None:
+    (repo / ".claude" / "rules").mkdir(parents=True)
+    (repo / _RULES_LINK).symlink_to(target)
+
+
+def test_a_committed_rules_link_to_bao_bases_rules_passes(tmp_path):
+    # The link git tracks, with the text that reaches bao-base's rules from the project's .claude/rules.
+    repo = _rules_consumer(tmp_path)
+    _with_rules_link(repo, _RULES_TARGET)
+    _git(repo, "add", _RULES_LINK)
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == []
+
+
+def test_bao_base_itself_needs_no_rules_link():
+    # bao-base's rules are in its own .claude/rules, measured from bao-base's own folder.
+    assert doctor.claude_rules_link_problems(_BAO_BASE, _BAO_BASE) == []
+
+
+def test_a_bao_base_without_rules_is_reported(tmp_path):
+    # A link to a folder that is not there is an error to Claude Code, so the missing folder is the finding.
+    repo = _rules_consumer(tmp_path)
+    (repo / "lib" / "bao-base").unlink()
+    (repo / "lib" / "bao-base").mkdir()
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"lib/bao-base has no .claude/rules folder for {_RULES_LINK} to link to."
+    ]
+
+
+def test_no_rules_link_names_the_commands_to_add_it(tmp_path):
+    # With no link, Claude Code gives the project's files none of bao-base's rules.
+    repo = _rules_consumer(tmp_path)
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"There is no {_RULES_LINK}, so Claude Code gives this repository's files none of bao-base's rules.\n"
+        f"  Repair: mkdir -p .claude/rules && ln -s {_RULES_TARGET} {_RULES_LINK} && git add {_RULES_LINK}"
+    ]
+
+
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_a_folder_in_place_of_the_rules_link_is_reported(tmp_path, kind):
+    # A copy in place of the link is read as rules of the project's own, which stay as they are when bao-base's change.
+    repo = _rules_consumer(tmp_path)
+    if kind == "folder":
+        (repo / _RULES_LINK).mkdir(parents=True)
+    else:
+        _write_files(repo, {_RULES_LINK: "a rule\n"})
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"{_RULES_LINK} is a {kind}, not a link, so it does not change when bao-base's rules do.\n"
+        f"  Repair: rm -r {_RULES_LINK} && ln -s {_RULES_TARGET} {_RULES_LINK} && git add {_RULES_LINK}"
+    ]
+
+
+def test_a_rules_link_elsewhere_names_where_it_links(tmp_path):
+    # An absolute link reaches bao-base's rules on this computer only: the text is judged, not where it leads.
+    repo = _rules_consumer(tmp_path)
+    elsewhere = str(_BAO_BASE / ".claude" / "rules")
+    _with_rules_link(repo, elsewhere)
+    _git(repo, "add", _RULES_LINK)
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"{_RULES_LINK} links to {elsewhere}, not to {_RULES_TARGET}.\n"
+        f"  Repair: ln -sfn {_RULES_TARGET} {_RULES_LINK} && git add {_RULES_LINK}"
+    ]
+
+
+def test_an_untracked_rules_link_is_reported(tmp_path):
+    # A link git does not track is on this computer only.
+    repo = _rules_consumer(tmp_path)
+    _with_rules_link(repo, _RULES_TARGET)
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"git does not track {_RULES_LINK}, so no other clone has it.\n  Repair: git add {_RULES_LINK}"
+    ]
+
+
+@pytest.mark.parametrize("state", ["absent", "folder", "elsewhere", "untracked"])
+def test_each_rules_link_repair_leaves_no_finding(tmp_path, state):
+    # Each repair, run as printed in the repository's folder, leaves the link alone in git's index. The folder's
+    # files are tracked, so its repair takes them out of the index too.
+    repo = _rules_consumer(tmp_path)
+    if state == "folder":
+        _write_files(repo, {f"{_RULES_LINK}/solidity.md": "a rule\n"})
+        _git(repo, "add", _RULES_LINK)
+    elif state == "elsewhere":
+        _with_rules_link(repo, str(_BAO_BASE / ".claude" / "rules"))
+        _git(repo, "add", _RULES_LINK)
+    elif state == "untracked":
+        _with_rules_link(repo, _RULES_TARGET)
+    (problem,) = doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base")
+
+    subprocess.run(["bash", "-c", problem.split("  Repair: ", 1)[1]], cwd=repo, check=True)
+
+    assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == []
+    index = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--stage", "--", ".claude"], capture_output=True, text=True, check=True
+    ).stdout
+    assert [(line.split()[0], line.split("\t")[1]) for line in index.splitlines()] == [("120000", _RULES_LINK)]
+
+
 # ── a project is compared with its own bao-base ────────────────────────────────────────────────────────
 #
-# Five checks compare a project with bao-base's files: its copied workflows, its editor and ruff settings, and the
-# two fork checks, through the test helpers its tests inherit. Checked with -C the project is another copy's -
-# harbor-yield's doctor checking lib/harbor - so each check reads the bao-base the project declares, not the copy
-# doctor runs from. Each test builds its project in tmp_path, so the copy running is never the project's.
+# Six checks compare a project with bao-base's files: its copied workflows, its editor and ruff settings, its link to
+# bao-base's rules, and the two fork checks, through the test helpers its tests inherit. Checked with -C the project is
+# another copy's - harbor-yield's doctor checking lib/harbor - so each check reads the bao-base the project declares,
+# not the copy doctor runs from. Each test builds its project in tmp_path, so the copy running is never the project's.
 
 _NO_BAO_BASE = "This repository is not bao-base and has no bao-base submodule"
 
@@ -2180,6 +2299,7 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
     _write_files(
         bao_base,
         {
+            ".claude/rules/solidity.md": "a rule\n",
             ".github/workflows/ci.yml": "jobs:\n  test:\n    steps:\n      - uses: ./.github/actions/test\n",
             ".vscode/settings.json": json.dumps(
                 {"[python]": {"editor.defaultFormatter": "charliermarsh.ruff"}, "ruff.path": ["bin/ruff"]}
@@ -2204,12 +2324,15 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
             "pyproject.toml": '[tool.ruff]\nextend = "lib/bao-base/pyproject.toml"\n',
         },
     )
+    _with_rules_link(project, _RULES_TARGET)
+    _git(project, "add", _RULES_LINK)
 
     found = {check.name: check.problems for check in doctor.build_checks(project, [], [], unused_files=False)}
 
     assert found["workflows copied from bao-base match their originals"] == []
     assert found[".vscode/settings.json uses bao-base's ruff and taplo rules"] == []
     assert found["ruff's settings extend bao-base's"] == []
+    assert found[".claude/rules/bao-base links to bao-base's rules"] == []
     endpoints = "\n".join(found["every endpoint a fork names is in foundry.toml"])
     assert 'lib/bao-base/test/BaoForkTest.sol:1  "fixture-endpoint"' in endpoints, endpoints
     assert '"mainnet"' not in endpoints, "the running copy's BaoForkTest is not the project's"
@@ -2233,6 +2356,7 @@ def test_a_project_declaring_no_bao_base_is_told_so_by_each_check_that_compares_
         "workflows copied from bao-base match their originals",
         ".vscode/settings.json uses bao-base's ruff and taplo rules",
         "ruff's settings extend bao-base's",
+        ".claude/rules/bao-base links to bao-base's rules",
     ):
         assert len(found[name]) == 1 and found[name][0].startswith(_NO_BAO_BASE), (name, found[name])
     assert found["every endpoint a fork names is in foundry.toml"] == []

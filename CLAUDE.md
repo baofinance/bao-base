@@ -3,6 +3,7 @@
 These rules hold in bao-base and in every repository that imports this file. The rules for Solidity and
 for tests are in `.claude/rules/` (`solidity.md`, `testing.md`) and load when those files are worked on. A
 repository that uses bao-base links them: `.claude/rules/bao-base -> ../../lib/bao-base/.claude/rules`.
+`yarn doctor` reports a repository without the link, and gives the commands that add it.
 
 ## Working mode
 

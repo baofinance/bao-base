@@ -1346,12 +1346,7 @@ def ruff_settings_problems(repo_root: Path, bao_base_root: Path | None) -> list[
     root = repo_root.resolve()
     if root == bao_base:
         return []
-    # bao-base by the folder this repository declares for it, so the repair is the line to write.
-    reached = next(
-        (entry.path for entry in declared_submodules(root) if (root / entry.path).resolve() == bao_base),
-        os.path.relpath(bao_base, root),
-    )
-    wanted = f'extend = "{reached}/pyproject.toml"'
+    wanted = f'extend = "{_declared_folder(root, bao_base)}/pyproject.toml"'
 
     settings: dict[str, Any] | None = None
     where = ""
@@ -1377,6 +1372,74 @@ def ruff_settings_problems(repo_root: Path, bao_base_root: Path | None) -> list[
             f'{where} extends "{extend}", which leads to {leads_to}, not to bao-base\'s {shared}.\n'
             f"  Repair: set {wanted} in {where}"
         ]
+    return []
+
+
+def _declared_folder(root: Path, bao_base: Path) -> str:
+    """bao-base's folder as the repository at `root` names it: the path its .gitmodules declares for the folder that
+    is `bao_base`, so a repair names the folder every clone has. Both paths are resolved. A folder no entry declares is
+    named by its path from `root`."""
+    return next(
+        (entry.path for entry in declared_submodules(root) if (root / entry.path).resolve() == bao_base),
+        os.path.relpath(bao_base, root),
+    )
+
+
+# The link that gives a project's files bao-base's rules for Claude Code, as the project names it
+CLAUDE_RULES_LINK = ".claude/rules/bao-base"
+
+
+def claude_rules_link_problems(repo_root: Path, bao_base_root: Path | None, here: Here | None = None) -> list[str]:
+    """Check `CLAUDE_RULES_LINK` links to the .claude/rules folder of `bao_base_root`, the bao-base this repository
+    has, and git tracks it as a link. Claude Code measures a rule's `paths` from the folder that holds the rule's
+    .claude folder, so bao-base's rules match this repository's files only through a link in this repository's own
+    .claude/rules. The link's text is judged, not where it leads: the text is what git commits, and an absolute link
+    leads there on one computer only. Inside bao-base the rules are the repository's own. Returns the problem with
+    its repair, or [] when git tracks the link."""
+    if bao_base_root is None:
+        return [
+            "This repository is not bao-base and has no bao-base submodule, so there are no bao-base rules for "
+            f"{CLAUDE_RULES_LINK} to link to."
+        ]
+    bao_base = bao_base_root.resolve()
+    root = repo_root.resolve()
+    if root == bao_base:
+        return []
+    folder = _declared_folder(root, bao_base)
+    if not (bao_base / ".claude" / "rules").is_dir():
+        return [f"{folder} has no .claude/rules folder for {CLAUDE_RULES_LINK} to link to."]
+
+    here = here or Here(repo_root, repo_root)
+    link = repo_root / CLAUDE_RULES_LINK
+    # The link's text, read from the folder that holds the link
+    wanted = f"../../{folder}/.claude/rules"
+    shown = here.file(CLAUDE_RULES_LINK)
+    add = f"{here.git(repo_root)} add {CLAUDE_RULES_LINK}"
+    if not link.is_symlink() and not link.exists():
+        return [
+            f"There is no {CLAUDE_RULES_LINK}, so Claude Code gives this repository's files none of bao-base's rules.\n"
+            f"  Repair: mkdir -p {here.file('.claude/rules')} && ln -s {wanted} {shown} && {add}"
+        ]
+    if not link.is_symlink():
+        kind = "folder" if link.is_dir() else "file"
+        return [
+            f"{CLAUDE_RULES_LINK} is a {kind}, not a link, so it does not change when bao-base's rules do.\n"
+            f"  Repair: rm -r {shown} && ln -s {wanted} {shown} && {add}"
+        ]
+    text = os.readlink(link)
+    if text != wanted:
+        return [f"{CLAUDE_RULES_LINK} links to {text}, not to {wanted}.\n  Repair: ln -sfn {wanted} {shown} && {add}"]
+
+    staged = subprocess.run(
+        ["git", "ls-files", "--stage", "--", CLAUDE_RULES_LINK],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    # git's mode for a link is 120000; a tracked folder in its place is listed by the paths beneath it
+    if not any(line.startswith("120000 ") and line.endswith(f"\t{CLAUDE_RULES_LINK}") for line in staged.splitlines()):
+        return [f"git does not track {CLAUDE_RULES_LINK}, so no other clone has it.\n  Repair: {add}"]
     return []
 
 
@@ -1882,6 +1945,16 @@ def build_checks(
             "the editor checks Python by rules other than bao-base's, and logs an error for each dependency whose "
             "settings it cannot load",
             ruff_settings_problems(repo_root, bao_base_root),
+        ),
+        Check(
+            ".claude/rules/bao-base links to bao-base's rules",
+            "Claude Code gives Claude each rule in a repository's .claude/rules when Claude works on a file the rule's "
+            "paths match, measured from that repository. bao-base's Solidity and test rules match this repository's "
+            "files only through a link there to bao-base's .claude/rules: from bao-base's own folder they match "
+            "bao-base's files alone. git commits the link, so every clone has it",
+            "Claude writes this repository's contracts, scripts and tests without bao-base's rules for them, and "
+            "nothing says the rules are missing",
+            claude_rules_link_problems(repo_root, bao_base_root, here),
         ),
         Check(
             "git does not track .claude/settings.local.json, and an ignore rule matches it",
