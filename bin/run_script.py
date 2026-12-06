@@ -50,6 +50,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import anvil_fork
 import bao_base_run
@@ -273,7 +274,7 @@ def solidity_environment(invocation: Invocation, state_dir: Path, now: datetime,
     }
 
 
-def script_gas_limit(config: dict) -> int:
+def script_gas_limit(config: dict[str, Any]) -> int:
     """The gas the script runs with, from forge's configuration `config`: forge's `gas_limit`, plus the gas the EVM
     charges for memory up to forge's `memory_limit`, 3 a word plus the square of the words over 512. Memory alone never
     runs the script out of gas: forge's memory limit stops it first. Its computation keeps forge's budget."""
@@ -296,7 +297,7 @@ def promote_or_discard(pending: Path, final: Path, broadcast: bool) -> str | Non
     return f"promoted .pending -> {final}"
 
 
-def this_runs_record(folder: Path, since_ms: int) -> tuple[Path, dict] | None:
+def this_runs_record(folder: Path, since_ms: int) -> tuple[Path, dict[str, Any]] | None:
     """forge's record in `folder` of a run started at `since_ms`, and where it is: None when no record there is from
     that run. After a broadcast forge writes `<function>-latest.json`, holding each transaction it sent, each library
     it linked (`<path>:<Name>:<address>`), and the time it was written, in milliseconds."""
@@ -445,11 +446,13 @@ def main(argv: list[str]) -> list[Path]:
     since_ms = int(time.time() * 1000)
     completed = subprocess.run(command, env={**os.environ, **environment, "FOUNDRY_GAS_LIMIT": str(gas)})
 
-    # forge's record of a broadcast: the transactions it sent, and the receipt it holds of each mined. A run whose every
+    # forge's record of a broadcast, and where it is: the transactions it sent, and the receipt it holds of each mined;
+    # no transaction, in the folder forge records in, where forge recorded none of this run. A run whose every
     # transaction is mined with success has deployed, though forge fails after, as when verifying on the explorer fails.
     folder = Path(config["broadcast"]) / invocation.script_path.name / chain_id
     found = this_runs_record(folder, since_ms) if invocation.broadcast else None
-    record = found[1] if found is not None else {"transactions": [], "receipts": []}
+    no_record: dict[str, Any] = {"transactions": [], "receipts": []}
+    where, record = found if found is not None else (folder, no_record)
     statuses = {receipt["transactionHash"]: receipt["status"] for receipt in record["receipts"]}
     mined = bool(record["transactions"]) and all(
         statuses.get(transaction.get("hash")) == "0x1" for transaction in record["transactions"]
@@ -463,7 +466,7 @@ def main(argv: list[str]) -> list[Path]:
         sys.exit(1)
     if completed.returncode != 0:
         print(
-            f"  forge exited {completed.returncode} once every transaction it sent was mined ({found[0]}): the run"
+            f"  forge exited {completed.returncode} once every transaction it sent was mined ({where}): the run"
             " deployed, so its state and batches are kept",
             file=sys.stderr,
         )
@@ -486,12 +489,11 @@ def main(argv: list[str]) -> list[Path]:
 
     # The transactions this run sent, for a person to look at (`cast receipt`).
     if invocation.broadcast:
-        sent = []
-        if found is not None:
-            for number, transaction in enumerate(found[1]["transactions"], start=1):
-                if transaction.get("hash") is None:
-                    sys.exit(f"❌ forge's record {found[0]} names transaction {number} with no hash")
-                sent.append(transaction["hash"])
+        sent: list[str] = []
+        for number, transaction in enumerate(record["transactions"], start=1):
+            if transaction.get("hash") is None:
+                sys.exit(f"❌ forge's record {where} names transaction {number} with no hash")
+            sent.append(transaction["hash"])
         if sent:
             print(f"\n  Deploy transactions: {','.join(sent)}", file=sys.stderr)
         else:
