@@ -63,7 +63,10 @@ them — even while still codeless — exactly as it references its own not-yet-
   transaction its record names is mined with success, as when verifying on the explorer fails: it deployed, and it
   still fails. Any other failed run leaves both where they are, for debugging, so none of its batches is taken as a
   deploy. A deploy the node holds whose run's batches are in `batch.pending`, as when the run was interrupted after its
-  broadcast, stops verify-script and run-and-verify, naming the moves that keep them. run-script runs the script with
+  broadcast, stops verify-script and run-and-verify, naming the moves that keep them. A live broadcast that deployed
+  then writes `<salt>.state.md` beside the state file: what the explorer holds verified of each contract the state
+  file holds (`etherscan-report`, which also runs alone). A report the explorer refuses fails the run, the deploy
+  kept. run-script runs the script with
   forge's gas plus what memory up to forge's memory limit costs, so the memory limit bounds the run's memory. A state
   file records the
   implementations, the external libraries they link, and the proxies, each with the commit the run deployed

@@ -7,18 +7,18 @@
 | script/deployment/BaoFactoryForkLib.sol   | ✓ 100% (6/6)       | ✓ 100% (6/6)       | ✓ 100% (1/1)     | ✓ 100% (1/1)     |
 | script/deployment/ConfigChain.sol         | ✓ 100% (2/2)       | ✓ 100% (1/1)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
 | script/deployment/DeployReporting.sol     | X  54% (36/67)     | X  53% (29/55)     | X  65% (11/17)   | X  64% (9/14)    |
-| script/deployment/Deployer.sol            | X  99% (69/70)     | ✓ 100% (74/74)     | X  91% (10/11)   | X  94% (15/16)   |
+| script/deployment/Deployer.sol            | X  99% (69/70)     | ✓ 100% (75/75)     | X  92% (11/12)   | X  94% (15/16)   |
 | script/deployment/DeploymentState.sol     | X  67% (63/94)     | X  68% (88/130)    | X  87% (13/15)   | X  82% (9/11)    |
 | script/deployment/FactoryDeployer.sol     | X  99% (128/129)   | X  99% (140/141)   | X  86% (19/22)   | ✓ 100% (27/27)   |
 | script/deployment/JsonFileLib.sol         | ✓ 100% (8/8)       | ✓ 100% (8/8)       | ✓ 100% (1/1)     | ✓ 100% (2/2)     |
 | script/deployment/JsonParser.sol          | ✓ 100% (129/129)   | ✓ 100% (171/171)   | ✓ 100% (20/20)   | ✓ 100% (10/10)   |
-| script/deployment/JsonSerializer.sol      | ✓ 100% (240/240)   | ✓ 100% (356/356)   | ✓ 100% (56/56)   | ✓ 100% (17/17)   |
+| script/deployment/JsonSerializer.sol      | ✓ 100% (242/242)   | ✓ 100% (360/360)   | ✓ 100% (55/55)   | ✓ 100% (17/17)   |
 | script/deployment/SaltString.sol          | ✓ 100% (10/10)     | ✓ 100% (9/9)       | -  N/A (0/0)     | ✓ 100% (5/5)     |
 | script/deployment/UUPSProxyDeployStub.sol | ✓ 100% (27/27)     | X  96% (24/25)     | X  83% (5/6)     | ✓ 100% (8/8)     |
 | script/snap/DeployedCodeLib.sol           | X  72% (54/75)     | X  70% (72/103)    | X  62% (8/13)    | X  83% (5/6)     |
 | script/snap/DeploymentCheckLib.sol        | ✓ 100% (36/36)     | ✓ 100% (45/45)     | ✓ 100% (4/4)     | ✓ 100% (3/3)     |
 | script/snap/DeploymentSnapLib.sol         | X  92% (402/436)   | X  94% (575/615)   | X  86% (74/86)   | X  96% (44/46)   |
-| script/snap/NodeCheck.sol                 | X  46% (70/152)    | X  48% (100/208)   | X  42% (8/19)    | X  41% (9/22)    |
+| script/snap/NodeCheck.sol                 | X  48% (88/183)    | X  52% (124/238)   | X  48% (12/25)   | X  38% (11/29)   |
 | src/BaoERC1967Proxy.sol                   | ✓ 100% (3/3)       | ✓ 100% (1/1)       | -  N/A (0/0)     | ✓ 100% (2/2)     |
 | src/BaoFixedOwnable.sol                   | X   0% (0/19)      | X   0% (0/17)      | X   0% (0/4)     | X   0% (0/6)     |
 | src/BaoOwnable.sol                        | ✓ 100% (27/27)     | ✓ 100% (24/24)     | ✓ 100% (6/6)     | ✓ 100% (6/6)     |
@@ -47,4 +47,4 @@
 | src/internal/HarborCheckOwner.sol         | ✓ 100% (10/10)     | ✓ 100% (11/11)     | ✓ 100% (1/1)     | ✓ 100% (2/2)     |
 | src/internal/HarborRoles.sol              | ✓ 100% (2/2)       | ✓ 100% (3/3)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
 | src/internal/HarborRolesCore.sol          | ✓ 100% (54/54)     | ✓ 100% (47/47)     | ✓ 100% (7/7)     | ✓ 100% (17/17)   |
-| Total                                     | X  84% (1758/2090) | X  83% (2144/2568) | X  83% (308/370) | X  86% (301/348) |
+| Total                                     | X  84% (1778/2123) | X  83% (2173/2603) | X  83% (312/376) | X  85% (303/355) |

@@ -8,6 +8,7 @@ only be checked by putting stub `forge` and `cast` executables on PATH and readi
 were handed, which tested the stubs as much as the runner.
 """
 
+import contextlib
 import json
 import os
 import pathlib
@@ -390,7 +391,9 @@ class _Forge:
     `recorded`, the script's run writes forge's record of the transactions it sent, of the receipts it holds of them,
     `receipts` (each one's status by hash, none for a hash it lacks; by default each mined, `0x1`), and of the libraries
     it linked, `linked`, as forge does: `run-latest.json` and a copy named for the run's time, under `dry-run/` for a
-    run that does not broadcast."""
+    run that does not broadcast. It stands in for the verification report's writer too, which asks the explorer: each
+    call's project, network, salt, whether it asks about everything, and whether the state file is there by then are
+    kept in `reports`, and the call raises `report_refusal` when set."""
 
     def __init__(self):
         self.calls = []
@@ -409,6 +412,15 @@ class _Forge:
         self.linked = ()
         self.git_status = ""
         self.without_code = set()
+        self.reports = []
+        self.report_refusal = None
+
+    def write_report(self, root, network, salt, every, fetch, now):
+        state_file = root / "deployments" / network / f"{salt}.state.json"
+        self.reports.append((root, network, salt, every, state_file.is_file()))
+        if self.report_refusal is not None:
+            raise self.report_refusal
+        return pathlib.Path("deployments") / network / f"{salt}.state.md"
 
     def run(self, command, **kwargs):
         self.calls.append(command)
@@ -519,6 +531,7 @@ def project(tmp_path, monkeypatch):
 
     forge = _Forge()
     monkeypatch.setattr(run_script.subprocess, "run", forge.run)
+    monkeypatch.setattr(run_script.etherscan_report, "write", forge.write_report)
     return forge
 
 
@@ -649,6 +662,48 @@ def test_a_run_forge_fails_before_its_broadcast_is_mined_keeps_its_state_and_bat
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
     names = [file.name for file in pending_batches.iterdir()]
     assert names == [f"Deploy_Thing_mainnet_{timestamp}_SILVER@harbor_multisig.json"]
+
+
+# A live broadcast that deployed, forge succeeding or failing once every transaction it sent is mined, writes the
+# verification report of the network's state file once the state is promoted, asking Etherscan only about what the
+# report does not show verified. A run forge failed still exits non-zero.
+@pytest.mark.parametrize("returncode", [0, 1], ids=["forge-succeeded", "forge-failed-once-mined"])
+def test_a_live_broadcast_that_deployed_writes_the_verification_report(project, tmp_path, returncode):
+    project.returncode = returncode
+    project.pending_written = "deployed"
+    project.recorded = ("0xaa",)
+
+    with pytest.raises(SystemExit) if returncode else contextlib.nullcontext():
+        _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    assert project.reports == [(tmp_path, "mainnet", "harbor_v1", False, True)]
+
+
+# A local node has no explorer, and a dry run deployed nothing: neither writes the report.
+@pytest.mark.parametrize("arguments", [["--local", "--broadcast"], []], ids=["local-broadcast", "dry-run"])
+def test_a_local_broadcast_or_a_dry_run_writes_no_verification_report(project, arguments):
+    _invoke("--salt", "harbor_v1", "--network", "mainnet", *arguments)
+
+    assert project.reports == []
+
+
+# A report Etherscan refuses fails the run, after the deploy's state and batches are kept and the next steps named.
+def test_a_refused_verification_report_fails_the_run_after_the_deploy_is_kept(project, tmp_path, capsys):
+    project.report_refusal = run_script.state_findings.EtherscanRefused("Etherscan getsourcecode 0xa1")
+    pending, final = _state_files(tmp_path)
+    _, folder = _batch_folders(tmp_path)
+    project.pending_written = "deployed"
+    project.batches = ("GOLD@harbor_multisig",)
+    project.recorded = ("0xaa",)
+
+    with pytest.raises(SystemExit) as raised:
+        _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
+
+    assert raised.value.code == 1
+    assert (final.read_text(), pending.exists(), len(list(folder.iterdir()))) == ("deployed", False, 1)
+    errors = capsys.readouterr().err
+    assert "Next, for the signers" in errors
+    assert "❌ the verification report is not written: Etherscan getsourcecode 0xa1" in errors, errors
 
 
 def test_a_stale_pending_batch_folder_is_removed_before_forge_runs(project, tmp_path):

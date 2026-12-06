@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""`etherscan-report --network <net> --salt <salt> [--all]`: the report of what Etherscan holds verified of the
+contracts a state file holds, written beside it. The command is etherscan_report's, which says what it does."""
+
+import sys
+
+from etherscan_report import main
+
+main(sys.argv[1:])

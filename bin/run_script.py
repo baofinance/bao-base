@@ -24,7 +24,9 @@ the last (`anvil_fork.stamp_blocks_apart`), funds BaoFactory's owner by a transf
 default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
-forge's record of the run, comma-separated as a check of the deploy takes them.
+forge's record of the run, comma-separated as a check of the deploy takes them. A live broadcast that deployed then
+writes the report of what the explorer holds verified (`etherscan_report`), beside the state file; a report the
+explorer refuses fails the run, the deploy kept.
 
 A broadcast to a live network is refused from a tree with uncommitted changes, submodules included: no
 commit would hold the code it deploys. From a clean tree the run names its commit to the script
@@ -51,6 +53,8 @@ from pathlib import Path
 
 import anvil_fork
 import bao_base_run
+import etherscan_report
+import state_findings
 from forge_config import forge_config
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
@@ -495,6 +499,21 @@ def main(argv: list[str]) -> list[Path]:
                 f"\n  Deploy transactions: none: forge recorded no transaction of this run in {folder}", file=sys.stderr
             )
 
+    # After a live broadcast that deployed, what the explorer holds verified, forge's `--verify` having submitted each
+    # contract: the report beside the state file, updated where it does not show a contract verified
+    reported = True
+    if invocation.broadcast and not invocation.local:
+        root = Path.cwd()
+        fetch = etherscan_report.fetch_for(root, invocation.network)
+        try:
+            report = etherscan_report.write(
+                root, invocation.network, invocation.salt, False, fetch, datetime.now(timezone.utc)
+            )
+            print(f"\n  Verification report: {report}", file=sys.stderr)
+        except (etherscan_report.ReportRefused, state_findings.EtherscanRefused) as refused:
+            print(f"\n  ❌ the verification report is not written: {refused}", file=sys.stderr)
+            reported = False
+
     # The batches this run saved, each named <script>_<this run's timestamp>_<suffix>.json, in the
     # order the run wrote them. A dry run's can call contracts that were never deployed: they are
     # listed to be read, and no one is told to execute them.
@@ -514,6 +533,6 @@ def main(argv: list[str]) -> list[Path]:
     if files and invocation.broadcast and not invocation.local:
         print("\n  Next, for the signers to execute in the Safe app, in this order:", file=sys.stderr)
         print("\n".join(f"    {file}" for file in files), file=sys.stderr)
-    if completed.returncode != 0:
+    if completed.returncode != 0 or not reported:
         sys.exit(1)
     return [Path(file) for file in files]

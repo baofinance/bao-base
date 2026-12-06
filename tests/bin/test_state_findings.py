@@ -779,6 +779,20 @@ def test_a_rate_limit_is_waited_out_and_the_key_read_once(monkeypatch):
     assert keys == [1]
 
 
+# An answer that is not JSON, as a gateway's error page, is refused naming the request and the start of the answer.
+def test_an_answer_that_is_not_json_is_refused_naming_the_request(monkeypatch):
+    page = _Response({})
+    page.body = b"<html>Bad Gateway</html>"
+    monkeypatch.setattr(state_findings.urllib.request, "urlopen", lambda url, timeout: page)
+
+    with pytest.raises(state_findings.EtherscanRefused) as refused:
+        state_findings.etherscan(lambda: "SECRETKEY")({"module": "contract", "action": "getsourcecode"})
+
+    assert "'action': 'getsourcecode'" in str(refused.value)
+    assert "<html>Bad Gateway</html>" in str(refused.value)
+    assert "SECRETKEY" not in str(refused.value)
+
+
 def test_an_unreachable_etherscan_is_refused_without_the_key(monkeypatch):
     def urlopen(url, timeout):
         raise OSError(f"cannot reach {url}")

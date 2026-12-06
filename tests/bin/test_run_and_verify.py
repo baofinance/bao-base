@@ -68,7 +68,7 @@ class _Steps:
         self.saved = list(saved)
         self.blocks = iter(blocks)
         self.found = found
-        self.landed = script_deploy.Deployed(RECORD, SENT,DEPLOYED, self.saved) if landed is LANDS else landed
+        self.landed = script_deploy.Deployed(RECORD, SENT, DEPLOYED, self.saved) if landed is LANDS else landed
         self.ran = False
         self.held = held or {}
         self.deploy_fails = deploy_fails
@@ -158,7 +158,7 @@ def test_executes_and_checks_each_batch_the_deploy_saved_in_order(monkeypatch):
 # A deploy the node holds is not run again: its check is at the block of its last transaction, and its batches are the
 # ones its run saved.
 def test_a_deploy_found_on_the_node_is_not_run_again(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST]), blocks=[81])
+    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST]), blocks=[81])
 
     assert run_and_verify.main(LOCAL) == 0
     assert steps.steps() == [_deploy_check(80), ("run-batch", str(FIRST), "mainnet", None), _check(FIRST, 81)]
@@ -168,7 +168,9 @@ def test_a_deploy_found_on_the_node_is_not_run_again(monkeypatch, capsys):
 # A deploy run is checked at the block of its last transaction, which the node is searched for after the run: on a
 # network other transactions follow it.
 def test_a_deploy_run_is_checked_at_the_block_of_its_last_transaction(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, saved=[FIRST], landed=script_deploy.Deployed(RECORD, SENT,88, [FIRST]), held={FIRST: 95})
+    steps = _Steps(
+        monkeypatch, saved=[FIRST], landed=script_deploy.Deployed(RECORD, SENT, 88, [FIRST]), held={FIRST: 95}
+    )
 
     assert run_and_verify.main(NETWORK) == 0
     assert steps.steps()[1] == ("verify-script", *OPTIONS, "--block", "88", "-vv")
@@ -180,7 +182,7 @@ def test_a_deploy_run_is_checked_at_the_block_of_its_last_transaction(monkeypatc
 # A batch the node holds is not run again, and is checked at the block it is in. The node is searched for each batch
 # after the deploy's block, then after the block of the batch before.
 def test_a_batch_found_on_the_node_is_not_run_again_and_is_checked_at_its_block(monkeypatch, capsys):
-    deployed = script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND])
+    deployed = script_deploy.Deployed(RECORD, SENT, 80, [FIRST, SECOND])
     steps = _Steps(monkeypatch, found=deployed, held={FIRST: 84}, blocks=[85])
 
     assert run_and_verify.main(LOCAL) == 0
@@ -200,7 +202,7 @@ def test_a_batch_found_on_the_node_is_not_run_again_and_is_checked_at_its_block(
 # is skipped and how that is known, the deploy naming the batches its run saved; a check says it always runs and the
 # block it reads; each step run ends with its result.
 def test_each_step_is_a_section_naming_its_command_whether_it_ran_and_how_that_is_known(monkeypatch, capsys):
-    _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND]), held={FIRST: 84}, blocks=[85])
+    _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST, SECOND]), held={FIRST: 84}, blocks=[85])
 
     run_and_verify.main(LOCAL)
 
@@ -351,7 +353,7 @@ def test_a_run_without_broadcast_is_a_dry_run_of_the_deploy_and_stops_after_it(m
 # Without --broadcast a batch the local node does not hold is not run, and the run stops there; what the node holds is
 # still checked.
 def test_a_run_without_broadcast_runs_no_batch_the_node_does_not_hold(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND]), blocks=[101])
+    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST, SECOND]), blocks=[101])
 
     assert run_and_verify.main([*OPTIONS, "--local", "-vv"]) == 0
     assert steps.steps() == [_deploy_check(80)]
@@ -363,7 +365,7 @@ def test_a_run_without_broadcast_runs_no_batch_the_node_does_not_hold(monkeypatc
 # On a network each step runs without --local, the deploy with the account that signs it. The Safe's signers execute
 # each batch, so none is run: each is searched for on the network and checked at its block.
 def test_on_a_network_each_step_reads_the_network_and_no_batch_is_run(monkeypatch, capsys):
-    deployed = script_deploy.Deployed(RECORD, SENT,88, [FIRST, SECOND])
+    deployed = script_deploy.Deployed(RECORD, SENT, 88, [FIRST, SECOND])
     steps = _Steps(monkeypatch, saved=[FIRST, SECOND], landed=deployed, held={FIRST: 95, SECOND: 97})
 
     assert run_and_verify.main(NETWORK) == 0
@@ -383,7 +385,7 @@ def test_on_a_network_each_step_reads_the_network_and_no_batch_is_run(monkeypatc
 # On a network a batch the Safe's signers have not executed stops the run, which does not fail: it says what the
 # signers do, and the command that, run again once they have, finds the batch and checks it. Later batches wait too.
 def test_a_network_run_stops_at_a_batch_not_executed_naming_the_command_to_run_again(monkeypatch, capsys):
-    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT,80, [FIRST, SECOND]))
+    steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST, SECOND]))
 
     assert run_and_verify.main(NETWORK) == 0
     assert [call[:2] for call in steps.calls] == [("verify-script", SCRIPT), ("search", str(FIRST))]
@@ -411,13 +413,13 @@ def test_a_local_run_ends_with_the_command_that_does_the_same_on_the_network(mon
         f"  On mainnet, the same: $ run-and-verify {' '.join(OPTIONS)} --broadcast --account <name> -vv"
     )
 
-    _Steps(monkeypatch, saved=[FIRST], landed=script_deploy.Deployed(RECORD, SENT,88, [FIRST]), held={FIRST: 95})
+    _Steps(monkeypatch, saved=[FIRST], landed=script_deploy.Deployed(RECORD, SENT, 88, [FIRST]), held={FIRST: 95})
     run_and_verify.main(NETWORK)
 
     assert not any("On mainnet" in line for line in _summary(capsys.readouterr().err, "mainnet"))
 
 
-SIGNER ="0x" + "99" * 20
+SIGNER = "0x" + "99" * 20
 
 
 def _signer_acts(monkeypatch, rises, blocks, head=100):

@@ -156,7 +156,7 @@ def etherscan_key(root: Path, network: str) -> str:
 
 def etherscan(key_of: Callable[[], str], attempts: int = 5) -> Callable[[dict[str, str]], dict]:
     """A fetch of Etherscan's answers, with the key `key_of` gives, read once. A rate limit is waited out, up to
-    `attempts` tries; an error names the request's parameters, never the key."""
+    `attempts` tries; an answer that is not JSON is refused. An error names the request's parameters, never the key."""
     held: list[str] = []
 
     def fetch(parameters: dict[str, str]) -> dict:
@@ -166,9 +166,14 @@ def etherscan(key_of: Callable[[], str], attempts: int = 5) -> Callable[[dict[st
         for attempt in range(attempts):
             try:
                 with urllib.request.urlopen(url, timeout=30) as response:
-                    answer = json.loads(response.read())
+                    body = response.read()
             except OSError as failed:
                 raise EtherscanRefused(f"Etherscan could not be reached for {parameters}: {failed.__class__.__name__}")
+            try:
+                answer = json.loads(body)
+            except json.JSONDecodeError:
+                shown = body[:200].decode(errors="replace")
+                raise EtherscanRefused(f"Etherscan answered {parameters} with what is not JSON: {shown}")
             if "rate limit" not in str(answer.get("result", "")).lower() or attempt == attempts - 1:
                 return answer
             time.sleep(1 + attempt)
