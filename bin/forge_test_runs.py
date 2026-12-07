@@ -207,7 +207,7 @@ class Verified:
     next_steps: list[str]
 
 
-def _verbosity(environ: Mapping[str, str], quiet: str) -> str:
+def verbosity(environ: Mapping[str, str], quiet: str) -> str:
     """The verbosity flag: -v, -vv ... for BAO_BASE_VERBOSITY above zero, else `quiet`."""
     level = int(environ.get("BAO_BASE_VERBOSITY") or 0)
     return "-" + "v" * level if level > 0 else quiet
@@ -220,7 +220,7 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
         own = [
             "forge",
             "test",
-            _verbosity(environ, "-v"),
+            verbosity(environ, "-v"),
             *_LIFTED,
             "--deny",
             "never",
@@ -237,7 +237,7 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
         own = [
             "forge",
             "test",
-            _verbosity(environ, "-v"),
+            verbosity(environ, "-v"),
             *_EVERY_RUN,
             "--deny",
             "never",
@@ -249,7 +249,7 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
         own = [
             "forge",
             "test",
-            _verbosity(environ, "-s"),
+            verbosity(environ, "-s"),
             "--out",
             GAS_BUILD,
             "--cache-path",
@@ -270,7 +270,7 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
         own = [
             "forge",
             "coverage",
-            _verbosity(environ, "-v"),
+            verbosity(environ, "-v"),
             *_EVERY_RUN,
             "--fuzz-seed",
             "1",

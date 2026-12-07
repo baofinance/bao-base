@@ -12,6 +12,7 @@ The baseline states (present / working-copy deleted / staged deletion / never tr
 through the wrapper only far enough to prove it resolves up front and fails fast.
 """
 
+import json
 import os
 import pathlib
 import subprocess
@@ -159,6 +160,13 @@ def test_sizes_uses_the_exact_match_fallback():
     with tempfile.TemporaryDirectory() as directory:
         base = pathlib.Path(directory)
         _init_repo(base)
+        # the sizes build's artifacts, from which extract-sizes reads each row's source
+        for name in ("MinimalStub", "OzStyleStub"):
+            artifact = base / "out" / "_sizes" / f"{name}.sol" / f"{name}.json"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text(
+                json.dumps({"metadata": {"settings": {"compilationTarget": {f"src/{name}.sol": name}}}})
+            )
         first = run_regression_of(base, "sizes", SIZES_LOG)
         recorded = base / "regression" / "sizes.txt"
         assert recorded.exists()

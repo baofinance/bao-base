@@ -1,7 +1,9 @@
 import importlib.util
+import json
 import pathlib
 
 import pandas as pd
+import pytest
 
 
 def load_module():
@@ -21,8 +23,11 @@ def sample_table() -> str:
 """.strip()
 
 
-def test_deploy_cost_includes_init_and_is_last_column():
+def test_deploy_cost_includes_init_and_is_last_column(tmp_path, monkeypatch):
     module = load_module()
+    _artifact(tmp_path, "out/_sizes/MinimalStub.sol/MinimalStub.json", "src/MinimalStub.sol")
+    _artifact(tmp_path, "out/_sizes/OzStyleStub.sol/OzStyleStub.json", "src/OzStyleStub.sol")
+    monkeypatch.chdir(tmp_path)
     df, path = module.toNamedDataFrame(sample_table())
 
     assert path == ""
@@ -65,7 +70,7 @@ def test_is_excluded_filters_test_contracts(monkeypatch):
             "SomeLib": "lib/openzeppelin/Token.sol",
             "SomeVerify": "script/verify/sp-v2-upgrade/SomeTest.sol",
         }
-        return paths.get(name)
+        return paths[name]
 
     monkeypatch.setattr(module, "get_contract_source_path", mock_path)
 
@@ -87,8 +92,50 @@ def test_is_excluded_filters_test_contracts(monkeypatch):
     # script/verify/ excluded
     assert module.is_excluded_contract("SomeVerify") is True
 
-    # unknown contract (no artifact) — not excluded
-    assert module.is_excluded_contract("Unknown") is False
+
+def _artifact(folder: pathlib.Path, artifact_path: str, source: str) -> None:
+    """Write an artifact at `folder`/`artifact_path` whose metadata names `source` as its compilation target, as
+    forge writes it."""
+    path = folder / artifact_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"metadata": {"settings": {"compilationTarget": {source: path.stem}}}}))
+
+
+def test_the_source_comes_from_the_sizes_build_not_from_other_builds(tmp_path, monkeypatch):
+    """A contract's source is read from the sizes build's artifact, whatever artifacts of that name other builds
+    left in out/."""
+    module = load_module()
+    _artifact(tmp_path, "out/Old.t.sol/Moved.json", "script/verify/old/Old.t.sol")
+    _artifact(tmp_path, "out/_campaign/Moved.sol/Moved.json", "test/harness/Moved.sol")
+    _artifact(tmp_path, "out/_sizes/Moved.sol/Moved.json", "script/src/Moved.sol")
+    monkeypatch.chdir(tmp_path)
+
+    assert module.get_contract_source_path("Moved") == "script/src/Moved.sol"
+    assert module.is_excluded_contract("Moved") is False
+
+
+def test_an_artifact_outside_the_sizes_build_is_not_read(tmp_path, monkeypatch):
+    """A contract with no artifact in the sizes build stops the extract, naming the contract, even when another
+    build left an artifact of that name in out/."""
+    module = load_module()
+    _artifact(tmp_path, "out/Old.t.sol/Moved.json", "script/verify/old/Old.t.sol")
+    (tmp_path / "out" / "_sizes").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(LookupError, match=r"Moved: 0 artifacts in out/_sizes"):
+        module.get_contract_source_path("Moved")
+
+
+def test_a_bare_name_with_two_artifacts_stops_the_extract(tmp_path, monkeypatch):
+    """Two artifacts of one bare name in the sizes build stop the extract, naming both, rather than one being
+    picked."""
+    module = load_module()
+    _artifact(tmp_path, "out/_sizes/A.sol/Twin.json", "src/A.sol")
+    _artifact(tmp_path, "out/_sizes/B.sol/Twin.json", "script/verify/b/B.sol")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(LookupError, match=r"Twin: 2 artifacts in out/_sizes.*A\.sol.*B\.sol"):
+        module.get_contract_source_path("Twin")
 
 
 if __name__ == "__main__":

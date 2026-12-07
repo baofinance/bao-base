@@ -6,6 +6,7 @@ from pathlib import Path
 
 import forge_tables
 import pandas as pd  # type: ignore[reportMissingImports]
+from forge_sizes import BUILD
 
 GAS_PER_BYTE = 200
 INITCODE_AVG_GAS_PER_BYTE = 10  # Half of the init bytes are assumed zero (4 gas) and half non-zero (16 gas).
@@ -15,36 +16,28 @@ USD_PER_GAS = 0.10 / 1_000  # $0.10 per 1k gas
 _QUALIFIED_CELL = re.compile(r"^\S+ \((?P<path>.+\.sol)\)$")
 
 
-def get_contract_source_path(contract_name: str) -> str | None:
-    """Look up source path from compiled artifact metadata.
+def get_contract_source_path(contract_name: str) -> str:
+    """The source path of the contract a row of the size table names.
 
     `forge build --sizes` appends " (path)" to the Contract column ONLY where the bare name is
     ambiguous - two contracts of one name, ours and a dependency's, say. Where it is present it is the
-    answer outright, and the artifact lookup below cannot substitute for it: the parenthesised string
-    is not an artifact filename, so the glob finds nothing, the source path comes back None, and the
-    row silently escapes the lib/ and test/ exclusion this function exists to apply.
+    answer outright: the parenthesised string is not an artifact filename, so no artifact lookup finds it.
+
+    A bare name is looked up in the sizes build's own artifacts, BUILD, which that build empties before it
+    compiles: artifacts other builds left in out/ belong to sources that may since have moved or gone. The
+    artifact is at BUILD/**/{SourceFile}.sol/{ContractName}.json, and its metadata names the source. A bare
+    name with no artifact there, or more than one, stops the extract.
     """
     qualified = _QUALIFIED_CELL.match(contract_name)
     if qualified:
         return qualified.group("path")
-    out_dir = Path("out")
-    # Artifact is at out/**/{SourceFile}.sol/{ContractName}.json
-    # The directory name is the source file (may differ from contract name),
-    # but the JSON file is always named after the contract.
-    pattern = f"**/*.sol/{contract_name}.json"
-    matches = list(out_dir.glob(pattern))
-    if not matches:
-        return None
-    artifact_path = matches[0]
-    try:
-        with open(artifact_path) as f:
-            artifact = json.load(f)
-        targets = artifact.get("metadata", {}).get("settings", {}).get("compilationTarget", {})
-        if targets:
-            return next(iter(targets.keys()))
-    except (json.JSONDecodeError, KeyError, StopIteration):
-        pass
-    return None
+    matches = sorted(Path(BUILD).glob(f"**/*.sol/{contract_name}.json"))
+    if len(matches) != 1:
+        raise LookupError(
+            f"{contract_name}: {len(matches)} artifacts in {BUILD}, expected 1: {[str(match) for match in matches]}"
+        )
+    artifact = json.loads(matches[0].read_text())
+    return next(iter(artifact["metadata"]["settings"]["compilationTarget"]))
 
 
 def is_excluded_contract(contract_name: str) -> bool:
@@ -54,8 +47,6 @@ def is_excluded_contract(contract_name: str) -> bool:
     test/_sizes/ contains Fake* contracts that measure abstract contract sizes.
     """
     source_path = get_contract_source_path(contract_name)
-    if source_path is None:
-        return False
     if source_path.startswith("test/_sizes/"):
         return False
     return (
