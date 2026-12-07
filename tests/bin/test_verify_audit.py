@@ -1765,6 +1765,28 @@ def test_the_check_says_to_correct_a_label_in_error(fix):
     assert "correct each entry named above in deployed-labels.toml" in output, output
 
 
+def test_the_check_says_what_a_tag_with_an_empty_label_deployed(fix):
+    # The tag's name gives a time and nothing else. So under a tag whose label is empty the check says what the
+    # record and the history hold of its deploy: its blocks, its contracts by type, and the commit that added its
+    # first contract to the state file, with that commit's subject.
+    _recorded(fix)
+    (fix.work / "deployed-labels.toml").write_text(f'"{_DEPLOYMENT_TAG}" = ""\n')
+    recording = fix.commit("Foo deployed")
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    lines = [line.replace("\033[31m", "").replace("\033[0m", "") for line in output.splitlines()]
+    tag_line = f"  {_DEPLOYMENT_TAG}: its label is empty"
+    assert tag_line in lines, output
+    at = lines.index(tag_line)
+    assert lines[at + 1 : at + 4] == [
+        "    deployed in block 1",
+        "    covering 1 contract(s): 1 Foo",
+        f"    its first contract was added to deployments/mainnet/state.json by {recording[:10]}: Foo deployed",
+    ], output
+
+
 def test_the_check_wants_a_deployment_tag_beside_another_tag(fix):
     # A release tag keeps the commit reachable, but it is not the deploy's tag: it is not dated as the
     # deploy and does not say what was deployed. So the deployment tag, and its label, are still wanted.

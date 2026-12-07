@@ -195,8 +195,10 @@ do, and given together they run in this order:
    finds every deployed contract without a baseline, proves each against the chain, records what it
    proved, and makes the tags that name those commits.
 4. A new tag needs a label, which only a person can write. The run adds an empty entry for it to
-   `deployed-labels.toml`, makes no tag for it, and fails. Write the label there, then run
-   `lib/bao-base/run verify-audit --write` again. The record is already written, so nothing is searched
+   `deployed-labels.toml`, makes no tag for it, and fails. The tag's name gives only the deploy's time, so
+   under the tag the run prints the blocks the deploy spans, the contracts it covers by type, and the commit
+   that added its first contract to the state file, with that commit's subject. Write the label there, then
+   run `lib/bao-base/run verify-audit --write` again. The record is already written, so nothing is searched
    for again.
 5. Check the tags, and commit `deployed.json` and `deployed-labels.toml`.
 6. `lib/bao-base/run verify-audit --push`, the last step. The record and the refs that keep its commits

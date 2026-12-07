@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,10 @@ from deployment_baselines import (  # noqa: E402
     UnknownSchema,
     add,
     commit_reach,
+    derived_tags,
     key,
+    label_error_lines,
+    label_errors,
     read_baselines,
     write_baselines,
 )
@@ -737,3 +741,136 @@ def test_the_tag_is_dated_by_its_first_contracts_block():
     dated = tag_date([deployed_at(200, "2026-03-21T15:00:00Z"), deployed_at(100, "2026-03-21T13:00:00Z")])
 
     assert dated == "2026-03-21T13:00:00Z"
+
+
+# ── what is printed for a label in error ────────────────────────────────────────────────────────────
+#
+# A tag's name gives its deploy's time and nothing else. So a tag whose label has no words - no entry, or an
+# empty one - is reported with what the record and the history hold of its deploy, for the person writing the
+# label: the blocks it spans, the contracts it covers, and the commit that added its first contract to the state
+# file. That commit is made after the deploy, to record it, so its subject names the deploy. The tag's own commit
+# is the one the deploy ran from, whose subject describes the step before.
+
+STATE_FILE = PAUSER.stateFiles[0]
+PAUSER_TAG = f"deploy/mainnet/state@{PAUSER.deployTimestamp.replace(':', '-')}"
+
+
+def state_file_committed(repo: Path, holding: dict, subject: str) -> str:
+    """A commit with `subject` in which the state file is `holding`. Returns the commit."""
+    state = repo / STATE_FILE
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps(holding))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", subject)
+    return head(repo)
+
+
+def reported(repo: Path, record: list[Baseline], labels: dict[str, object]) -> list[str]:
+    """The lines that report the labels in error, for the tags `record` derives and the entries of `labels`."""
+    derived = derived_tags(record)
+    return label_error_lines(repo, label_errors(labels, derived), labels, derived)
+
+
+def test_a_tag_with_no_label_is_reported_with_the_blocks_its_deploy_spans(repo):
+    # The tag's own line, then its deploy's first and last block, as the tag's message gives them.
+    record = [
+        replace(deployed_at(107, "2026-03-21T13:02:00Z"), address="0x" + "bb" * 20),
+        deployed_at(100, "2026-03-21T13:00:00Z"),
+    ]
+
+    lines = reported(repo, record, {})
+
+    assert lines[0] == "  deploy/mainnet/state@2026-03-21T13-00-00Z: no label in deployed-labels.toml", lines
+    assert "    deployed in blocks 100 to 107" in lines, lines
+
+
+def test_a_tag_with_an_empty_label_is_reported_with_its_contracts_counted_by_type(repo):
+    # An entry `--write` added that nobody has filled in. The types are in name order, each with how many.
+    record = [
+        replace(PAUSER, address="0x" + "b1" * 20, contractType="StabilityPool_v3"),
+        replace(PAUSER, address="0x" + "b2" * 20, contractType="Minter_v3"),
+        replace(PAUSER, address="0x" + "b3" * 20, contractType="StabilityPool_v3"),
+    ]
+
+    lines = reported(repo, record, {PAUSER_TAG: ""})
+
+    assert lines[0] == f"  {PAUSER_TAG}: its label is empty", lines
+    assert "    covering 3 contract(s): 1 Minter_v3, 2 StabilityPool_v3" in lines, lines
+
+
+def test_a_tag_with_no_label_is_reported_with_the_commit_that_added_its_first_contract(repo):
+    # The line gives the oldest commit whose state file holds the deploy's first contract, however the file spells
+    # the address. It is not the commit the deploy ran from, which the record names. It is not a later commit that
+    # mentions the address again, nor the commit that added the deploy's last contract.
+    first = deployed_at(100, "2026-03-21T13:00:00Z")
+    later = replace(deployed_at(107, "2026-03-21T13:02:00Z"), address="0x" + "bb" * 20)
+    in_the_file = first.address.lower()
+    assert in_the_file != first.address, "the state file and the record spell the address differently"
+    ran_from = state_file_committed(repo, {}, "the step before the deploy")
+    recording = state_file_committed(repo, {"implementations": {in_the_file: {}}}, "silver emptier deploy")
+    state_file_committed(
+        repo,
+        {
+            "implementations": {in_the_file: {}, later.address: {}},
+            "proxies": {"0x" + "cc" * 20: {"implementation": in_the_file}},
+        },
+        "the last contract, and a proxy running the first",
+    )
+
+    lines = reported(repo, [replace(first, commit=ran_from), replace(later, commit=ran_from)], {})
+
+    wanted = f"    its first contract was added to {STATE_FILE} by {recording[:10]}: silver emptier deploy"
+    assert wanted in lines, lines
+
+
+def test_a_first_contract_in_no_commit_of_the_state_file_is_reported_as_that(repo):
+    # A deploy whose state file is not committed: there is no commit to name, and the line says so.
+    lines = reported(repo, [PAUSER], {})
+
+    assert f"    its first contract is in no commit of {STATE_FILE}" in lines, lines
+
+
+def test_a_label_with_words_in_error_is_reported_on_one_line(repo):
+    # The person who wrote the words knows the deploy, so a title GitHub would cut is reported alone.
+    lines = reported(repo, [PAUSER], {PAUSER_TAG: "t" * 73})
+
+    assert lines == [f"  {PAUSER_TAG}: its line 1 is 73 characters, over 72"], lines
+
+
+def test_an_empty_entry_naming_no_derived_tag_is_reported_on_one_line(repo):
+    # An entry for a tag the record does not derive has no deploy to describe, empty or not.
+    stray = "deploy/mainnet/state@2020-01-01T00-00-00Z"
+
+    lines = reported(repo, [PAUSER], {PAUSER_TAG: "the pauser", stray: ""})
+
+    assert lines == [f"  {stray}: names no tag the record derives"], lines
+
+
+def test_no_label_in_error_is_reported_on_no_line(repo):
+    assert reported(repo, [PAUSER], {PAUSER_TAG: "the pauser"}) == []
+
+
+def test_each_tag_with_no_label_is_followed_by_its_own_deploy(repo):
+    # Two deploys from two commits, half an hour apart, each of one contract in one block: each tag's line is
+    # followed by its own three, so the person can tell the two apart.
+    silver = replace(deployed_at(100, "2026-03-21T13:00:00Z"), contractType="Silver_Emptier")
+    gold = replace(
+        deployed_at(250, "2026-03-21T13:30:00Z"), address="0x" + "bb" * 20, commit="c" * 40, contractType="Gold_Emptier"
+    )
+    recorded_silver = state_file_committed(repo, {"implementations": {silver.address: {}}}, "silver emptier deploy")
+    recorded_gold = state_file_committed(
+        repo, {"implementations": {silver.address: {}, gold.address: {}}}, "gold emptier deployed"
+    )
+
+    lines = reported(repo, [gold, silver], {})
+
+    assert lines == [
+        "  deploy/mainnet/state@2026-03-21T13-00-00Z: no label in deployed-labels.toml",
+        "    deployed in block 100",
+        "    covering 1 contract(s): 1 Silver_Emptier",
+        f"    its first contract was added to {STATE_FILE} by {recorded_silver[:10]}: silver emptier deploy",
+        "  deploy/mainnet/state@2026-03-21T13-30-00Z: no label in deployed-labels.toml",
+        "    deployed in block 250",
+        "    covering 1 contract(s): 1 Gold_Emptier",
+        f"    its first contract was added to {STATE_FILE} by {recorded_gold[:10]}: gold emptier deployed",
+    ], lines

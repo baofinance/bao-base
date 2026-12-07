@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import tomllib
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
@@ -249,6 +250,13 @@ def _deploy_span(built: list[Baseline]) -> tuple[Baseline, Baseline]:
     return by_block[0], by_block[-1]
 
 
+def _blocks(first: Baseline, last: Baseline) -> str:
+    """The blocks a deploy spans, from its `first` contract to its `last`, as words."""
+    if first.deployBlock == last.deployBlock:
+        return f"block {first.deployBlock}"
+    return f"blocks {first.deployBlock} to {last.deployBlock}"
+
+
 def tag_message(built: list[Baseline], label: str) -> str:
     """What a deployment tag says about `built`, the contracts it covers: its label - the person's words on
     what was deployed, whose first line is what `git tag -n` and GitHub show - then the tool's lines. Blank
@@ -261,10 +269,6 @@ def tag_message(built: list[Baseline], label: str) -> str:
     and deployed.json is where which-contracts is answered. No time is given: the first block's is the tag's
     date and is in its name, the last block's is the chain's, and the commit's is the commit's own."""
     first, last = _deploy_span(built)
-    if first.deployBlock == last.deployBlock:
-        blocks = f"block {first.deployBlock}"
-    else:
-        blocks = f"blocks {first.deployBlock} to {last.deployBlock}"
     committed = _seconds(built[0].commitTimestamp)
     if committed <= _seconds(first.deployTimestamp):
         side = "before the deploy"
@@ -272,7 +276,7 @@ def tag_message(built: list[Baseline], label: str) -> str:
         side = "after the deploy, which ran from changes not yet committed"
     else:
         side = "during the deploy"
-    return f"{label.strip()}\n\nDeployed-in: {blocks}\nCommitted: {side}\n{_TOOL_LINE}"
+    return f"{label.strip()}\n\nDeployed-in: {_blocks(first, last)}\nCommitted: {side}\n{_TOOL_LINE}"
 
 
 def tag_date(built: list[Baseline]) -> str:
@@ -433,6 +437,47 @@ def label_errors(labels: dict[str, object], derived: Iterable[str]) -> list[tupl
             ]
     errors += [(entry, "names no tag the record derives") for entry in labels if entry not in known]
     return errors
+
+
+def label_error_lines(
+    repo_root: Path, errors: list[tuple[str, str]], labels: dict[str, object], derived: dict[str, list[Baseline]]
+) -> list[str]:
+    """The lines that report `errors`, as `label_errors` gives them: `<tag or entry>: <what is wrong>` for each,
+    indented as printed under the count of problems.
+
+    A tag's name gives its deploy's time and nothing else. So under each tag whose label has no words - no entry,
+    or an empty one - three further lines say what the record and the history hold of its deploy, for the person
+    writing the label:
+
+    - the blocks the deploy spans, as the tag's message gives them;
+    - the contracts the tag covers, counted by type, the types in name order;
+    - the oldest commit whose copy of the tag's state file holds the deploy's first contract, with its subject.
+      That commit is made after the deploy, to record it, so its subject names the deploy. The tag's own commit
+      is the one the deploy ran from, whose subject describes the step before. `-i` because the record and a
+      state file can write one address in different letter case.
+
+    A label in error that has words is its one line: the person who wrote them knows the deploy."""
+    lines: list[str] = []
+    for tag, problem in errors:
+        lines.append(f"  {tag}: {problem}")
+        label = labels.get(tag, "")
+        if tag in derived and isinstance(label, str) and not label.strip():
+            built = derived[tag]
+            first, last = _deploy_span(built)
+            types = Counter(baseline.contractType for baseline in built)
+            counted = ", ".join(f"{count} {contract}" for contract, count in sorted(types.items()))
+            state_file = next(path for path in first.stateFiles if tag.startswith(f"{_tag_prefix(path)}@"))
+            adding = run_git(
+                repo_root, "log", "--reverse", "--format=%H %s", "-i", f"-S{first.address}", "--", state_file
+            ).splitlines()
+            lines.append(f"    deployed in {_blocks(first, last)}")
+            lines.append(f"    covering {len(built)} contract(s): {counted}")
+            if adding:
+                commit, _, subject = adding[0].partition(" ")
+                lines.append(f"    its first contract was added to {state_file} by {commit[:10]}: {subject}")
+            else:
+                lines.append(f"    its first contract is in no commit of {state_file}")
+    return lines
 
 
 def add_labels(
@@ -1298,6 +1343,8 @@ class Review:
     wrong_tags: list[tuple[str, str]]
     # (tag or entry, what is wrong) - see `label_errors`.
     label_errors: list[tuple[str, str]]
+    # The lines that report `label_errors` - see `label_error_lines`.
+    label_error_lines: list[str]
     # The deployment tags held here that the record no longer derives - see `stale_tags`.
     stale_tags: list[str]
     # (baseline, state file, `<file>:<Library>`, address) for each library a recorded contract links that a state
@@ -1547,6 +1594,7 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
         ],
         wrong_tags=wrong,
         label_errors=errors,
+        label_error_lines=label_error_lines(repo_root, errors, labels, derived),
         stale_tags=stale_tags(repo_root, record),
         missing_tags={tag: built for tag, built in derived.items() if tag not in held},
         recorded=[baselines[k] for k in sorted(baselines) if k in claimed],

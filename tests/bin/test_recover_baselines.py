@@ -583,7 +583,9 @@ def test_every_contract_that_was_not_recorded_is_listed_with_its_reason_at_the_e
 
     # A row has to say WHERE the entry it is complaining about lives: a fleet has many state files, and
     # "this address is broken" sends the reader to grep for it.
-    assert summary.count("deployments/mainnet/state.json") == 3, "every row names the state file holding it"
+    rows = [line for line in summary.splitlines() if line.startswith("  1/0x")]
+    assert len(rows) == 3, "one row for each contract not recorded"
+    assert all("deployments/mainnet/state.json" in row for row in rows), "every row names the state file holding it"
 
     # And "nothing built it" has to say what was actually looked at, or it reads as a dead end rather
     # than as a search that can be widened.
@@ -4042,6 +4044,28 @@ def test_write_adds_an_empty_label_for_each_tag_and_fails(tmp_path, monkeypatch)
     assert any("added an empty entry" in line for line in printed), printed
 
 
+def test_write_says_what_each_tag_it_adds_an_empty_label_for_deployed(tmp_path, monkeypatch):
+    # The person filling in the entry has only a time, in the tag's name. So under the tag the run says what the
+    # record and the history hold of its deploy: its blocks, its contracts by type, and the commit that added its
+    # first contract to the state file, with that commit's subject.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    (repo / "deployed-labels.toml").unlink()
+    recover = load_recover_baselines()
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    printed: list[str] = []
+    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+
+    tag_line = f"  {deployment_tag()}: its label is empty"
+    assert tag_line in printed, printed
+    at = printed.index(tag_line)
+    assert printed[at + 1 : at + 4] == [
+        "    deployed in block 100",
+        "    covering 1 contract(s): 1 A",
+        f"    its first contract was added to deployments/mainnet/state.json by {head[:10]}: the source",
+    ], printed
+
+
 def test_write_with_the_labels_written_makes_the_tags(tmp_path, monkeypatch):
     # The label leads the tag's message, so it is what `git tag -n` shows.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4258,6 +4282,29 @@ def test_push_reports_a_missing_label_and_appends_nothing(tmp_path, monkeypatch)
     assert tags_in(origin) == {}
     assert not (repo / "deployed-labels.toml").exists(), "nothing appended"
     assert any(deployment_tag() in line and "no label" in line for line in printed), printed
+
+
+def test_push_says_what_a_tag_with_no_label_deployed(tmp_path, monkeypatch):
+    # The push names the tag it refuses for, whose name gives only a time. So under it the run says what the
+    # record and the history hold of its deploy, as the check and `--write` do.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    recover = load_recover_baselines()
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    subprocess.run(["git", "rm", "-q", "deployed-labels.toml"], cwd=repo, check=True, capture_output=True)
+    commit(repo, "2026-01-05T00:00:00+00:00", "the labels, gone")
+
+    printed: list[str] = []
+    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+
+    tag_line = f"  {deployment_tag()}: no label in deployed-labels.toml"
+    assert tag_line in printed, printed
+    at = printed.index(tag_line)
+    assert printed[at + 1 : at + 4] == [
+        "    deployed in block 100",
+        "    covering 1 contract(s): 1 A",
+        f"    its first contract was added to deployments/mainnet/state.json by {head[:10]}: the source",
+    ], printed
 
 
 # ── renamed, replaced and stale deployment tags ─────────────────────────────────────────────────────

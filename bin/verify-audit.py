@@ -1154,8 +1154,8 @@ def _run(args: list[str]) -> int:
             # A tag the record wants has no usable label, so `--write` cannot make it, or an entry labels
             # a tag the record does not derive, so its words go nowhere.
             _err(f"\033[31mERROR: {len(found.label_errors)} problem(s) with {LABELS}:\033[0m\n")
-            for tag, problem in found.label_errors:
-                _err(f"\033[31m  {tag}: {problem}\033[0m\n")
+            for line in found.label_error_lines:
+                _err(f"\033[31m{line}\033[0m\n")
             _err(
                 f"       correct each entry named above in {LABELS}. For a tag with none, run `yarn verify-audit"
                 " --write`: it adds one with the words of the same deploy's entry under an earlier name, or"

@@ -46,6 +46,7 @@ from deployment_baselines import (
     held_objects,
     held_tags,
     key,
+    label_error_lines,
     label_errors,
     make_tags,
     old_names,
@@ -1267,8 +1268,8 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
             say(0, f"  {entry}")
     if errors:
         say(0, f"\n{len(errors)} problem(s) with {LABELS}; a tag whose label is in error is not made:")
-        for tag, problem in errors:
-            say(0, f"  {tag}: {problem}")
+        for line in label_error_lines(root, errors, labels, derived):
+            say(0, line)
         if any(tag not in carried for tag in missing):
             say(0, "  This run added an empty entry for each tag that had none.")
             say(0, "  Write each label there, then run yarn verify-audit --write again")
@@ -1403,8 +1404,8 @@ def publish(root: Path, *, say: Printer) -> int:
         derived = derived_tags(recorded)
         if errors := label_errors(labels, derived):
             say(0, f"\n{len(errors)} problem(s) with {LABELS}, so nothing was pushed:")
-            for tag, problem in errors:
-                say(0, f"  {tag}: {problem}")
+            for line in label_error_lines(root, errors, labels, derived):
+                say(0, line)
             say(
                 0,
                 f"  Correct them in {LABELS}, run yarn verify-audit --write, commit, then yarn verify-audit --push again",
