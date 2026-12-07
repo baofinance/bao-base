@@ -116,4 +116,3 @@ def test_verbosity_follows_bao_base_verbosity():
 
 if __name__ == "__main__":
     raise SystemExit("Run this test with pytest or python -m pytest")
-
