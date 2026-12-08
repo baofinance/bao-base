@@ -3,7 +3,7 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Test} from "forge-std/Test.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
+import {ERC1967ProxyLeftUninitialized} from "@bao-test/mocks/ERC1967ProxyLeftUninitialized.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
@@ -131,9 +131,9 @@ contract DeploymentSnapLibTest is Test {
         harness = address(new SnapHarness());
         target = address(new SnapTarget());
         pauser = address(new HarborPauser_v1());
-        pool = address(new BaoERC1967Proxy(target, ""));
-        paused = address(new BaoERC1967Proxy(target, ""));
-        silver = address(new BaoERC1967Proxy(target, ""));
+        pool = address(new ERC1967ProxyLeftUninitialized(target));
+        paused = address(new ERC1967ProxyLeftUninitialized(target));
+        silver = address(new ERC1967ProxyLeftUninitialized(target));
         vm.store(paused, ERC1967Utils.IMPLEMENTATION_SLOT, bytes32(uint256(uint160(pauser))));
     }
 

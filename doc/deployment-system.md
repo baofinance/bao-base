@@ -49,7 +49,7 @@ them — even while still codeless — exactly as it references its own not-yet-
 ## The Deployer Stack
 
 - **`FactoryDeployer`** — address prediction (`_predictAddress`), proxy deployment + recording
-  (`_deployProxyAndRecord`, `_deployProxyViaStubAndRecord`), deployment-state persistence, and end-of-run
+  (`_deployProxyAndRecord`), deployment-state persistence, and end-of-run
   ownership transfer (`_transferAllOwnerships`).
 - **`Deployer`** (extends FactoryDeployer) — Safe batch queuing (`queue`/`flush`), execution of the queued
   transactions under forge test (`_executeQueued`), and the `build()`/`run()` template for single-batch
@@ -260,12 +260,14 @@ the call silently succeed.
 
 ## Proxy Deployment and Ownership
 
-- **`_deployProxyAndRecord`** — direct ERC1967 proxy deployment via the factory; for contracts taking an
-  explicit deployer/owner in `initialize` (the HarborOwnable pattern).
-- **`_deployProxyViaStubAndRecord`** — deploys via `UUPSProxyDeployStub` first, then upgrades with
-  initialization. Required by BaoOwnable-style contracts whose `_initializeOwner()` reads `msg.sender`:
-  CREATE3 makes `msg.sender = proxy` during direct deployment, so the stub restores the deployer as
-  `msg.sender` for initialization.
+- **`_deployProxyAndRecord`** — deploys OpenZeppelin's `ERC1967Proxy` via the factory, initialized in the
+  transaction that deploys it; for contracts taking an explicit deployer/owner in `initialize` (the
+  HarborOwnable pattern). It leaves no initializer open, and refuses by name:
+  - empty initialization data (`ProxyInitializationDataEmpty`);
+  - a proxy whose initializer did not run (`ProxyNotInitialized`);
+  - an implementation that can itself be initialized (`ImplementationInitializersNotDisabled`);
+  - an implementation whose initializer is guarded by neither OpenZeppelin's `Initializable` nor a bao-base
+    ownership mixin (`ImplementationInitializationGuardNotFound`).
 - The deployer is the temporary owner during the run; `_transferAllOwnerships()` hands every recorded
   proxy to the configured owner (the multisig) at the end.
 

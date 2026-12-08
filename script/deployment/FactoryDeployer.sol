@@ -5,11 +5,10 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {EnumerableSetLib} from "@solady/utils/EnumerableSetLib.sol";
 import {LibBytes} from "@solady/utils/LibBytes.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
-import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
-import {UUPSProxyDeployStub} from "@bao-script/deployment/UUPSProxyDeployStub.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {SaltString} from "@bao-script/deployment/SaltString.sol";
@@ -19,11 +18,6 @@ import {DeployReporting} from "@bao-script/deployment/DeployReporting.sol";
 struct WellKnownAddress {
     address addr;
     string label;
-}
-
-interface IUUPSProxyUpgrade {
-    function upgradeTo(address newImplementation) external;
-    function upgradeToAndCall(address newImplementation, bytes calldata data) external payable;
 }
 
 interface IBaoOwnable {
@@ -69,14 +63,18 @@ abstract contract FactoryDeployer is DeployReporting {
     /// @notice `implementation`'s code has an OpenZeppelin initializer, and its own state reads version
     ///         `initializedVersion`, not the disabled one: the implementation contract itself can be initialized.
     error ImplementationInitializersNotDisabled(address implementation, uint64 initializedVersion);
+    /// @notice The run was given no initialization data for the proxy `proxyId` on `implementation`. A proxy is
+    ///         initialized in the transaction that deploys it.
+    error ProxyInitializationDataEmpty(string proxyId, address implementation);
+    /// @notice `implementation`'s code holds neither storage slot by which a run reads an initialization's guard:
+    ///         the state of OpenZeppelin's `Initializable`, and the owner slot of bao-base's ownership mixins. The
+    ///         run cannot read whether a proxy on it is initialized.
+    error ImplementationInitializationGuardNotFound(address implementation);
 
     // ========== CONFIGURATION STATE ==========
 
     /// @dev Salt prefix for deployment namespacing.
     string private _saltPrefixValue;
-
-    /// @dev Lazily deployed stub - must be deployed within broadcast context so msg.sender is correct.
-    UUPSProxyDeployStub private _proxyDeployStub;
 
     // ========== DEPLOYMENT OWNERSHIP PATTERN ==========
     // Contracts are deployed with deployerOwner() as owner, then transferred at end.
@@ -222,18 +220,6 @@ abstract contract FactoryDeployer is DeployReporting {
         }
     }
 
-    // ========== PROXY STUB MANAGEMENT ==========
-
-    /// @notice Get or deploy the proxy stub. Must be called within broadcast context.
-    /// @dev Deploys on first call, returns cached address on subsequent calls.
-    function _getOrDeployStub() internal returns (UUPSProxyDeployStub) {
-        if (address(_proxyDeployStub) == address(0)) {
-            _proxyDeployStub = new UUPSProxyDeployStub();
-            _reportDetail("UUPSProxyDeployStub:", address(_proxyDeployStub));
-        }
-        return _proxyDeployStub;
-    }
-
     /// @notice Register a deployed contract for later ownership transfer.
     /// @dev Idempotent: EnumerableSet ignores duplicates.
     function _registerForOwnershipTransfer(address deployed, string memory salt) internal {
@@ -315,48 +301,39 @@ abstract contract FactoryDeployer is DeployReporting {
     }
 
     // ========== DEPLOY AND RECORD ==========
-    // Two deployment paths:
-    //   _deployProxyAndRecord          — Direct: BaoERC1967Proxy(impl, initData) in one step.
-    //                                    Default for new contracts (HarborOwnable, HarborFixedOwnable).
-    //   _deployProxyViaStubAndRecord   — Via UUPSProxyDeployStub: needed for BaoOwnable contracts whose
-    //                                    _initializeOwner(finalOwner) uses msg.sender as temp owner.
-    //                                    The stub ensures msg.sender = FactoryDeployer, not BaoFactory.
+    // A proxy is OpenZeppelin's `ERC1967Proxy`, built on its implementation and initialized in one transaction.
     //
     // Implementations are recorded separately by callers via _recordImplementation, before invoking
-    // either deploy* function. This pattern lets callers expose a virtual deploy*Implementation
+    // _deployProxyAndRecord. This pattern lets callers expose a virtual deploy*Implementation
     // helper that can be overridden in tests to substitute a mock implementation contract.
 
-    // ── Direct path (default) ──────────────────────────────────────
-
-    /// @notice Deploy proxy (direct) and record proxy in state.
+    /// @notice Deploys OpenZeppelin's `ERC1967Proxy` on `implementation` through the factory, at the address the
+    ///         salt prefix and `proxyId` give, and records the proxy in state. `initData` is the proxy's
+    ///         initialization call, which the proxy's constructor makes.
     /// @dev Caller must record the implementation via _recordImplementation before calling.
+    /// @dev OpenZeppelin's constructor reverts on empty `initData`, and the factory reports a construction that
+    ///      reverted with no cause. So empty `initData` is refused here, by name.
     function _deployProxyAndRecord(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
         address implementation,
         bytes memory initData
     ) internal returns (address proxy) {
+        if (initData.length == 0) {
+            revert ProxyInitializationDataEmpty(proxyId, implementation);
+        }
+        IBaoFactory factory = IBaoFactory(baoFactory());
         bytes32 salt = keccak256(abi.encodePacked(saltPrefix(), "::", proxyId));
-        proxy = _deployProxy(baoFactory(), salt, implementation, initData);
+        address predictedProxy = factory.predictAddress(salt);
+        _requireDeployerOwnerMayDeploy(factory);
+
+        proxy = factory.deploy(
+            abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData)),
+            salt
+        );
+        require(proxy == predictedProxy, "Proxy address mismatch");
         _recordProxyAndRegister(stateData, proxyId, proxy, implementation);
     }
-
-    // ── Via-stub path (legacy BaoOwnable) ──────────────────────────
-
-    /// @notice Deploy proxy via stub and record proxy in state.
-    /// @dev Caller must record the implementation via _recordImplementation before calling.
-    function _deployProxyViaStubAndRecord(
-        DeploymentTypes.State memory stateData,
-        string memory proxyId,
-        address implementation,
-        bytes memory initData
-    ) internal returns (address proxy) {
-        bytes32 salt = keccak256(abi.encodePacked(saltPrefix(), "::", proxyId));
-        proxy = _deployProxyViaStub(baoFactory(), salt, implementation, initData);
-        _recordProxyAndRegister(stateData, proxyId, proxy, implementation);
-    }
-
-    // ── Shared recording ───────────────────────────────────────────
 
     /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.
     ///         Saving the state fills in its source, its contract and the libraries it links, from its code and the
@@ -387,8 +364,8 @@ abstract contract FactoryDeployer is DeployReporting {
     /// @dev An initializer is guarded by a storage slot that it sets: the state of OpenZeppelin's `Initializable`,
     ///      and the owner slot of bao-base's ownership mixins. A contract that uses a guard reads its slot, so its
     ///      code holds the slot. Where the implementation's code holds one, the proxy's storage holds a value
-    ///      there, and the implementation's own `Initializable` state reads the disabled version. A contract whose
-    ///      code holds neither slot has nothing to initialize under these guards.
+    ///      there, and the implementation's own `Initializable` state reads the disabled version. An implementation
+    ///      whose code holds neither slot is refused: the run cannot read how its initializer is guarded.
     function _recordProxyAndRegister(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
@@ -396,8 +373,10 @@ abstract contract FactoryDeployer is DeployReporting {
         address implementation
     ) private {
         bytes memory implementationCode = implementation.code;
+        bool guardFound = false;
         bytes32 initializable = SlotDerivation.erc7201Slot("openzeppelin.storage.Initializable");
         if (LibBytes.contains(implementationCode, abi.encodePacked(initializable))) {
+            guardFound = true;
             if (vm.load(proxy, initializable) == bytes32(0)) {
                 revert ProxyNotInitialized(proxy, implementation, initializable);
             }
@@ -409,9 +388,13 @@ abstract contract FactoryDeployer is DeployReporting {
         }
         bytes32 ownerInitialized = SlotDerivation.erc7201Slot("bao.storage.BaoOwnable.owner");
         if (LibBytes.contains(implementationCode, abi.encodePacked(ownerInitialized))) {
+            guardFound = true;
             if (vm.load(proxy, ownerInitialized) == bytes32(0)) {
                 revert ProxyNotInitialized(proxy, implementation, ownerInitialized);
             }
+        }
+        if (!guardFound) {
+            revert ImplementationInitializationGuardNotFound(implementation);
         }
         _reportProxy(proxy);
         _registerForOwnershipTransfer(proxy, _saltString(proxyId));
@@ -439,54 +422,5 @@ abstract contract FactoryDeployer is DeployReporting {
         bytes32 slot = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
         bytes32 value = vm.load(proxy, slot);
         return address(uint160(uint256(value)));
-    }
-
-    /// @notice Deploy proxy directly via BaoFactory CREATE3: BaoERC1967Proxy(impl, initData).
-    /// @dev Default path. No stub needed — suitable for HarborOwnable (explicit deployer) and
-    ///      HarborFixedOwnable (no initializer) contracts.
-    function _deployProxy(
-        address factory,
-        bytes32 salt,
-        address implementation,
-        bytes memory initData
-    ) private returns (address proxy) {
-        IBaoFactory baoFactoryContract = IBaoFactory(factory);
-        address predictedProxy = baoFactoryContract.predictAddress(salt);
-        _requireDeployerOwnerMayDeploy(baoFactoryContract);
-
-        proxy = baoFactoryContract.deploy(
-            abi.encodePacked(type(BaoERC1967Proxy).creationCode, abi.encode(implementation, initData)),
-            salt
-        );
-        require(proxy == predictedProxy, "Proxy address mismatch");
-    }
-
-    /// @notice Deploy proxy via UUPSProxyDeployStub then upgrade to real implementation.
-    /// @dev Legacy path for BaoOwnable contracts whose _initializeOwner(finalOwner) uses msg.sender.
-    ///      The stub ensures msg.sender = FactoryDeployer (not BaoFactory) during initialization.
-    function _deployProxyViaStub(
-        address factory,
-        bytes32 salt,
-        address implementation,
-        bytes memory initData
-    ) private returns (address proxy) {
-        IBaoFactory baoFactoryContract = IBaoFactory(factory);
-        address predictedProxy = baoFactoryContract.predictAddress(salt);
-        _requireDeployerOwnerMayDeploy(baoFactoryContract);
-
-        // Step 1: deploy proxy pointing at stub
-        UUPSProxyDeployStub stub = _getOrDeployStub();
-        proxy = baoFactoryContract.deploy(
-            abi.encodePacked(type(BaoERC1967Proxy).creationCode, abi.encode(address(stub), "")),
-            salt
-        );
-        require(proxy == predictedProxy, "Proxy address mismatch");
-
-        // Step 2: upgrade to real implementation and initialize (msg.sender = this contract, owner per stub)
-        if (initData.length > 0) {
-            IUUPSProxyUpgrade(proxy).upgradeToAndCall(implementation, initData);
-        } else {
-            IUUPSProxyUpgrade(proxy).upgradeTo(implementation);
-        }
     }
 }

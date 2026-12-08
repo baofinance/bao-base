@@ -4,7 +4,7 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
+import {ERC1967ProxyLeftUninitialized} from "@bao-test/mocks/ERC1967ProxyLeftUninitialized.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {WellKnownAddress} from "@bao-script/deployment/FactoryDeployer.sol";
 import {DeploymentCheckLib} from "@bao-script/snap/DeploymentCheckLib.sol";
@@ -125,8 +125,8 @@ contract DeploymentCheckLibTest is Test {
         poolImplementation = address(new CheckPool());
         tokenImplementation = address(new CheckToken());
         pauser = address(new HarborPauser_v1());
-        pool = address(new BaoERC1967Proxy(poolImplementation, ""));
-        token = address(new BaoERC1967Proxy(tokenImplementation, ""));
+        pool = address(new ERC1967ProxyLeftUninitialized(poolImplementation));
+        token = address(new ERC1967ProxyLeftUninitialized(tokenImplementation));
     }
 
     function _line(string memory head, string memory rest) private pure returns (string memory) {

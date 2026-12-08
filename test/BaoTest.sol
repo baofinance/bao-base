@@ -7,7 +7,6 @@ import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 import {LibString} from "@solady/utils/LibString.sol";
 
 import {BaoFactoryTestLib} from "@bao-test/BaoFactoryTestLib.sol";
-import {UUPSProxyDeployStub} from "@bao-script/deployment/UUPSProxyDeployStub.sol";
 
 /// @title BaoTest
 /// @notice Shared test utilities for Harbor Foundry suites
@@ -207,9 +206,6 @@ abstract contract BaoTest is Test {
     /*//////////////////////////////////////////////////////////////////////////
                               BAOFACTORY SETUP
     //////////////////////////////////////////////////////////////////////////*/
-
-    /// @dev Shared stub for UUPS proxy deployment - deployed once and reused
-    UUPSProxyDeployStub internal _proxyStub;
 
     /// @notice Ensure BaoFactory is deployed and functional at its fixed address
     /// @dev Sets up Nick's Factory if needed, deploys BaoFactory proxy, upgrades to v1

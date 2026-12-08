@@ -41,12 +41,16 @@ paths:
   "Upgradeable" base that bundles them: initialization needs differ, and OpenZeppelin's suffix means
   something else.
 - Use `HarborOwnable`/`HarborOwnableRoles`, never `BaoOwnable`/`BaoOwnableRoles`. They take an explicit
-  `(deployerOwner, pendingOwner)`, need no `UUPSProxyDeployStub`, and deploy with `_deployProxyAndRecord`.
+  `(deployerOwner, pendingOwner)` and deploy with `_deployProxyAndRecord`.
   A contract on `BaoOwnable` switches at its next version.
   - **HarborOwnable**: `_initializeOwner(deployerOwner, pendingOwner)`.
-  - **HarborFixedOwnable**: the owner (the Harbor multisig) is an immutable constructor argument, and
-    `_deployProxyAndRecord` gets empty `initData`. For a light contract with a fixed owner, such as
-    `HarborPauser_v1`.
+  - **HarborFixedOwnable**: the owner (the Harbor multisig) is an immutable constructor argument. For a
+    light contract with a fixed owner, such as `HarborPauser_v1`, which is installed by upgrading a proxy
+    that exists.
+- **`_deployProxyAndRecord` deploys no proxy without an initialization call**, and only an implementation
+  whose initializer is guarded by OpenZeppelin's `initializer` modifier or by an ownership mixin's
+  `_initializeOwner`: those are the two guards it can read. A contract that needs a proxy of its own has
+  such an initializer.
 
 ## Wire related contracts by predicted address
 A related contract at a predictable proxy address is an immutable constructor argument, its predicted
