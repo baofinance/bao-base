@@ -3,8 +3,10 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {EnumerableSetLib} from "@solady/utils/EnumerableSetLib.sol";
+import {LibBytes} from "@solady/utils/LibBytes.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {BaoERC1967Proxy} from "@bao/BaoERC1967Proxy.sol";
 import {UUPSProxyDeployStub} from "@bao-script/deployment/UUPSProxyDeployStub.sol";
@@ -61,6 +63,12 @@ abstract contract FactoryDeployer is DeployReporting {
     /// @notice `deployerOwner`'s operator allowance on `factory` ends at `expiry`, not `margin` seconds past the
     ///         block's time, so the run could outlive it.
     error DeployerOwnerAllowanceTooShort(address deployerOwner, address factory, uint256 expiry, uint256 margin);
+    /// @notice `implementation`'s code guards an initialization by the storage slot `mark`, and `proxy`, deployed
+    ///         on it, holds nothing there: its initialization did not run, and its first caller's would.
+    error ProxyNotInitialized(address proxy, address implementation, bytes32 mark);
+    /// @notice `implementation`'s code has an OpenZeppelin initializer, and its own state reads version
+    ///         `initializedVersion`, not the disabled one: the implementation contract itself can be initialized.
+    error ImplementationInitializersNotDisabled(address implementation, uint64 initializedVersion);
 
     // ========== CONFIGURATION STATE ==========
 
@@ -375,12 +383,36 @@ abstract contract FactoryDeployer is DeployReporting {
         return vm.envOr("DEPLOY_SOURCE_COMMIT", string(""));
     }
 
+    /// @notice Records a proxy this run deployed, once its deployment is read to leave no initializer open.
+    /// @dev An initializer is guarded by a storage slot that it sets: the state of OpenZeppelin's `Initializable`,
+    ///      and the owner slot of bao-base's ownership mixins. A contract that uses a guard reads its slot, so its
+    ///      code holds the slot. Where the implementation's code holds one, the proxy's storage holds a value
+    ///      there, and the implementation's own `Initializable` state reads the disabled version. A contract whose
+    ///      code holds neither slot has nothing to initialize under these guards.
     function _recordProxyAndRegister(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
         address proxy,
         address implementation
     ) private {
+        bytes memory implementationCode = implementation.code;
+        bytes32 initializable = SlotDerivation.erc7201Slot("openzeppelin.storage.Initializable");
+        if (LibBytes.contains(implementationCode, abi.encodePacked(initializable))) {
+            if (vm.load(proxy, initializable) == bytes32(0)) {
+                revert ProxyNotInitialized(proxy, implementation, initializable);
+            }
+            // the version is the first field of `InitializableStorage`: the low 64 bits of its slot
+            uint64 implementationVersion = uint64(uint256(vm.load(implementation, initializable)));
+            if (implementationVersion != type(uint64).max) {
+                revert ImplementationInitializersNotDisabled(implementation, implementationVersion);
+            }
+        }
+        bytes32 ownerInitialized = SlotDerivation.erc7201Slot("bao.storage.BaoOwnable.owner");
+        if (LibBytes.contains(implementationCode, abi.encodePacked(ownerInitialized))) {
+            if (vm.load(proxy, ownerInitialized) == bytes32(0)) {
+                revert ProxyNotInitialized(proxy, implementation, ownerInitialized);
+            }
+        }
         _reportProxy(proxy);
         _registerForOwnershipTransfer(proxy, _saltString(proxyId));
         DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](1);

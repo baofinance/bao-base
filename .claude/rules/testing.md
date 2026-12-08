@@ -69,6 +69,27 @@ existing tests, never from the coverage report; consult coverage only afterwards
 was overlooked. Expected values come from a source the code under test does not use: config constants, a
 formula recomputed in the test, never the code's own output fed back.
 
+## Security tests: `test/security/`, one file per issue
+An attack is tested when it is identified, with the design, never after the build. `yarn test` runs these
+tests with the rest; `yarn test --mp "test/security/*"` runs them alone.
+- **An issue** is a named way to take value or control that spans more than one call or more than one actor,
+  or a published class of incident. A single refused call (a function only the owner may call) stays with
+  its contract's tests.
+- **One file per issue**, `test/security/<Issue>.t.sol`, contract `<Issue>Test`. The same issue in two
+  repositories takes the repository's noun in its name (`HarborUninitializedProxyTakeover`).
+- **The file opens with the description**, in three parts. THE ISSUE: what the attacker does, what it gains,
+  who pays, and the source (an incident, a section of a spec, an audit finding). THE DEFENSE: what closes or
+  bounds it, and where that is in the code. THE TESTS: what each group shows.
+- **A test asserts closed or bounded.** Closed: the attack is refused, or gains nothing. Bounded: it gains no
+  more than a bound the test computes from settings.
+- **Reproduce the attack as a control.** Where the attack can be carried out on an unprotected form, the file
+  does so, with the same attacking code that then fails against the protected form. A refusal proves little
+  until the attack is seen to work.
+- **Attacking contracts live in `test/security/attackers/`**, shared with the repositories that import this
+  one. A contract written to be vulnerable is declared in its issue's file.
+- **A defense not built yet has its test written first**, red until the step that builds the defense. The
+  plan lists it as red.
+
 ## Assertions
 - **Every `expectRevert` asserts a specific error**, with every argument that can be known:
   `abi.encodeWithSelector(Err.selector, args...)`; the selector alone only for runtime-derived arguments.
