@@ -27,14 +27,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from solidity_source import without_comments
+
 # The folders whose imports are read, in the order they are reported.
 IMPORTING_FOLDERS = ("src", "script")
 
 # A folder of this name holds tests.
 TEST_FOLDER = "test"
-
-# A string literal, kept, or a comment, removed. One pattern for both, so a `//` in a string is not a comment.
-_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.DOTALL)
 
 # An import statement, at the start of a line or after another statement, and the path it names (its one string
 # literal). It may span lines.
@@ -75,21 +74,9 @@ def parse_remappings(text: str) -> list[Remapping]:
     return remappings
 
 
-def _without_comments(source: str) -> str:
-    """`source` with each comment replaced by the newlines it held, so a line number still addresses the file."""
-
-    def blank(match: re.Match) -> str:
-        text = match.group(0)
-        if text[0] in "\"'":
-            return text
-        return "\n" * text.count("\n")
-
-    return _STRING_OR_COMMENT.sub(blank, source)
-
-
 def _imports(source: str) -> list[tuple[int, str]]:
     """(line of its `import`, path as written) for each import statement in `source`."""
-    code = _without_comments(source)
+    code = without_comments(source)
     return [(code.count("\n", 0, match.start(1)) + 1, match.group(2)) for match in _IMPORT.finditer(code)]
 
 

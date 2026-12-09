@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""`reinitializer-access`: run in a repository's root, names each reinitializer in `src/` that has no access check,
+and fails if there is one. The command is reinitializer_access's, which says what it does."""
+
+import sys
+
+from reinitializer_access import main
+
+sys.exit(main(sys.argv[1:]))
