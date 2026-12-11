@@ -184,8 +184,8 @@ def test_upgrade_with_no_version_refuses_a_dependency_that_follows_no_branch(rea
 
 @pytest.mark.parametrize("where", ["lib/tool", "lib/tool/lib/deep"])
 def test_upgrade_stops_at_a_commit_on_no_branch_that_no_remote_has(ready, where):
-    # In the folder, and in a folder beneath it. The upgrade would move both, and leave such a commit reachable
-    # from git's reflog alone. Nothing is fetched and nothing is moved.
+    # In the folder, and in a folder beneath it. The new version does not descend from that commit, so the upgrade
+    # would leave it reachable from git's reflog alone. The run stops after the fetch, and nothing is moved.
     project = ready.project
     made = a_commit_in(project / where, "made on no branch")
     before = state(project)
@@ -193,11 +193,12 @@ def test_upgrade_stops_at_a_commit_on_no_branch_that_no_remote_has(ready, where)
     stopped = typed(project, "git dep upgrade tool v2")
 
     assert stopped.returncode == 1
-    assert stopped.stderr.strip() == (
+    assert stopped.stderr.splitlines()[-2:] == [
         f"{where}: its commit {made[:10]} is on no branch and on no remote. "
-        f"To put it on a branch: git -C {where} switch -c <branch>"
-    )
-    assert printed(stopped) == []
+        f"To put it on a branch: git -C {where} switch -c <branch>",
+        "lib/tool is not moved, and nothing is staged.",
+    ]
+    assert printed(stopped) == ["$ git -C lib/tool fetch --tags"]
     assert state(project) == before
 
 
@@ -367,6 +368,64 @@ def test_upgrade_stops_where_a_commit_two_folders_beneath_is_on_no_remote(ready)
     assert state(outer) == before
 
 
+def test_upgrade_moves_a_folder_on_from_a_commit_no_remote_has_to_a_commit_that_descends_from_it(ready):
+    # Two upgrades in a row from one clone. The first leaves lib/shared at the clone's commit, which no remote has.
+    # The clone's next commit descends from it, so the second upgrade leaves nothing behind, and moves the folder.
+    project = ready.project
+    copy = project / "lib" / "dep" / "lib" / "shared"
+    git(copy, "switch", "-q", "-c", "work")
+    a_commit_in(copy, "shared work")
+    assert typed(project, "git dep upgrade shared --from lib/dep/lib/shared").returncode == 0
+    newer = a_commit_in(copy, "shared more work")
+
+    done = typed(project, "git dep upgrade shared --from lib/dep/lib/shared")
+
+    assert done.returncode == 0, done.stderr
+    assert (head(project / "lib" / "shared"), recorded(project, "lib/shared")) == (newer, newer)
+
+
+def test_upgrade_moves_a_folder_beneath_on_from_a_commit_no_remote_has_to_a_commit_that_descends_from_it(ready):
+    # lib/tool/lib/deep holds two commits that no remote has, the second made on the first, and is at the first.
+    # Tool's new version records the second. The first stays reachable from it, so the upgrade moves both folders.
+    project = ready.project
+    deep = project / "lib" / "tool" / "lib" / "deep"
+    held = a_commit_in(deep, "deep work")
+    descendant = a_commit_in(deep, "deep more work")
+    git(deep, "checkout", "-q", held)
+    tool_seed = ready.seed("tool")
+    git(tool_seed / "lib" / "deep", "fetch", "-q", str(deep), descendant)
+    git(tool_seed / "lib" / "deep", "checkout", "-q", descendant)
+    version = commit(tool_seed, "tool t3")
+
+    done = typed(project, f"git dep upgrade tool {version}")
+
+    assert done.returncode == 0, done.stderr
+    assert (head(project / "lib" / "tool"), head(deep)) == (version, descendant)
+
+
+def test_upgrade_names_a_commit_left_behind_and_a_commit_missing_in_the_same_folder_beneath(ready):
+    # lib/tool/lib/deep is at a commit that no remote has, made in it. Tool's new version records another commit
+    # that no remote has, which only a teammate's computer holds. The run names both, and nothing is moved.
+    project = ready.project
+    held = a_commit_in(project / "lib" / "tool" / "lib" / "deep", "deep work")
+    stray = a_commit_in(ready.seed("tool") / "lib" / "deep", "deep on no remote")
+    version = commit(ready.seed("tool"), "tool t3")
+    git(project / "lib" / "tool", "fetch", "-q", "--no-recurse-submodules", "origin")
+    before = state(project)
+
+    stopped = typed(project, f"git dep upgrade tool {version}")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-3:] == [
+        f"lib/tool/lib/deep: its commit {held[:10]} is on no branch and on no remote. "
+        "To put it on a branch: git -C lib/tool/lib/deep switch -c <branch>",
+        f"lib/tool/lib/deep has no commit {stray[:10]}, after the fetch from its remote. "
+        f"lib/tool at {version[:10]} records it.",
+        "lib/tool is not moved, and nothing is staged.",
+    ]
+    assert state(project) == before
+
+
 def test_upgrade_from_a_copy_in_the_tree_takes_a_commit_no_remote_has(ready):
     # Work in lib/dep/lib/shared, the copy of shared that lib/dep holds, is committed and not pushed. Typed with
     # the commit's short hash and that copy as --from, the upgrade finds the commit in the copy, fetches it from
@@ -476,6 +535,27 @@ def test_upgrade_from_a_clone_takes_a_commit_beneath_that_clone_lacks_from_the_r
     assert done.returncode == 0, done.stderr
     assert f"$ git -C lib/tool/lib/deep fetch --no-recurse-submodules origin {newer_deep}" in printed(done)
     assert head(project / "lib" / "tool" / "lib" / "deep") == newer_deep
+
+
+def test_upgrade_from_a_clone_names_the_folder_of_that_clone_that_lacks_a_commit_beneath(ready):
+    # The clone of tool records, for lib/deep, a commit that only a teammate's computer has. Neither the clone's
+    # lib/deep, which is not checked out, nor deep's remote has it. The line names both places looked in.
+    project = ready.project
+    stray = a_commit_in(ready.seed("deep"), "deep on no remote")
+    clone = ready.root / "work-tool"
+    git(ready.root, "clone", "-q", str(ready.remote("tool")), str(clone))
+    git(clone, "update-index", "--cacheinfo", f"160000,{stray},lib/deep")
+    git(clone, "commit", "-qm", "tool work")
+    version = head(clone)
+
+    stopped = typed(project, f"git dep upgrade tool {version[:10]} --from {shlex.quote(str(clone))}")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-2:] == [
+        f"lib/tool/lib/deep has no commit {stray[:10]}, after the fetch from its remote. "
+        f"lib/tool at {version[:10]} records it. {clone / 'lib' / 'deep'} does not have it either.",
+        "lib/tool is not moved, and nothing is staged.",
+    ]
 
 
 def test_upgrade_from_a_clone_that_lacks_the_version_stops_before_it_moves_anything(ready):

@@ -319,9 +319,10 @@ git add lib/<name>
 `git dep upgrade <name> [<version>] --from <folder>` for a commit that only this computer has. It runs the
 commands above, then writes the settings. It differs from them in these ways:
 
-- It stops, before it fetches or moves anything, where the folder or a folder beneath it is on no branch, at
-  a commit that no branch and no remote has. It names the folder and the command that puts the commit on a
-  branch.
+- It stops, before it moves anything, where the folder or a folder beneath it is on no branch, at a commit
+  that no branch and no remote has. It names the folder and the command that puts the commit on a branch. A
+  folder that the new version moves to a commit that descends from that one is moved: the commit stays
+  reachable. So a second upgrade from the same `--from` clone moves the folder on from the first one's commit.
 - Without `--from`, it stops where `<version>` names a branch of the folder's own, and names the command for
   the remote's branch. It stops where the folder has no tag and no commit of that name after the fetch. It then
   names each other copy of the dependency in the tree that has one, with the command that takes it from there.

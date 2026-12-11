@@ -140,10 +140,12 @@ class Repository:
         found = self.read("-C", path, "symbolic-ref", "--quiet", "--short", "HEAD")
         return found.stdout.strip() if found.returncode == 0 else None
 
-    def on_no_branch_or_remote(self, path: str) -> bool:
+    def on_no_branch_or_remote(self, path: str, moved_to: str | None = None) -> bool:
         """Whether the folder's commit is on no branch and on no remote: an update that moves the folder leaves
-        such a commit reachable from git's reflog alone."""
-        return bool(self.ask("-C", path, "rev-list", "-n", "1", "HEAD", "--not", "--branches", "--remotes"))
+        such a commit reachable from git's reflog alone. The commit the folder is moved to, `moved_to`, keeps it
+        reachable where the folder holds that commit and it descends from the folder's."""
+        kept_by = [moved_to] if moved_to is not None and self.has(path, moved_to) else []
+        return bool(self.ask("-C", path, "rev-list", "-n", "1", "HEAD", "--not", "--branches", "--remotes", *kept_by))
 
     def listed(self, parent: str, commit: str | None = None) -> list[Folder]:
         """The dependency folders the repository at `parent` lists in its .gitmodules, in the order of their
@@ -267,22 +269,23 @@ def refuse_submodule_recurse(repository: Repository, folders: list[Folder]) -> N
         raise Stopped(lines)
 
 
-def refuse_a_commit_that_would_be_left_behind(repository: Repository, folders: list[Folder]) -> None:
-    """Stop where a folder that is on no branch is at a commit that no branch and no remote has. git's update
-    moves a folder whatever it holds, and would leave that commit reachable from git's reflog alone."""
+def commits_left_behind(repository: Repository, folders: list[Folder], moved_to: dict[str, str]) -> list[str]:
+    """A line for each folder that is on no branch, at a commit that no branch and no remote has, and that the
+    commit it is moved to does not descend from. `moved_to` holds that commit for each folder where the caller
+    knows it. git's update moves a folder whatever it holds, and would leave such a commit reachable from git's
+    reflog alone."""
     lines = []
     for folder in folders:
         path = folder.path
         if not repository.checked_out(path) or repository.branch(path) is not None:
             continue
-        if repository.on_no_branch_or_remote(path):
+        if repository.on_no_branch_or_remote(path, moved_to.get(path)):
             have = repository.ask("-C", path, "rev-parse", "HEAD")
             lines.append(
                 f"{path}: its commit {have[:10]} is on no branch and on no remote. "
                 f"To put it on a branch: git -C {path} switch -c <branch>"
             )
-    if lines:
-        raise Stopped(lines)
+    return lines
 
 
 def holds_a_branch(repository: Repository, path: str) -> bool:
@@ -375,7 +378,11 @@ def update(repository: Repository) -> int:
     with the checks that keep work. It puts back a folder that was moved on purpose and not staged."""
     folders = repository.folders()
     refuse_submodule_recurse(repository, folders)
-    refuse_a_commit_that_would_be_left_behind(repository, folders)
+    # The commit a folder is moved to is not read here: a folder beneath goes to what the folder above it records
+    # once that one has moved.
+    left_behind = commits_left_behind(repository, folders, {})
+    if left_behind:
+        raise Stopped(left_behind)
     move(repository)
     write_the_settings(repository)
     return name_what_is_not_checked_out(repository)
@@ -442,15 +449,19 @@ def seen_from(folder: str, there: str) -> str:
     return there if os.path.isabs(there) else os.path.relpath(there, folder)
 
 
-def fetch_the_commits_beneath(repository: Repository, path: str, commit: str, source: str | None) -> list[str]:
+def fetch_the_commits_beneath(
+    repository: Repository, path: str, commit: str, source: str | None
+) -> tuple[list[Folder], list[str]]:
     """Fetch, into each folder beneath `path` at every depth, the commit that `commit` records for it, where the
     folder lacks it. It is fetched by its full hash: from the matching folder of the clone at `source` where that
-    holds it, otherwise from the folder's remote. Returns a line for each commit still missing.
+    holds it, otherwise from the folder's remote. Returns each folder looked at, with the commit recorded for it,
+    and a line for each such commit still missing. The folders beneath one that lacks its commit are not looked at.
 
     git's own update after the checkout fetches such a commit from the remote alone, and where the remote lacks
     it, stops with `path` moved and nothing staged. A folder that is not checked out is cloned by that update,
     and one that is on a branch stays where it is, so neither is looked at. Each fetch leaves the folders beneath
     alone: git's own look beneath fetches from their remotes alone."""
+    looked_at = []
     missing = []
     for beneath in repository.listed(path, commit):
         if (
@@ -459,6 +470,7 @@ def fetch_the_commits_beneath(repository: Repository, path: str, commit: str, so
             or repository.branch(beneath.path) is not None
         ):
             continue
+        looked_at.append(beneath)
         there = None if source is None else os.path.join(source, beneath.inside)
         if not repository.has(beneath.path, beneath.recorded):
             if there is not None and repository.checked_out(there) and repository.has(there, beneath.recorded):
@@ -468,14 +480,16 @@ def fetch_the_commits_beneath(repository: Repository, path: str, commit: str, so
                 # Where the remote lacks the commit, git says so, and the line below names the folder.
                 repository.attempt("-C", beneath.path, "fetch", "--no-recurse-submodules", "origin", beneath.recorded)
         if repository.has(beneath.path, beneath.recorded):
-            missing.extend(fetch_the_commits_beneath(repository, beneath.path, beneath.recorded, there))
+            further, further_missing = fetch_the_commits_beneath(repository, beneath.path, beneath.recorded, there)
+            looked_at.extend(further)
+            missing.extend(further_missing)
         else:
             line = (
                 f"{beneath.path} has no commit {beneath.recorded[:10]}, after the fetch from its remote. "
                 f"{path} at {commit[:10]} records it."
             )
             missing.append(line if there is None else f"{line} {there} does not have it either.")
-    return missing
+    return looked_at, missing
 
 
 def upgrade(repository: Repository, name: str, version: str | None, source: str | None) -> int:
@@ -523,7 +537,6 @@ def upgrade(repository: Repository, name: str, version: str | None, source: str 
                 ]
             )
         wanted = version
-    refuse_a_commit_that_would_be_left_behind(repository, [folder, *repository.folders(path)])
     repository.run("-C", path, "fetch", "--tags")
     commit = repository.ask("-C", source or path, "rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
     # git answers the checkout of a name it does not have with `--detach does not take a path argument`.
@@ -550,9 +563,11 @@ def upgrade(repository: Repository, name: str, version: str | None, source: str 
                 flush=True,
             )
         repository.run("-C", path, "fetch", "--no-recurse-submodules", seen_from(path, source), commit)
-    missing = fetch_the_commits_beneath(repository, path, commit, source)
-    if missing:
-        raise Stopped([*missing, f"{path} is not moved, and nothing is staged."])
+    looked_at, missing = fetch_the_commits_beneath(repository, path, commit, source)
+    moved_to = {path: commit, **{beneath.path: beneath.recorded for beneath in looked_at}}
+    stops = [*commits_left_behind(repository, [folder, *repository.folders(path)], moved_to), *missing]
+    if stops:
+        raise Stopped([*stops, f"{path} is not moved, and nothing is staged."])
     repository.run("-C", path, "checkout", "--detach", wanted if source is None else commit)
     move(repository, path)
     repository.run("add", path)
