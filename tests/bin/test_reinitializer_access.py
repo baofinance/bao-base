@@ -180,9 +180,7 @@ def test_only_src_is_read(tmp_path):
 def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess:
     """Run bin/reinitializer-access in a repository holding `files`."""
     root = repository(tmp_path / "repository", files)
-    return subprocess.run(
-        [sys.executable, str(BIN / "reinitializer-access")], cwd=root, capture_output=True, text=True
-    )
+    return subprocess.run([sys.executable, str(BIN / "reinitializer-access")], cwd=root, capture_output=True, text=True)
 
 
 def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp_path):
@@ -198,9 +196,9 @@ def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp
     )
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert " ✘  src/Token.sol:6: initializeFees is a reinitializer with no access check" in result.stdout.splitlines(), (
-        result.stdout + result.stderr
-    )
+    assert (
+        " ✘  src/Token.sol:6: initializeFees is a reinitializer with no access check" in result.stdout.splitlines()
+    ), result.stdout + result.stderr
 
 
 def test_the_command_passes_a_repository_whose_reinitializers_are_all_checked(tmp_path):

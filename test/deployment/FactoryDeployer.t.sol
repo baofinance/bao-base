@@ -674,6 +674,10 @@ contract DefaultPersistenceDeployer is FactoryDeployer {
         return _stateFileWrite();
     }
 
+    function sourceCommit() external view returns (string memory) {
+        return _sourceCommit();
+    }
+
     function shouldPersistState() external pure returns (bool) {
         return _shouldPersistState();
     }
@@ -726,6 +730,12 @@ contract FactoryDeployerPersistenceTest is BaoTest {
         // sets the variable, so reading it fails, naming the variable read
         vm.expectRevert(bytes('vm.envString: environment variable "DEPLOY_STATE_FILE_WRITE" not found'));
         deployer.stateFileWrite();
+    }
+
+    function test_sourceCommit_withTheVariableUnset_isEmpty() public view {
+        // by default the commit recorded is the one DEPLOY_SOURCE_COMMIT names, which run-script sets, and "" names
+        // none. No test sets the variable, so a deploy run outside run-script records no commit
+        assertEq(deployer.sourceCommit(), "");
     }
 
     function test_saveState_writesToFile() public {

@@ -1,18 +1,5 @@
 # regression: better=lower abs=500 rel=0.001 display={:.3e} ratchet=on
 
-script/deployment/UUPSProxyDeployStub.sol:UUPSProxyDeployStub
-| function name    |    max |   display |
-|------------------|--------|-----------|
-| owner            |    238 | 2.380e+02 |
-| proxiableUUID    |    187 | 1.870e+02 |
-| upgradeTo        |  44050 | 4.405e+04 |
-| upgradeToAndCall | 100515 | 1.005e+05 |
-
-src/BaoERC1967Proxy.sol:BaoERC1967Proxy
-| function name   |    max |   display |
-|-----------------|--------|-----------|
-| fallback        | 191497 | 1.915e+05 |
-
 src/HarborPauser_v1.sol:HarborPauser_v1
 | function name     |   max |   display |
 |-------------------|-------|-----------|
@@ -58,6 +45,11 @@ src/Stem_v1.sol:Stem_v1
 | owner                     |   334 | 3.340e+02 |
 | proxiableUUID             |   325 | 3.250e+02 |
 | upgradeToAndCall          |  8896 | 8.896e+03 |
+
+test/mocks/ERC1967ProxyLeftUninitialized.sol:ERC1967ProxyLeftUninitialized
+| function name   |    max |   display |
+|-----------------|--------|-----------|
+| fallback        | 191497 | 1.915e+05 |
 
 test/mocks/MintableBurnableERC20_v2_Reinit.sol:MintableBurnableERC20_v2_Reinit
 | function name     |    max |   display |

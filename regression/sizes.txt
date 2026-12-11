@@ -1,6 +1,5 @@
 | Contract                       |   Runtime Size (B) |   Runtime Margin (B) |   Initcode Size (B) |   Deploy Gas |   Deploy Cost ($) |
 |--------------------------------|--------------------|----------------------|---------------------|--------------|-------------------|
-| BaoERC1967Proxy                |                163 |               24,413 |                 923 |       41,830 |              4.18 |
 | Deployed                       |                408 |               24,168 |                 460 |       86,200 |              8.62 |
 | DerivedBaoOwnable              |                874 |               23,702 |                 902 |      183,820 |             18.38 |
 | DerivedBaoOwnableRoles         |              1,757 |               22,819 |               1,799 |      369,390 |             36.94 |
@@ -19,7 +18,6 @@
 | MintableBurnableERC20_v1       |              8,036 |               16,540 |               8,285 |    1,690,050 |            169.00 |
 | MintableBurnableERC20_v2       |              8,208 |               16,368 |               8,457 |    1,726,170 |            172.62 |
 | Stem_v1                        |              1,973 |               22,603 |               2,333 |      417,930 |             41.79 |
-| UUPSProxyDeployStub            |                940 |               23,636 |               1,027 |      198,270 |             19.83 |
 | _BaoOwnableRoles_              |              1,219 |               23,357 |               1,247 |      256,270 |             25.63 |
 | _BaoOwnableTransferrableRoles_ |              1,961 |               22,615 |               1,989 |      412,090 |             41.21 |
 | _BaoOwnableTransferrable_      |              1,381 |               23,195 |               1,409 |      290,290 |             29.03 |

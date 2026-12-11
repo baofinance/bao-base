@@ -24,6 +24,67 @@ contract ReportingHarness is DeployReporting {
     }
 }
 
+/// @notice Exposes each report method, and answers the predicate with false after a call to `reportingAsked()`, so a
+///         test sees each time a report asks whether to speak.
+contract ReportingSpy is DeployReporting {
+    /// @notice Does nothing: a test expects the call itself.
+    function reportingAsked() external pure {}
+
+    function _shouldReport() internal view override returns (bool) {
+        ReportingSpy(address(this)).reportingAsked();
+        return false;
+    }
+
+    function reportRun(string memory what, string memory saltPrefix_, string memory network) external view {
+        _reportRun(what, saltPrefix_, network);
+    }
+
+    function reportRunComplete(string memory what) external view {
+        _reportRunComplete(what);
+    }
+
+    function reportSection(string memory title) external view {
+        _reportSection(title);
+    }
+
+    function reportContract(string memory key) external view {
+        _reportContract(key);
+    }
+
+    function reportImplementation(address implementation) external view {
+        _reportImplementation(implementation);
+    }
+
+    function reportProxy(address proxy) external view {
+        _reportProxy(proxy);
+    }
+
+    function reportDetail(string memory label, address value) external view {
+        _reportDetail(label, value);
+    }
+
+    function reportOwnershipTransfer(string memory salt, string memory ownerLabel, bool alreadyOwned) external view {
+        _reportOwnershipTransfer(salt, ownerLabel, alreadyOwned);
+    }
+
+    function reportNoTransactions(
+        uint256 executed,
+        uint256 awaiting,
+        bool executesHere,
+        string memory executor
+    ) external view {
+        _reportNoTransactions(executed, awaiting, executesHere, executor);
+    }
+
+    function reportBatchSaved(string memory path, uint256 count) external view {
+        _reportBatchSaved(path, count);
+    }
+
+    function reportExecuting(string memory description) external view {
+        _reportExecuting(description);
+    }
+}
+
 /// @notice The text an operator reads, for each report whose wording depends on its arguments.
 contract DeployReportingTest is BaoTest {
     ReportingHarness internal reporting;
@@ -92,5 +153,81 @@ contract DeployReportingTest is BaoTest {
             reporting.ownershipTransferMessage("bao_v1::minter", "multisig", true),
             "        bao_v1::minter -> multisig (already owned)"
         );
+    }
+}
+
+/// @notice Each report method asks the predicate before it prints, so a deploy is silent wherever the predicate says
+///         so. A test cannot read console output, so each test shows the question asked, once, and not what is printed.
+contract DeployReportingPredicateTest is BaoTest {
+    ReportingSpy internal spy;
+
+    function setUp() public {
+        spy = new ReportingSpy();
+    }
+
+    function test_reportRun_asksWhetherToReport() public {
+        // the run's announcement asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportRun("Minter Contracts", "bao_v1", "mainnet");
+    }
+
+    function test_reportRunComplete_asksWhetherToReport() public {
+        // the run's closing line asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportRunComplete("Minter Contracts");
+    }
+
+    function test_reportSection_asksWhetherToReport() public {
+        // a stage's heading asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportSection("Ownership");
+    }
+
+    function test_reportContract_asksWhetherToReport() public {
+        // a contract's name asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportContract("minter");
+    }
+
+    function test_reportImplementation_asksWhetherToReport() public {
+        // an implementation's address asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportImplementation(address(0x1));
+    }
+
+    function test_reportProxy_asksWhetherToReport() public {
+        // a proxy's address asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportProxy(address(0x2));
+    }
+
+    function test_reportDetail_asksWhetherToReport() public {
+        // a labelled detail asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportDetail("Market:", address(0x3));
+    }
+
+    function test_reportOwnershipTransfer_asksWhetherToReport() public {
+        // an ownership handover asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportOwnershipTransfer("bao_v1::minter", "multisig", false);
+    }
+
+    function test_reportNoTransactions_asksWhetherToReport() public {
+        // an empty flush asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportNoTransactions(1, 2, true, "deployer");
+    }
+
+    function test_reportBatchSaved_asksWhetherToReport() public {
+        // a saved batch asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportBatchSaved("batches/0.json", 3);
+    }
+
+    function test_reportExecuting_asksWhetherToReport() public {
+        // a transaction as it executes asks the predicate whether to speak, once
+        vm.expectCall(address(spy), abi.encodeCall(ReportingSpy.reportingAsked, ()), 1);
+        spy.reportExecuting("upgrade the minter");
     }
 }

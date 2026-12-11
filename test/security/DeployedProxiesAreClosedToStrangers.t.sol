@@ -164,11 +164,7 @@ contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, Deplo
         ForwardingStranger(deployed.stranger).calledWithNoInterface();
 
         vm.expectRevert(
-            abi.encodeWithSelector(
-                StrangerCalledWithoutItsProxysInterface.selector,
-                deployed.proxy,
-                deployed.stranger
-            )
+            abi.encodeWithSelector(StrangerCalledWithoutItsProxysInterface.selector, deployed.proxy, deployed.stranger)
         );
         this.invariant_theCampaignCallsEachProxyThroughItsImplementationsFunctions();
     }

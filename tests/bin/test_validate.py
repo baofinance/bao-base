@@ -5,10 +5,12 @@ through bao-base's folder, and never as paths read from the folder it runs in.
 
 Each test runs validate through `run` in a small project in a temporary folder, outside bao-base. Every tool is the
 real one except npx, and forge where a test says so. validate runs OpenZeppelin upgrades-core through npx, and a
-folder with no node_modules of its own would download it. A stub `npx` first on PATH prints the report upgrades-core
-gives for a project with no upgradeable contracts.
+folder with no node_modules of its own would download it. A stub `npx` first on PATH records its arguments, prints
+the report the test gives it, and exits with the status the test gives it. By default it prints the report
+upgrades-core gives for a project with no upgradeable contracts, and succeeds.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -17,10 +19,23 @@ from pathlib import Path
 
 BAO_BASE = Path(__file__).resolve().parents[2]
 
+# What upgrades-core reports for a project with no upgradeable contracts.
+NO_UPGRADEABLE_CONTRACTS = "\nSUCCESS (0 upgradeable contracts detected, 0 passed, 0 failed)"
+
+
+def _report_passing(contract: str) -> str:
+    """What upgrades-core reports for a project with one upgradeable contract, `<source>:<Name>`, that passes: a line
+    with its mark, then the count, which upgrade-references compares with the lines."""
+    return f"✔  {contract}\n\nSUCCESS (1 upgradeable contract detected, 1 passed, 0 failed)"
+
+
 # Stands in for npx. It runs under this interpreter by its absolute path.
 STUB_NPX = """#!{interpreter}
-print()
-print("SUCCESS (0 upgradeable contracts detected, 0 passed, 0 failed)")
+import json, sys
+with open({arguments!r}, "w") as file:
+    json.dump(sys.argv[1:], file)
+print({report!r})
+sys.exit({status})
 """
 
 # Stands in for forge: runs the real one, then removes every storage layout from the build-info of validate's own
@@ -62,9 +77,17 @@ def _stub(folder: Path, name: str, text: str) -> None:
     path.chmod(0o755)
 
 
-def _validate(tmp_path: Path, stub: Path, files: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    """Run validate in `tmp_path/project`, a project with one plain contract and `files` (project-relative path to
-    text, written after the project's own), with `stub` first on PATH."""
+def _validate(
+    tmp_path: Path,
+    stub: Path,
+    files: dict[str, str] | None = None,
+    report: str = NO_UPGRADEABLE_CONTRACTS,
+    status: int = 0,
+    arguments: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess:
+    """Run validate with `arguments` in `tmp_path/project`, a project with one plain contract and `files`
+    (project-relative path to text, written after the project's own), with `stub` first on PATH. The stub npx prints
+    `report`, exits with `status`, and records its arguments in `tmp_path/npx-arguments.json`."""
     project = tmp_path / "project"
     (project / "src").mkdir(parents=True)
     (project / "script").mkdir()
@@ -74,14 +97,28 @@ def _validate(tmp_path: Path, stub: Path, files: dict[str, str] | None = None) -
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    _stub(stub, "npx", STUB_NPX.format(interpreter=sys.executable))
+    _stub(
+        stub,
+        "npx",
+        STUB_NPX.format(
+            interpreter=sys.executable,
+            arguments=str(tmp_path / "npx-arguments.json"),
+            report=report,
+            status=status,
+        ),
+    )
     return subprocess.run(
-        [str(BAO_BASE / "run"), "validate"],
+        [str(BAO_BASE / "run"), "validate", *arguments],
         cwd=project,
         env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"},
         capture_output=True,
         text=True,
     )
+
+
+def _solidity(body: str) -> str:
+    """A Solidity file: the licence and the pinned pragma every test file opens with, then `body`."""
+    return f"// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n{body}"
 
 
 def test_validate_passes_in_a_project_that_uses_bao_base(tmp_path):
@@ -106,9 +143,8 @@ def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):
     # imports run one way: validate fails a project whose script/ imports from its test/ folder, naming the import
     files = {
         "foundry.toml": '[profile.default]\nremappings = ["@project-test/=test/"]\n',
-        "test/Helper.sol": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\ncontract Helper {}\n",
-        "script/Uses.sol": (
-            "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n"
+        "test/Helper.sol": _solidity("contract Helper {}\n"),
+        "script/Uses.sol": _solidity(
             'import {Helper} from "@project-test/Helper.sol";\n\ncontract Uses is Helper {}\n'
         ),
     }
@@ -119,4 +155,174 @@ def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):
     assert (
         ' ✘  script/Uses.sol:4: imports "@project-test/Helper.sol", which is test/Helper.sol, in a test/ folder'
         in result.stdout.splitlines()
+    ), result.stdout + result.stderr
+
+
+def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path):
+    # a reinitializer runs once, for whoever calls it first: validate fails one with no access check, naming it
+    files = {
+        "src/Reinitializable.sol": _solidity(
+            "contract Reinitializable {\n"
+            "    modifier reinitializer(uint64 version) {\n"
+            "        require(version > 1);\n"
+            "        _;\n"
+            "    }\n"
+            "\n"
+            "    function initializeAgain() external reinitializer(2) {}\n"
+            "}\n"
+        ),
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        " ✘  src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check"
+        in result.stdout.splitlines()
+    ), result.stdout + result.stderr
+
+
+def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):
+    # upgrades-core reads validate's own build, with lib/ and test/ excluded, then whatever the caller gave validate
+    result = _validate(tmp_path, tmp_path / "stub", arguments=("--contract", "Plain"))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((tmp_path / "npx-arguments.json").read_text()) == [
+        "@openzeppelin/upgrades-core",
+        "validate",
+        "out/_validate/build-info",
+        "--exclude",
+        "lib/**",
+        "--exclude",
+        "test/**",
+        "--contract",
+        "Plain",
+    ]
+
+
+def test_validate_stops_when_upgrades_core_fails(tmp_path):
+    # a failing upgrades-core stops validate with its message, and no later step runs
+    result = _validate(tmp_path, tmp_path / "stub", status=1)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "OpenZeppelin upgrades-core validate failed" in output, output
+    assert "checking source file conventions..." not in output, output
+
+
+def test_validate_refuses_root_storage_in_src(tmp_path):
+    # a production implementation keeps its storage in namespaces: a contract in src/ that upgrades-core reports, with
+    # a variable at the root, fails with the variable named
+    files = {"src/Rooted.sol": _solidity("contract Rooted {\n    uint256 public total;\n}\n")}
+
+    result = _validate(tmp_path, tmp_path / "stub", files, report=_report_passing("src/Rooted.sol:Rooted"))
+
+    lines = result.stdout.splitlines()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ERROR: Root storage in src/Rooted.sol:Rooted:" in lines, result.stdout + result.stderr
+    assert "  total slot 0 offset 0" in lines, result.stdout + result.stderr
+
+
+def test_validate_refuses_a_constructor_that_writes_storage(tmp_path):
+    # a proxy never runs its implementation's constructor: a contract in src/ that inherits nothing may write nothing
+    # there
+    files = {
+        "src/Writes.sol": _solidity(
+            "contract Writes {\n"
+            "    constructor() {\n"
+            "        assembly {\n"
+            "            sstore(0x1234, 1)\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        ),
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files, report=_report_passing("src/Writes.sol:Writes"))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "ERROR: Constructor performs 1 SSTORE(s) in src/Writes.sol:Writes"
+        " (does not inherit Initializable, so must write no storage)" in result.stdout.splitlines()
+    ), result.stdout + result.stderr
+
+
+def test_validate_refuses_a_file_not_named_after_its_contract(tmp_path):
+    # a file in src/ is named after the first contract or library it declares
+    files = {"src/Misnamed.sol": _solidity("contract Other {}\n")}
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert " ✘  src/Misnamed.sol: filename 'Misnamed' does not match 'Other'" in result.stdout.splitlines(), (
+        result.stdout + result.stderr
+    )
+
+
+def test_validate_refuses_a_bare_import(tmp_path):
+    # a bare src/ path gives a type a second identity when another repository compiles the file
+    files = {"script/Uses.sol": _solidity('import {Plain} from "src/Plain.sol";\n\ncontract Uses is Plain {}\n')}
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert ' ✘  script/Uses.sol: bare import: 4:import {Plain} from "src/Plain.sol";' in result.stdout.splitlines(), (
+        result.stdout + result.stderr
+    )
+
+
+def test_validate_refuses_a_relative_import(tmp_path):
+    # an import names its file through a remapped prefix, never relative to the importing file
+    files = {"script/Uses.sol": _solidity('import {Plain} from "../src/Plain.sol";\n\ncontract Uses is Plain {}\n')}
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        ' ✘  script/Uses.sol: relative import: 4:import {Plain} from "../src/Plain.sol";' in result.stdout.splitlines()
+    ), result.stdout + result.stderr
+
+
+def test_validate_refuses_vm_setenv_in_a_test(tmp_path):
+    # vm.setEnv changes the variable for every test running at the time
+    files = {
+        "test/SetsAVariable.t.sol": _solidity(
+            'contract SetsAVariable {\n    function setUp() public {\n        vm.setEnv("NAME", "value");\n    }\n}\n'
+        ),
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        ' ✘  test/SetsAVariable.t.sol: vm.setEnv: 6:        vm.setEnv("NAME", "value");' in result.stdout.splitlines()
+    ), result.stdout + result.stderr
+
+
+def test_validate_refuses_an_unknown_check_in_its_ignore_file(tmp_path):
+    # an ignore file validate cannot read stops it before the build
+    files = {".validate-ignore": "nonsense src/Plain.sol\n"}
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    lines = result.stderr.splitlines()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        ".validate-ignore:1: unknown check 'nonsense' (valid: naming pragma storage upgrades bare-imports"
+        " relative-imports test-setenv broadcast-scope)" in lines
+    ), result.stdout + result.stderr
+    assert "ERROR: .validate-ignore has errors — fix them before continuing" in lines, result.stdout + result.stderr
+    assert not (tmp_path / "project" / "out" / "_validate").exists()
+
+
+def test_validate_refuses_a_stale_ignore_entry(tmp_path):
+    # an exemption for a file that passes its check is stale, and fails, so the ignore file holds no dead entry
+    files = {".validate-ignore": "naming src/Plain.sol\n"}
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        ' ✘  stale .validate-ignore entry: naming "src/Plain.sol" — check passes, remove from .validate-ignore'
+        in result.stdout
     ), result.stdout + result.stderr

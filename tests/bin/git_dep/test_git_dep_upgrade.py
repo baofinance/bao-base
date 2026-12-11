@@ -603,7 +603,9 @@ def test_upgrade_names_no_folder_of_another_repository_that_has_the_version(read
     stopped = typed(project, "git dep upgrade shared v1")
 
     assert stopped.returncode == 1
-    assert stopped.stderr.splitlines()[-1] == "lib/shared has no tag or commit named v1, after the fetch from its remote."
+    assert (
+        stopped.stderr.splitlines()[-1] == "lib/shared has no tag or commit named v1, after the fetch from its remote."
+    )
     assert not [line for line in stopped.stderr.splitlines() if " has it. " in line]
 
 

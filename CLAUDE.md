@@ -117,8 +117,8 @@ Supply one at the end of each batch, in a fenced block. It jogs the memory; the 
   blank line, then a bullet per change.
 - **Source changes first.** Tests and docs that support a source change need no line. A commit of only
   tests or docs says what they now check or describe.
-- **No rationale**, no evidence that it works, no plan references or test names, and no attribution (no
-  `Co-Authored-By:`, no "Generated with"), in commit messages and PR descriptions alike.
+- **No rationale**, no evidence that it works, no plan references, test names or a document's section numbers,
+  and no attribution (no `Co-Authored-By:`, no "Generated with"), in commit messages and PR descriptions alike.
 
 Reasoning, options and evidence go in the plan, the PR description and the report.
 

@@ -146,8 +146,8 @@ env -u VIRTUAL_ENV "${UV_RUN_CMD[@]}" || python_status=$?
 # regression" and "the tooling broke" - so no message is invented here; whatever the script wrote to
 # stderr is the report. uv and python already say so themselves when they cannot start something.
 #
-# `( exit N )` rather than `return`/`exit`, because run-python is BOTH sourced (run:144,
-# regression-of:35) and executed directly (validate:127,147, slither/run.sh:7,11): `return` is an
-# error when executed, and `exit` would kill the caller's shell when sourced. Setting the status via
+# `( exit N )` rather than `return`/`exit`, because run-python is BOTH sourced (by `run`) and
+# executed directly (by `ruff`, `slither/run.sh`, `ruff_runner.py` and `verify-audit.py`): `return` is
+# an error when executed, and `exit` would kill the caller's shell when sourced. Setting the status via
 # a subshell is the idiom bin/gas already uses and is correct either way.
 (exit "${python_status}")
