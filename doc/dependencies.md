@@ -289,17 +289,54 @@ git -C lib/<name> submodule update --init --recursive
 git add lib/<name>
 ```
 
-**As a command:** `git dep upgrade <name> <version>`, where `<version>` is a tag or a commit, and
-`git dep upgrade <name>` for the newest commit of the branch the dependency follows. It runs the commands
-above, then writes the settings. It differs from them in these ways:
+To a commit that only this computer has, in another clone of the dependency: work that is not pushed yet, and
+that this repository has to be tested with. `<folder>` is the top folder of that clone, given whole, and
+`<commit>` is the commit's full hash:
+
+```
+git -C lib/<name> fetch --no-recurse-submodules <folder> <commit>
+git -C lib/<name> checkout --detach <commit>
+git -C lib/<name> submodule update --init --recursive
+git add lib/<name>
+```
+
+- Give the hash whole. git reads a short one as the name of a branch or a tag in `<folder>`, and finds none.
+- `--no-recurse-submodules` keeps the fetch to `lib/<name>`. Without it, git also fetches each commit that
+  `<commit>` records beneath, from the remote of the folder beneath. Where that remote lacks one, git ends with
+  status 1, though `<commit>` arrived.
+- Where `<commit>` records, beneath, a commit that only this computer has, fetch that one first, in the same
+  way, from the matching folder of the clone:
+  `git -C lib/<name>/lib/<inner> fetch --no-recurse-submodules <folder>/lib/<inner> <commit beneath>`.
+  Without it, the third command stops with `lib/<name>` moved and nothing staged.
+- Do not add `<folder>` to the dependency as a remote. git's push check accepts a commit that is on the
+  branches of any remote, so it would let this repository's commit be pushed while the dependency's commit is
+  on this computer alone.
+- Until the commit is pushed, `git dep status` names `lib/<name>`, and git's push check refuses to push this
+  repository's commit.
+
+**As a command:** `git dep upgrade <name> <version>`, where `<version>` is a tag or a commit,
+`git dep upgrade <name>` for the newest commit of the branch the dependency follows, and
+`git dep upgrade <name> [<version>] --from <folder>` for a commit that only this computer has. It runs the
+commands above, then writes the settings. It differs from them in these ways:
 
 - It stops, before it fetches or moves anything, where the folder or a folder beneath it is on no branch, at
   a commit that no branch and no remote has. It names the folder and the command that puts the commit on a
   branch.
-- It stops where `<version>` names a branch of the folder's own, and names the command for the remote's
-  branch. It stops where the folder has no tag and no commit of that name after the fetch.
+- Without `--from`, it stops where `<version>` names a branch of the folder's own, and names the command for
+  the remote's branch. It stops where the folder has no tag and no commit of that name after the fetch. It then
+  names each other copy of the dependency in the tree that has one, with the command that takes it from there.
+  A copy is a folder whose clone fetches from the same URL.
 - With no version, it stops for a dependency that has no `branch` line. git alone would move that one to the
-  newest commit of its remote's default branch.
+  newest commit of its remote's default branch. Otherwise its version is `origin/<branch>`, `<branch>` from
+  that line. It follows neither a `branch` line of `.` nor a branch set in `.git/config`.
+- Before it moves anything, it makes sure that each folder beneath, at every depth, holds the commit that the
+  new version records for it. A folder that lacks it fetches it by its full hash, from its remote. Where the
+  remote lacks it too, it stops with nothing moved or staged, and names the folder and the commit.
+- With `--from`, `<folder>` is the top folder of a clone, named from this repository's top folder or given
+  whole. `<version>` is read there, so a short hash, a tag or a branch of that clone serves. With no version,
+  it is the commit that clone is at: its uncommitted changes are not taken, and are named. The commit is
+  fetched from there on every run. A commit beneath is fetched from the matching folder of that clone where
+  that folder holds it, and otherwise from its remote.
 - It leaves the dependency's folder on no branch. It leaves a folder beneath it that is on a branch where it
   is, and names it.
 - Its last line says whether a commit is left to you. After it, it names a folder beneath the dependency that

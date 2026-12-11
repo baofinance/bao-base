@@ -109,17 +109,31 @@ class Repository:
             raise CommandFailed(found.returncode)
         return found.stdout.strip()
 
-    def run(self, *arguments: str, program: str = "git") -> None:
+    def attempt(self, *arguments: str, program: str = "git") -> int:
         """A command that changes something: printed as it is typed in the top folder, then run. It shows its
-        own output. A failure ends the command here, with its status."""
+        own output. Returns its status, for a caller that reports a failure itself."""
         typed = [program, *arguments]
         print("$ " + " ".join(shlex.quote(argument) for argument in typed), flush=True)
-        status = subprocess.run(typed, cwd=self.top, env=self.environment).returncode
+        return subprocess.run(typed, cwd=self.top, env=self.environment).returncode
+
+    def run(self, *arguments: str, program: str = "git") -> None:
+        """A command that changes something, printed and run as `attempt` does. A failure ends the command here,
+        with its status."""
+        status = self.attempt(*arguments, program=program)
         if status != 0:
             raise CommandFailed(status)
 
     def checked_out(self, path: str) -> bool:
         return (self.top / path / ".git").exists()
+
+    def has(self, path: str, commit: str) -> bool:
+        """Whether the repository of the folder at `path` holds the commit, whatever points at it."""
+        return self.read("-C", path, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0
+
+    def fetches_from(self, path: str) -> str:
+        """The URL the folder's clone fetches from, as git resolved it from .gitmodules. A trailing `/` or `.git`
+        is left out, so that two forms of one URL are equal."""
+        return self.ask("-C", path, "config", "--get", "remote.origin.url").rstrip("/").removesuffix(".git")
 
     def branch(self, path: str) -> str | None:
         """The branch the folder is on, or None when it is on none."""
@@ -131,28 +145,34 @@ class Repository:
         such a commit reachable from git's reflog alone."""
         return bool(self.ask("-C", path, "rev-list", "-n", "1", "HEAD", "--not", "--branches", "--remotes"))
 
-    def listed(self, parent: str) -> list[Folder]:
+    def listed(self, parent: str, commit: str | None = None) -> list[Folder]:
         """The dependency folders the repository at `parent` lists in its .gitmodules, in the order of their
-        paths. A repository with no .gitmodules lists none.
+        paths: as its folder holds them, or as `commit` records them, which the folder need not be at. A
+        repository with no .gitmodules lists none.
 
         git ignores an entry whose name is empty or has `..` in it: the repository it would keep under such a
         name is outside the folder it keeps dependencies in. Such an entry is no dependency here either."""
         at = ["-C", parent] if parent else []
-        entries = self.read(*at, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$")
+        gitmodules = ["--file", ".gitmodules"] if commit is None else ["--blob", f"{commit}:.gitmodules"]
+        entries = self.read(*at, "config", *gitmodules, "--get-regexp", r"^submodule\..*\.path$")
         found = []
         for line in entries.stdout.splitlines():
             key, _, inside = line.partition(" ")
             name = key[len("submodule.") : -len(".path")]
             if not name or ".." in re.split(r"[/\\]", name):
                 continue
-            staged = self.ask(*at, "ls-files", "--stage", "--", inside).split()
+            if commit is None:
+                staged = self.ask(*at, "ls-files", "--stage", "--", inside).split()
+                recorded = staged[1] if len(staged) > 1 else ""
+            else:
+                recorded = self.ask(*at, "rev-parse", "--verify", "--quiet", f"{commit}:{inside}")
             found.append(
                 Folder(
                     path=f"{parent}/{inside}" if parent else inside,
                     parent=parent,
                     name=name,
                     inside=inside,
-                    recorded=staged[1] if len(staged) > 1 else "",
+                    recorded=recorded,
                 )
             )
         return sorted(found, key=lambda folder: folder.path)
@@ -416,25 +436,81 @@ def add(repository: Repository, url: str, name: str | None, branch: str | None, 
     return name_what_is_not_checked_out(repository, path)
 
 
-def upgrade(repository: Repository, name: str, version: str | None) -> int:
+def seen_from(folder: str, there: str) -> str:
+    """The folder `there`, named from the top folder or given whole, as a git command typed with `-C folder`
+    reads it."""
+    return there if os.path.isabs(there) else os.path.relpath(there, folder)
+
+
+def fetch_the_commits_beneath(repository: Repository, path: str, commit: str, source: str | None) -> list[str]:
+    """Fetch, into each folder beneath `path` at every depth, the commit that `commit` records for it, where the
+    folder lacks it. It is fetched by its full hash: from the matching folder of the clone at `source` where that
+    holds it, otherwise from the folder's remote. Returns a line for each commit still missing.
+
+    git's own update after the checkout fetches such a commit from the remote alone, and where the remote lacks
+    it, stops with `path` moved and nothing staged. A folder that is not checked out is cloned by that update,
+    and one that is on a branch stays where it is, so neither is looked at. Each fetch leaves the folders beneath
+    alone: git's own look beneath fetches from their remotes alone."""
+    missing = []
+    for beneath in repository.listed(path, commit):
+        if (
+            not beneath.recorded
+            or not repository.checked_out(beneath.path)
+            or repository.branch(beneath.path) is not None
+        ):
+            continue
+        there = None if source is None else os.path.join(source, beneath.inside)
+        if not repository.has(beneath.path, beneath.recorded):
+            if there is not None and repository.checked_out(there) and repository.has(there, beneath.recorded):
+                from_there = seen_from(beneath.path, there)
+                repository.run("-C", beneath.path, "fetch", "--no-recurse-submodules", from_there, beneath.recorded)
+            else:
+                # Where the remote lacks the commit, git says so, and the line below names the folder.
+                repository.attempt("-C", beneath.path, "fetch", "--no-recurse-submodules", "origin", beneath.recorded)
+        if repository.has(beneath.path, beneath.recorded):
+            missing.extend(fetch_the_commits_beneath(repository, beneath.path, beneath.recorded, there))
+        else:
+            line = (
+                f"{beneath.path} has no commit {beneath.recorded[:10]}, after the fetch from its remote. "
+                f"{path} at {commit[:10]} records it."
+            )
+            missing.append(line if there is None else f"{line} {there} does not have it either.")
+    return missing
+
+
+def upgrade(repository: Repository, name: str, version: str | None, source: str | None) -> int:
     """Move a dependency to a version, or with no version to the newest commit of the branch it follows, bring
     the folders beneath it along and stage it, then write the settings: the cookbook's "Upgrade a dependency",
-    with the checks that keep work. It leaves the commit to the person."""
+    with the checks that keep work. Every commit the version records beneath is fetched before anything moves.
+
+    With `source`, the top folder of a clone on this computer, the version is read in that clone, or with no
+    version is the commit that clone is at, and it is fetched from there by its full hash, with the commits
+    beneath. It leaves the commit to the person."""
     folder = the_dependency(repository, name)
     path = folder.path
+    if source is not None:
+        source = os.path.normpath(source)
+        top_of_the_clone = repository.ask("-C", source, "rev-parse", "--show-toplevel")
+        if not top_of_the_clone or Path(top_of_the_clone).resolve() != (repository.top / source).resolve():
+            raise Misused(f"git dep upgrade: {source} is not the top folder of a clone.")
     refuse_submodule_recurse(repository, repository.folders())
     # A git command typed for a folder that is not checked out acts on the repository around it.
     if not repository.checked_out(path):
         raise Stopped([f"{path}: not checked out. To check it out: git submodule update --init --recursive -- {path}"])
-    if version is None:
+    if source is not None:
+        # The clone is where the person named the version, and its HEAD is the work it holds.
+        wanted = version or "HEAD"
+    elif version is None:
         # git alone moves a dependency that follows no branch to the newest commit of its remote's default one.
-        if not repository.ask("config", "--file", ".gitmodules", "--get", f"submodule.{folder.name}.branch"):
+        follows = repository.ask("config", "--file", ".gitmodules", "--get", f"submodule.{folder.name}.branch")
+        if not follows:
             raise Stopped(
                 [
                     f"{path} follows no branch: .gitmodules has no branch line for it. "
                     f"To move it to a version: git dep upgrade {path} <version>"
                 ]
             )
+        wanted = f"origin/{follows}"
     else:
         # A folder from a clone has a branch of its own, left at the remote's newest commit of that day. Its
         # name typed as the version would move the folder there, and not to the remote's newest commit.
@@ -446,15 +522,38 @@ def upgrade(repository: Repository, name: str, version: str | None) -> int:
                     f"commit. For the newest commit of the remote's branch: git dep upgrade {path} origin/{version}"
                 ]
             )
+        wanted = version
     refuse_a_commit_that_would_be_left_behind(repository, [folder, *repository.folders(path)])
-    if version is None:
-        repository.run("submodule", "update", "--remote", path)
-    else:
-        repository.run("-C", path, "fetch", "--tags")
-        # git answers the checkout of a name it does not have with `--detach does not take a path argument`.
-        if not repository.ask("-C", path, "rev-parse", "--verify", "--quiet", f"{version}^{{commit}}"):
-            raise Stopped([f"{path} has no tag or commit named {version}, after the fetch from its remote."])
-        repository.run("-C", path, "checkout", "--detach", version)
+    repository.run("-C", path, "fetch", "--tags")
+    commit = repository.ask("-C", source or path, "rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
+    # git answers the checkout of a name it does not have with `--detach does not take a path argument`.
+    if not commit and source is not None:
+        raise Stopped([f"{source} has no tag or commit named {wanted}."])
+    if not commit:
+        lines = [f"{path} has no tag or commit named {wanted}, after the fetch from its remote."]
+        # A copy of the dependency elsewhere in the tree can hold a version that is on this computer alone.
+        for copy in repository.folders() if version is not None else []:
+            if (
+                repository.checked_out(copy.path)
+                and repository.fetches_from(copy.path) == repository.fetches_from(path)
+                and repository.ask("-C", copy.path, "rev-parse", "--verify", "--quiet", f"{version}^{{commit}}")
+            ):
+                lines.append(
+                    f"{copy.path} has it. To take it from there: git dep upgrade {path} {version} --from {copy.path}"
+                )
+        raise Stopped(lines)
+    if source is not None:
+        # A fetch takes commits alone.
+        if version is None and repository.ask("-C", source, "status", "--porcelain"):
+            print(
+                f"{source}: uncommitted changes, which are not taken. To list: git -C {source} status --short",
+                flush=True,
+            )
+        repository.run("-C", path, "fetch", "--no-recurse-submodules", seen_from(path, source), commit)
+    missing = fetch_the_commits_beneath(repository, path, commit, source)
+    if missing:
+        raise Stopped([*missing, f"{path} is not moved, and nothing is staged."])
+    repository.run("-C", path, "checkout", "--detach", wanted if source is None else commit)
     move(repository, path)
     repository.run("add", path)
     write_the_settings(repository)
@@ -560,11 +659,18 @@ ADD_AT.add_argument("--branch", metavar="<branch>", help="the branch it follows:
 ADD_AT.add_argument("--tag", metavar="<tag>", help="the release tag it is put at: for a library")
 
 UPGRADE = typed_as(
-    "upgrade <name> [<version>]",
+    "upgrade <name> [<version>] [--from <folder>]",
     "move a dependency to a version, or to the newest commit of the branch it follows, and stage it",
 )
 UPGRADE.add_argument("name", metavar="<name>", help="the dependency: its folder, with or without lib/ in front")
 UPGRADE.add_argument("version", metavar="<version>", nargs="?", help="a tag or a commit")
+UPGRADE.add_argument(
+    "--from",
+    dest="source",
+    metavar="<folder>",
+    help="a clone on this computer that holds the version, with the commits beneath it: with no version, the "
+    "commit it is at",
+)
 
 REMOVE = typed_as(
     "remove <name>",
