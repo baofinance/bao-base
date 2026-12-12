@@ -2330,7 +2330,7 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
     found = {check.name: check.problems for check in doctor.build_checks(project, [], [], unused_files=False)}
 
     assert found["workflows copied from bao-base match their originals"] == []
-    assert found[".vscode/settings.json uses bao-base's ruff and taplo rules"] == []
+    assert found[".vscode/settings.json uses bao-base's Python environment, ruff and taplo rules"] == []
     assert found["ruff's settings extend bao-base's"] == []
     assert found[".claude/rules/bao-base links to bao-base's rules"] == []
     endpoints = "\n".join(found["every endpoint a fork names is in foundry.toml"])
@@ -2354,7 +2354,7 @@ def test_a_project_declaring_no_bao_base_is_told_so_by_each_check_that_compares_
 
     for name in (
         "workflows copied from bao-base match their originals",
-        ".vscode/settings.json uses bao-base's ruff and taplo rules",
+        ".vscode/settings.json uses bao-base's Python environment, ruff and taplo rules",
         "ruff's settings extend bao-base's",
         ".claude/rules/bao-base links to bao-base's rules",
     ):
@@ -2379,6 +2379,40 @@ def test_the_editor_settings_give_bao_bases_taplo_rules(tmp_path):
         ({key: rules}, []),
         ({}, [f'"{key}" is not set, but bao-base has {rules!r}']),
         ({key: other}, [f'"{key}" is {other!r}, but bao-base has {rules!r}']),
+    ):
+        _write_files(project, {".vscode/settings.json": json.dumps({**ruff, **setting})})
+        assert doctor.vscode_settings_problems(project, bao_base) == expected, setting
+
+
+# The editor's Python is bao-base's environment, the one bao-base's scripts run in, as its ruff is bao-base's ruff: a
+# project reaches it through lib/bao-base/. Each environment's python is a link to the one uv Python they all share, so
+# a project's own environment, on that same Python, does not pass for bao-base's.
+def test_the_editor_python_is_bao_bases_environment(tmp_path):
+    key = "python.defaultInterpreterPath"
+    project = tmp_path.resolve() / "project"
+    bao_base = project / "lib" / "bao-base"
+    _write_files(tmp_path / "uv-python", {"bin/python3": ""})
+    for environment in (bao_base / ".venv", project / ".venv"):
+        (environment / "bin").mkdir(parents=True)
+        (environment / "bin" / "python").symlink_to(tmp_path / "uv-python" / "bin" / "python3")
+    python = {"[python]": {"editor.defaultFormatter": "charliermarsh.ruff"}}
+    _write_files(
+        bao_base, {".vscode/settings.json": json.dumps({**python, "ruff.path": ["bin/ruff"], key: ".venv/bin/python"})}
+    )
+    ruff = {**python, "ruff.path": ["lib/bao-base/bin/ruff"]}
+    bao_bases = [str(bao_base / ".venv" / "bin" / "python")]
+    own = [str(project / ".venv" / "bin" / "python")]
+
+    for setting, expected in (
+        ({key: "lib/bao-base/.venv/bin/python"}, []),
+        ({}, [f"\"{key}\" is not set, but bao-base has '.venv/bin/python'"]),
+        (
+            {key: ".venv/bin/python"},
+            [
+                f"\"{key}\" is '.venv/bin/python', which leads to {own}. bao-base has '.venv/bin/python', which leads "
+                f"to {bao_bases}"
+            ],
+        ),
     ):
         _write_files(project, {".vscode/settings.json": json.dumps({**ruff, **setting})})
         assert doctor.vscode_settings_problems(project, bao_base) == expected, setting

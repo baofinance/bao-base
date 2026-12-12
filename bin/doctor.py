@@ -1264,14 +1264,28 @@ def unused_file_problems(repo_root: Path) -> list[str]:
 # The editor setting that gives Even Better TOML bao-base's taplo rules: an approved file keeps an entry a line
 TOML_RULES = "evenBetterToml.rules"
 
+# The editor setting that names the Python environment the editor reads: bao-base's, where bao-base's scripts run
+INTERPRETER = "python.defaultInterpreterPath"
+
+
+def _setting_paths(root: Path, key: str, value: str | list[str]) -> list[str]:
+    """The absolute paths an editor setting gives, each read from `root`. `ruff.path` lists paths, each followed through
+    every symlink, to the ruff that runs. `INTERPRETER` is one environment's python, a link to the uv Python that every
+    environment on the computer shares: only its folders are followed, so one environment's python does not pass for
+    another's."""
+    if key == INTERPRETER:
+        path = root / value
+        return [str(path.parent.resolve() / path.name)]
+    return [str((root / entry).resolve()) for entry in value]
+
 
 def vscode_settings_problems(repo_root: Path, bao_base_root: Path | None) -> list[str]:
-    """Check .vscode/settings.json wires the editor to bao-base's shared ruff and taplo rules, matching bao-base's own
-    canonical settings. ruff.path is a per-workspace path (a consumer's under `lib/bao-base/` vs bao-base's own) that
-    must RESOLVE to the same file; the [python] block, the other checked ruff.* settings (e.g. ruff.configuration) and
-    `TOML_RULES` are shared literals matched verbatim. The .vscode/settings.json of `bao_base_root`, the bao-base the
-    project has, is the source of truth: run inside bao-base the two are one file, so it compares against itself and
-    passes. Returns the mismatches, or [] when the settings are present and agree."""
+    """Check .vscode/settings.json wires the editor to bao-base's Python environment, shared ruff and taplo rules,
+    matching bao-base's own canonical settings. ruff.path and `INTERPRETER` are per-workspace paths (a consumer's under
+    `lib/bao-base/` vs bao-base's own) that must lead to the same file; the [python] block, the other checked ruff.*
+    settings (e.g. ruff.configuration) and `TOML_RULES` are shared literals matched verbatim. The .vscode/settings.json
+    of `bao_base_root`, the bao-base the project has, is the source of truth: run inside bao-base the two are one file,
+    so it compares against itself and passes. Returns the mismatches, or [] when the settings are present and agree."""
     if bao_base_root is None:
         return [
             "This repository is not bao-base and has no bao-base submodule, so there are no bao-base editor "
@@ -1303,21 +1317,19 @@ def vscode_settings_problems(repo_root: Path, bao_base_root: Path | None) -> lis
     if repo.get("[python]") != canonical.get("[python]"):
         problems.append(f'"[python]" is {repo.get("[python]")!r}, but bao-base has {canonical.get("[python]")!r}')
 
-    # ruff.path is a per-workspace path to the shared ruff, so compare it RESOLVED to an absolute path
-    # (a consumer reaches it via lib/bao-base/); the other checked ruff.* keys and the taplo rules are shared literals,
-    # compared verbatim. ruff.interpreter is the editor's own concern, not shared wiring — not checked.
-    resolved_keys = ("ruff.path",)
-    checked = [
-        name for name in canonical if (name.startswith("ruff.") and name != "ruff.interpreter") or name == TOML_RULES
-    ]
+    # ruff.path and the interpreter are per-workspace paths, so compare the absolute paths they lead to (a consumer
+    # reaches bao-base's through lib/bao-base/); the other checked ruff.* keys and the taplo rules are shared literals,
+    # compared verbatim.
+    path_keys = ("ruff.path", INTERPRETER)
+    checked = [name for name in canonical if name.startswith("ruff.") or name in (TOML_RULES, INTERPRETER)]
     for key in sorted(checked):
         canonical_value = canonical.get(key)
         repo_value = repo.get(key)
         if repo_value is None:
             problems.append(f'"{key}" is not set, but bao-base has {canonical_value!r}')
-        elif key in resolved_keys:
-            canonical_paths = [str((bao_base_root / entry).resolve()) for entry in canonical_value]
-            repo_paths = [str((repo_root / entry).resolve()) for entry in repo_value]
+        elif key in path_keys:
+            canonical_paths = _setting_paths(bao_base_root, key, canonical_value)
+            repo_paths = _setting_paths(repo_root, key, repo_value)
             if repo_paths != canonical_paths:
                 problems.append(
                     f'"{key}" is {repo_value!r}, which leads to {repo_paths}. bao-base has '
@@ -1929,11 +1941,13 @@ def build_checks(
         ),
         workflow_copy.check(repo_root, bao_base_root),
         Check(
-            ".vscode/settings.json uses bao-base's ruff and taplo rules",
+            ".vscode/settings.json uses bao-base's Python environment, ruff and taplo rules",
             "with a different ruff, or none, the editor formats and checks Python by different rules from CI. "
-            "Then the editor says a file is clean and CI says it is not. Without bao-base's taplo rules, the editor "
-            "puts each value of a check's approved file on a line of its own when it saves the file",
+            "Then the editor says a file is clean and CI says it is not. With another Python environment, the editor "
+            "reads other packages from the ones bao-base's scripts run with. Without bao-base's taplo rules, the "
+            "editor puts each value of a check's approved file on a line of its own when it saves the file",
             "CI fails on formatting in files the editor said were clean, and you find each one only after a push; "
+            "the editor reports imports as missing that the scripts find; "
             "a check refuses an approved file the editor saved",
             vscode_settings_problems(repo_root, bao_base_root),
         ),

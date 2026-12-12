@@ -235,6 +235,9 @@ design. Those belong in the commit message or the PR.
 
 ## Tools and environment
 
+### Supported platforms
+bao-base and the repositories that use it are developed on Linux and macOS. Windows is not supported.
+
 ### Run project scripts with `yarn`
 The `yarn` scripts in `package.json` apply the right config, filters, environment and flags; a tool run
 directly misses them. To reproduce CI, use the script CI uses.

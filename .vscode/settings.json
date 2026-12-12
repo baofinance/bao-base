@@ -7,9 +7,8 @@
     //   "source.organizeImports": "explicit"
     // }
   },
-  "ruff.interpreter": [
-    "./we-need-a-self-loading-wrapper-for/python"
-  ],
+  // bao-base's one environment, which `yarn setup` builds and every bao-base script runs in
+  "python.defaultInterpreterPath": ".venv/bin/python",
   "ruff.path": [
     "bin/ruff"
   ],

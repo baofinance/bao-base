@@ -169,7 +169,6 @@ runs:
       id: slither
 
     - name: Run Forge build, generating contract sizes reports into the regression folder - if they differ from the ones in the repo, they will be failed in the git-diffs step
-      if: runner.os != 'Windows' # TODO: for some reason, the sizes processing doesn't work on windows
       shell: bash
       run: |
         # generate contract sizes reports into the regression folder - if they differ from the ones in the repo, they will be failed in the git-diffs step
@@ -197,7 +196,6 @@ runs:
       id: lint-test
 
     - name: Run Forge tests - coverage
-      if: runner.os != 'Windows' # TODO: for some reason, the coverage processing doesn't work on windows
       shell: bash
       run: |
         # generate coverage reports into the regression folder - if they differ from the ones in the repo, they will be failed in the git-diffs step
@@ -207,7 +205,6 @@ runs:
       id: coverage
 
     - name: Run Forge tests - gas
-      if: runner.os != 'Windows' # TODO: for some reason, the gas processing doesn't work on windows
       shell: bash
       run: |
         # generate gas reports into the regression folder - if they differ from the ones in the repo, they will be failed in the git-diffs step
