@@ -19,6 +19,7 @@ import json5
 
 import check_approval
 import columns
+import made_here
 import workflow_copy
 from checks import Check, report
 from deployment_baselines import RECORD, OriginUnanswered, compare_with_origin, old_names, origin_tags, read_baselines
@@ -30,6 +31,7 @@ from submodule_state import (
     Facts,
     Here,
     at_record,
+    checked_out,
     condition,
     dated,
     declared_submodules,
@@ -272,27 +274,35 @@ def unpublished_commit_problems(repo_root: Path, here: Here | None = None) -> li
     """Commits a submodule is pointed to that no remote holds, as each clone knew its remote at its last
     fetch: for every submodule at every depth, judged in the repository that points to it. The version check
     passes when the folder has the commit pointed to, even when only this computer has that commit, and every
-    other clone then fails to fetch it. Both the index's commit and HEAD's are judged: HEAD's is what a clone
-    gets now, the index's what it gets after the next commit. Returns one finding per such commit, or []. Its
-    commands are typed where `here` says, in the project when it says nothing."""
+    other clone then fails to fetch it. The index's commit and HEAD's are judged: HEAD's is what a clone gets
+    now, the index's what it gets after the next commit. So is each commit that an unpushed commit of the branch
+    points to, where that commit changed it: git's push check judges exactly those, and refuses the push of the
+    whole branch for one. Returns one finding per such commit, or []. Its commands are typed where `here` says,
+    in the project when it says nothing."""
     here = here or Here(repo_root, repo_root)
     repository = repo_root.name
     problems: list[str] = []
     for path, directory, level in submodules_at_every_depth(repo_root):
         parent = repository if directory == repo_root else directory.relative_to(repo_root).as_posix()
         committed = git(directory, "rev-parse", "--verify", "--quiet", f"HEAD:{level.path}").stdout.strip()
-        # Keyed by commit, so one pointed to by both is judged once, named as the index names it.
+        # Keyed by commit, so one pointed to by several is judged once, named as the index names it, then as HEAD
+        # does, then by the newest commit of the branch that points to it. Moving the folder mends the first two.
         pointed = {
-            committed: f"the commit {parent}'s last commit points to",
-            staged_gitlink(directory, level.path): f"the commit {parent} points to",
+            committed: (f"the commit {parent}'s last commit points to", True),
+            staged_gitlink(directory, level.path): (f"the commit {parent} points to", True),
         }
-        for commit, side in pointed.items():
+        for sent in git(directory, "rev-list", "HEAD", "--not", "--remotes").stdout.split():
+            before = git(directory, "rev-parse", "--verify", "--quiet", f"{sent}^:{level.path}").stdout.strip()
+            after = git(directory, "rev-parse", "--verify", "--quiet", f"{sent}:{level.path}").stdout.strip()
+            if after and after != before:
+                pointed.setdefault(after, (f"the commit {parent}'s commit {sent[:10]} points to", False))
+        for commit, (side, movable) in pointed.items():
             if not commit or remote_holds(directory / level.path, commit) is not False:
                 continue
             # A nested path's commit is its dependency's to choose, so only pushing it is offered there.
             moving = (
                 f", or move to a version a remote holds: {here.cookbook(COOKBOOK_UPGRADE)}"
-                if directory == repo_root
+                if directory == repo_root and movable
                 else ""
             )
             problems.append(
@@ -518,20 +528,26 @@ def update_setting_problems(repo_root: Path, here: Here | None = None) -> list[s
 
 
 def commit_on_no_branch_problems(repo_root: Path, here: Here | None = None) -> list[str]:
-    """Each dependency folder, at every depth, whose commit is on no branch and on no remote. After a clone
-    or an update a folder is on no branch, and a commit made there is on none. The next update moves the folder
-    and leaves that commit behind, where only `git reflog` finds it. A folder on a branch is not a finding, and
-    neither is a commit that a remote has. The reading is the cookbook's own command, run once for every
-    folder."""
+    """Each commit a dependency folder, at every depth, made on no branch and that no branch and no remote has.
+    After a clone or an update a folder is on no branch, and a commit made there is on none. The next update
+    moves the folder and leaves that commit behind, where only `git reflog` finds it. A folder on a branch is not a
+    finding, nor a commit that a remote has, nor one the folder checked out and did not make: the work is where it
+    was made, and the folder's reflog tells that commit from one made in it (made_here.py). Each finding gives both
+    ways out: the commit kept on a branch, or left behind by git's update of that one folder."""
     here = here or Here(repo_root, repo_root)
-    commit_on_no_branch = 'printf "%s\\t%s\\n" "$displaypath" "$(git rev-list -n 1 HEAD --not --branches --remotes)"'
     problems: list[str] = []
-    for line in _in_each_dependency_folder(repo_root, commit_on_no_branch):
-        path, _, commit = line.partition("\t")
-        if commit:
+    for path, directory, level in submodules_at_every_depth(repo_root):
+        folder = directory / level.path
+        if checked_out(folder) is None or git(folder, "symbolic-ref", "--quiet", "HEAD").returncode == 0:
+            continue
+        for commit, how in made_here.unreached_commits(lambda *arguments: git(folder, *arguments).stdout.strip()):
+            if how == made_here.NOT_MADE_HERE:
+                continue
             problems.append(
-                f"{path}: {dated(commit, repo_root / path)} is on no branch and on no remote\n"
-                f"  Repair: {here.git(repo_root / path)} switch -c <branch>"
+                f"{path}: {dated(commit, folder)} is on no branch and on no remote, and {how}\n"
+                f"  Repair: To keep it, put it on a branch: {here.git(folder)} switch -c <branch>. "
+                f"To leave it, for git's reflog alone to find: {here.git(directory)} submodule update --init -- "
+                f"{level.path}."
             )
     return problems
 
@@ -1834,10 +1850,11 @@ def build_checks(
             unpublished_commit_problems(repo_root, here),
         ),
         Check(
-            "no submodule folder is at a commit that is on no branch and on no remote",
+            "no submodule folder is at a commit it made that is on no branch and on no remote",
             "After a clone or an update, a submodule folder is on no branch, and a commit made there is on none. "
             "The next update moves the folder to the commit this repository points to and leaves that commit "
-            "behind: only git reflog finds it then. Every folder is read, at every depth",
+            "behind: only git reflog finds it then. A commit the folder checked out and did not make is a copy, "
+            "and its folder's reflog says so. Every folder is read, at every depth",
             "work committed in a submodule folder is gone from the folder after the next update, and git removes "
             "it for good when it expires from the reflog",
             commit_on_no_branch_problems(repo_root, here),

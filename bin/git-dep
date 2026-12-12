@@ -17,7 +17,8 @@ command makes a commit, and none pushes the repository it is typed in.
 It ends with status 0 when done, 1 when a check stopped it, 2 for a command or an argument it does not know,
 and with git's own status when a git command failed.
 
-It uses the standard library only and runs on Python 3.9 and later: on the python3 of whoever types it.
+It uses the standard library only and runs on Python 3.9 and later: on the python3 of whoever types it. It
+loads made_here.py from beside itself.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
+
+import made_here
 
 COOKBOOK = Path(__file__).resolve().parent.parent / "doc" / "dependencies.md"
 
@@ -140,12 +143,12 @@ class Repository:
         found = self.read("-C", path, "symbolic-ref", "--quiet", "--short", "HEAD")
         return found.stdout.strip() if found.returncode == 0 else None
 
-    def on_no_branch_or_remote(self, path: str, moved_to: str | None = None) -> bool:
-        """Whether the folder's commit is on no branch and on no remote: an update that moves the folder leaves
-        such a commit reachable from git's reflog alone. The commit the folder is moved to, `moved_to`, keeps it
-        reachable where the folder holds that commit and it descends from the folder's."""
+    def unreached(self, path: str, moved_to: str | None = None) -> list[made_here.Unreached]:
+        """The folder's commits that no branch and no remote reach, each with how it got here: what an update that
+        moves the folder leaves reachable from git's reflog alone. The commit the folder is moved to, `moved_to`,
+        keeps the commits it descends from, where the folder holds it."""
         kept_by = [moved_to] if moved_to is not None and self.has(path, moved_to) else []
-        return bool(self.ask("-C", path, "rev-list", "-n", "1", "HEAD", "--not", "--branches", "--remotes", *kept_by))
+        return made_here.unreached_commits(lambda *arguments: self.ask("-C", path, *arguments), kept_by)
 
     def listed(self, parent: str, commit: str | None = None) -> list[Folder]:
         """The dependency folders the repository at `parent` lists in its .gitmodules, in the order of their
@@ -218,11 +221,9 @@ def status(repository: Repository) -> int:
             if have != folder.recorded:
                 recorder = folder.parent or "this repository"
                 found.append(f"at {have[:10]}, and {recorder} records {folder.recorded[:10]}")
-            if branch is None and repository.on_no_branch_or_remote(folder.path):
-                found.append(
-                    "its commit is on no branch and on no remote. "
-                    f"To put it on a branch: git -C {folder.path} switch -c <branch>"
-                )
+            if branch is None:
+                work, copies = said_of_the_unreached(repository, folder)
+                found.extend([*work, *([copies] if copies else [])])
             if only_here:
                 found.append(f"{only_here} commit{'' if only_here == 1 else 's'} that no remote has")
             if repository.ask(*at, "status", "--porcelain", "--ignore-submodules=all"):
@@ -269,23 +270,52 @@ def refuse_submodule_recurse(repository: Repository, folders: list[Folder]) -> N
         raise Stopped(lines)
 
 
-def commits_left_behind(repository: Repository, folders: list[Folder], moved_to: dict[str, str]) -> list[str]:
-    """A line for each folder that is on no branch, at a commit that no branch and no remote has, and that the
-    commit it is moved to does not descend from. `moved_to` holds that commit for each folder where the caller
-    knows it. git's update moves a folder whatever it holds, and would leave such a commit reachable from git's
-    reflog alone."""
-    lines = []
+def said_of_the_unreached(
+    repository: Repository, folder: Folder, moved_to: str | None = None
+) -> tuple[list[str], str | None]:
+    """What is said of a folder on no branch about its commits that no branch and no remote reach, and that
+    `moved_to`, the commit it is moved to, does not descend from. First, a line for each commit the folder made, or
+    may have made: git's update would leave it reachable from git's reflog alone, so the line gives both ways out,
+    to keep it on a branch, or to leave it by git's update of that one folder. Then one line for the commits the
+    folder did not make, or None: a move loses nothing of the folder's by them. Each line follows the folder's
+    path, and ends where the command adds its own words."""
+    found = repository.unreached(folder.path, moved_to)
+    at = f"git -C {folder.parent} " if folder.parent else "git "
+    work = [
+        f"its commit {commit[:10]} is on no branch and on no remote, and {how}. "
+        f"To keep it, put it on a branch: git -C {folder.path} switch -c <branch>. "
+        f"To leave it, for git's reflog alone to find: {at}submodule update --init -- {folder.inside}"
+        for commit, how in found
+        if how != made_here.NOT_MADE_HERE
+    ]
+    copies = [commit[:10] for commit, how in found if how == made_here.NOT_MADE_HERE]
+    if not copies:
+        return work, None
+    if len(copies) == 1:
+        return work, f"its commit {copies[0]} is on no branch and on no remote, and {made_here.NOT_MADE_HERE}"
+    listed = f"{', '.join(copies[:-1])} and {copies[-1]}"
+    return work, f"its commits {listed} are on no branch and on no remote, and were not made here"
+
+
+def commits_left_behind(
+    repository: Repository, folders: list[Folder], moved_to: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """What a move of `folders` would leave reachable from git's reflog alone. First, a line for each commit a folder
+    on no branch made, or may have made, that no branch and no remote has and that the commit the folder is moved to
+    does not descend from: each stops the move, and gives both ways out. Then a line for each folder whose such
+    commits it did not make: the move goes on past them. `moved_to` holds the commit each folder is moved to, where
+    the caller knows it."""
+    stops = []
+    moving_on = []
     for folder in folders:
         path = folder.path
         if not repository.checked_out(path) or repository.branch(path) is not None:
             continue
-        if repository.on_no_branch_or_remote(path, moved_to.get(path)):
-            have = repository.ask("-C", path, "rev-parse", "HEAD")
-            lines.append(
-                f"{path}: its commit {have[:10]} is on no branch and on no remote. "
-                f"To put it on a branch: git -C {path} switch -c <branch>"
-            )
-    return lines
+        work, copies = said_of_the_unreached(repository, folder, moved_to.get(path))
+        stops.extend(f"{path}: {line}, then type the command again." for line in work)
+        if copies and not work:
+            moving_on.append(f"{path}: {copies}. The folder moves on.")
+    return stops, moving_on
 
 
 def holds_a_branch(repository: Repository, path: str) -> bool:
@@ -378,11 +408,14 @@ def update(repository: Repository) -> int:
     with the checks that keep work. It puts back a folder that was moved on purpose and not staged."""
     folders = repository.folders()
     refuse_submodule_recurse(repository, folders)
-    # The commit a folder is moved to is not read here: a folder beneath goes to what the folder above it records
-    # once that one has moved.
-    left_behind = commits_left_behind(repository, folders, {})
-    if left_behind:
-        raise Stopped(left_behind)
+    # A folder at the top is moved to the commit this repository records. A folder beneath goes to what the folder
+    # above it records once that one has moved, so its commit is not known here.
+    recorded_at_the_top = {folder.path: folder.recorded for folder in folders if not folder.parent}
+    stops, moving_on = commits_left_behind(repository, folders, recorded_at_the_top)
+    if stops:
+        raise Stopped(stops)
+    for line in moving_on:
+        print(line, flush=True)
     move(repository)
     write_the_settings(repository)
     return name_what_is_not_checked_out(repository)
@@ -499,7 +532,9 @@ def upgrade(repository: Repository, name: str, version: str | None, source: str 
 
     With `source`, the top folder of a clone on this computer, the version is read in that clone, or with no
     version is the commit that clone is at, and it is fetched from there by its full hash, with the commits
-    beneath. It leaves the commit to the person."""
+    beneath. Nothing is staged then: a commit of this repository that records a commit no remote has cannot be
+    pushed until a remote has it, and the clone's work is taken before it is pushed. It leaves the commit to the
+    person."""
     folder = the_dependency(repository, name)
     path = folder.path
     if source is not None:
@@ -565,15 +600,25 @@ def upgrade(repository: Repository, name: str, version: str | None, source: str 
         repository.run("-C", path, "fetch", "--no-recurse-submodules", seen_from(path, source), commit)
     looked_at, missing = fetch_the_commits_beneath(repository, path, commit, source)
     moved_to = {path: commit, **{beneath.path: beneath.recorded for beneath in looked_at}}
-    stops = [*commits_left_behind(repository, [folder, *repository.folders(path)], moved_to), *missing]
+    left_behind, moving_on = commits_left_behind(repository, [folder, *repository.folders(path)], moved_to)
+    stops = [*left_behind, *missing]
     if stops:
         raise Stopped([*stops, f"{path} is not moved, and nothing is staged."])
+    for line in moving_on:
+        print(line, flush=True)
     repository.run("-C", path, "checkout", "--detach", wanted if source is None else commit)
     move(repository, path)
-    repository.run("add", path)
+    if source is None:
+        repository.run("add", path)
     write_the_settings(repository)
     at = repository.ask("-C", path, "rev-parse", "HEAD")[:10]
-    if repository.read("diff", "--cached", "--quiet", "--", path).returncode == 0:
+    if source is not None:
+        print(
+            f"{path} is at {at}, from {source}, and not staged: a commit that records it could not be pushed while "
+            f"no remote has it. Once a remote has it: git dep upgrade {path} [<version>]",
+            flush=True,
+        )
+    elif repository.read("diff", "--cached", "--quiet", "--", path).returncode == 0:
         print(f"{path} is at {at}, the commit already recorded. Nothing is left to do.", flush=True)
     else:
         print(f"{path} is at {at}, and staged. Left to do: commit.", flush=True)
@@ -684,7 +729,7 @@ UPGRADE.add_argument(
     dest="source",
     metavar="<folder>",
     help="a clone on this computer that holds the version, with the commits beneath it: with no version, the "
-    "commit it is at",
+    "commit it is at. The folder is moved there, and nothing is staged",
 )
 
 REMOVE = typed_as(

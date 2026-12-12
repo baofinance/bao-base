@@ -16,6 +16,9 @@ from git_dep_world import (
     commit,
     git,
     head,
+    keep_or_leave,
+    made_elsewhere,
+    moves_on,
     own_setting,
     point,
     printed,
@@ -140,10 +143,11 @@ def test_update_moves_the_folders_beneath_a_folder_that_is_on_a_branch(ready):
 
 
 @pytest.mark.parametrize("where", ["lib/shared", "lib/dep/lib/shared"])
-def test_update_stops_before_moving_anything_at_a_commit_on_no_branch_that_no_remote_has(ready, where):
-    # At the top, and beneath a dependency. Moving such a folder would leave its commit reachable from git's
-    # reflog alone. So nothing is moved: every folder is where it was. Typed as printed, the command named puts
-    # the commit on a branch, and the next run goes through and leaves that folder on it.
+def test_update_stops_before_moving_anything_at_a_commit_made_here(ready, where):
+    # At the top, and beneath a dependency. The folder's reflog shows that the commit was made in it, and moving
+    # the folder would leave it reachable from git's reflog alone. So nothing is moved: every folder is where it
+    # was, and the stop gives both ways out. Typed as printed, the first puts the commit on a branch, and the next
+    # run goes through and leaves that folder on it.
     project = ready.project
     made = a_commit_in(project / where, "made on no branch")
     git(project / "lib" / "tool", "checkout", "-q", "v2")
@@ -151,16 +155,44 @@ def test_update_stops_before_moving_anything_at_a_commit_on_no_branch_that_no_re
     stopped = typed(project, "git dep update")
 
     assert stopped.returncode == 1
-    assert stopped.stderr.strip() == (
-        f"{where}: its commit {made[:10]} is on no branch and on no remote. "
-        f"To put it on a branch: git -C {where} switch -c <branch>"
-    )
+    assert stopped.stderr.strip() == keep_or_leave(where, made)
     assert printed(stopped) == []
     assert subject(project / "lib" / "tool") == "tool t2"
     assert typed(project, f"git -C {where} switch -c kept").returncode == 0
     assert typed(project, "git dep update").returncode == 0
     assert subject(project / "lib" / "tool") == "tool t1"
     assert (branch(project / where), head(project / where)) == ("kept", made)
+
+
+def test_update_moves_on_from_a_commit_checked_out_here_and_made_elsewhere(ready):
+    # The folder is at a commit it fetched and checked out, as --from leaves it, and no remote has it. The folder
+    # did not make it, so the update loses nothing of the folder's: it puts the folder back at the recorded
+    # commit, and says so.
+    project = ready.project
+    arrived = made_elsewhere(ready, "shared", project / "lib" / "shared", "made elsewhere")
+    git(project / "lib" / "tool", "checkout", "-q", "v2")
+
+    done = typed(project, "git dep update")
+
+    assert done.returncode == 0, done.stderr
+    assert moves_on("lib/shared", arrived) in done.stdout.splitlines()
+    assert subject(project / "lib" / "shared") == "shared s1"
+    assert subject(project / "lib" / "tool") == "tool t1"
+
+
+def test_update_leaves_a_folder_at_the_recorded_commit_that_no_remote_has(ready):
+    # The repository records a commit that was made in the folder and that no remote has. The update would not
+    # move the folder, so it leaves nothing behind: it goes through, and the folder stays at that commit.
+    project = ready.project
+    made = a_commit_in(project / "lib" / "shared", "made on no branch")
+    git(project, "add", "lib/shared")
+    git(project, "commit", "-qm", "records the work")
+
+    done = typed(project, "git dep update")
+
+    assert done.returncode == 0, done.stderr
+    assert head(project / "lib" / "shared") == made
+    assert not [line for line in done.stdout.splitlines() if line.startswith("lib/shared:")]
 
 
 def test_update_stops_with_gits_error_when_a_move_would_overwrite_an_edit(ready):

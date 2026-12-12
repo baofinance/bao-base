@@ -1,4 +1,5 @@
 """`git dep upgrade`: a dependency moved to a version, or to the newest commit of the branch it follows, and staged.
+With `--from`, moved to a clone's commit, which no remote need have, and not staged.
 
 It is the cookbook's "Upgrade a dependency", with the checks that keep work. It leaves the commit to the person."""
 
@@ -16,6 +17,10 @@ from git_dep_world import (
     commit,
     git,
     head,
+    keep_or_leave,
+    leave,
+    made_elsewhere,
+    moves_on,
     own_setting,
     point,
     printed,
@@ -183,9 +188,11 @@ def test_upgrade_with_no_version_refuses_a_dependency_that_follows_no_branch(rea
 
 
 @pytest.mark.parametrize("where", ["lib/tool", "lib/tool/lib/deep"])
-def test_upgrade_stops_at_a_commit_on_no_branch_that_no_remote_has(ready, where):
-    # In the folder, and in a folder beneath it. The new version does not descend from that commit, so the upgrade
-    # would leave it reachable from git's reflog alone. The run stops after the fetch, and nothing is moved.
+def test_upgrade_stops_at_a_commit_made_here(ready, where):
+    # In the folder, and in a folder beneath it. The folder's reflog shows that the commit was made in it, and the
+    # new version does not descend from it, so the upgrade would leave it reachable from git's reflog alone. The
+    # run stops after the fetch, with both ways out, and nothing is moved. Typed as printed, the second way leaves
+    # the commit behind on purpose, and the next run goes through.
     project = ready.project
     made = a_commit_in(project / where, "made on no branch")
     before = state(project)
@@ -194,12 +201,175 @@ def test_upgrade_stops_at_a_commit_on_no_branch_that_no_remote_has(ready, where)
 
     assert stopped.returncode == 1
     assert stopped.stderr.splitlines()[-2:] == [
-        f"{where}: its commit {made[:10]} is on no branch and on no remote. "
-        f"To put it on a branch: git -C {where} switch -c <branch>",
+        keep_or_leave(where, made),
         "lib/tool is not moved, and nothing is staged.",
     ]
     assert printed(stopped) == ["$ git -C lib/tool fetch --tags"]
     assert state(project) == before
+    assert typed(project, leave(where)).returncode == 0
+    assert typed(project, "git dep upgrade tool v2").returncode == 0
+    assert subject(project / "lib" / "tool") == "tool t2"
+    assert git(project / where, "branch", "--contains", made) == ""
+    assert git(project / where, "cat-file", "-t", made) == "commit"
+
+
+def test_upgrade_stops_at_a_commit_amended_here(ready):
+    # An amend makes a commit here as a commit does. The amended commit is the one the folder is at, and the one
+    # the stop names.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    a_commit_in(tool, "made on no branch")
+    git(tool, "commit", "-q", "--amend", "-m", "amended on no branch")
+    amended = head(tool)
+
+    stopped = typed(project, "git dep upgrade tool v2")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-2] == keep_or_leave("lib/tool", amended)
+
+
+def test_upgrade_stops_at_a_merge_made_here(ready):
+    # lib/tool at v1 merges v2 without a fast-forward: a merge commit made on no branch, which git does not warn
+    # about. v2 is its parent, not its descendant, so the upgrade would leave it behind.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    git(tool, "merge", "-q", "--no-ff", "-m", "merged on no branch", "v2")
+    merged = head(tool)
+
+    stopped = typed(project, "git dep upgrade tool v2")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-2] == keep_or_leave("lib/tool", merged)
+
+
+def test_upgrade_stops_at_a_commit_made_here_then_checked_out_again(ready):
+    # The reflog shows the commit made here, then left, then checked out again. Made here is what counts.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    made = a_commit_in(tool, "made on no branch")
+    git(tool, "checkout", "-q", "v1")
+    git(tool, "checkout", "-q", "--detach", made)
+
+    stopped = typed(project, "git dep upgrade tool v2")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-2] == keep_or_leave("lib/tool", made)
+
+
+@pytest.mark.parametrize("where, remote", [("lib/tool", "tool"), ("lib/tool/lib/deep", "deep")])
+def test_upgrade_moves_on_from_a_commit_checked_out_here_and_made_elsewhere(ready, where, remote):
+    # In the folder, and in a folder beneath it. The folder is at a commit it fetched and checked out, as --from
+    # leaves it, and no remote has it. Its reflog shows the checkout and no commit, so the folder did not make it:
+    # a move loses nothing of the folder's. The upgrade moves on, and says so.
+    project = ready.project
+    arrived = made_elsewhere(ready, remote, project / where, "made elsewhere")
+
+    done = typed(project, "git dep upgrade tool v2")
+
+    assert done.returncode == 0, done.stderr
+    assert moves_on(where, arrived) in done.stdout.splitlines()
+    assert subject(project / "lib" / "tool") == "tool t2"
+    assert subject(project / "lib" / "tool" / "lib" / "deep") == "deep d2"
+
+
+def test_upgrade_moves_on_from_fetched_commits_that_were_never_head(ready):
+    # Three commits fetched together, the folder at the last: the first two have no entry in its reflog at all.
+    # None was made here, and the line names them, newest first.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    clone = ready.root / "work-tool"
+    git(ready.root, "clone", "-q", str(ready.remote("tool")), str(clone))
+    first, second, third = (a_commit_in(clone, f"made elsewhere {n}") for n in ("one", "two", "three"))
+    git(tool, "fetch", "-q", str(clone), third)
+    git(tool, "checkout", "-q", "--detach", third)
+
+    done = typed(project, "git dep upgrade tool v2")
+
+    assert done.returncode == 0, done.stderr
+    assert moves_on("lib/tool", third, second, first) in done.stdout.splitlines()
+    assert subject(tool) == "tool t2"
+
+
+def test_upgrade_moves_on_from_a_fast_forward_to_a_commit_made_elsewhere(ready):
+    # The folder reaches the commit by a fast-forward merge of what it fetched, which the reflog records as one: the
+    # commit existed before the move, so the folder did not make it.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    clone = ready.root / "work-tool"
+    git(ready.root, "clone", "-q", str(ready.remote("tool")), str(clone))
+    git(clone, "checkout", "-q", "--detach", "v1")
+    arrived = a_commit_in(clone, "made elsewhere")
+    git(tool, "fetch", "-q", str(clone), arrived)
+    git(tool, "merge", "-q", "--ff-only", arrived)
+
+    done = typed(project, "git dep upgrade tool v2")
+
+    assert done.returncode == 0, done.stderr
+    assert moves_on("lib/tool", arrived) in done.stdout.splitlines()
+
+
+def test_upgrade_stops_where_the_reflog_is_younger_than_the_commit(ready):
+    # The folder's reflog is emptied, as git's expiry empties it in time, and the folder then checks out a commit
+    # made elsewhere years ago. No entry says the folder made it, and no entry is old enough to say that it did
+    # not. The run stops as for work, and says why.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    git(tool, "reflog", "expire", "--expire=now", "--all")
+    arrived = made_elsewhere(ready, "tool", tool, "made elsewhere long ago", dated="2020-01-01T00:00:00+0000")
+
+    stopped = typed(project, "git dep upgrade tool v2")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-2] == keep_or_leave(
+        "lib/tool", arrived, "is older than the folder's reflog, so it may have been made here"
+    )
+
+
+def test_upgrade_after_the_clone_amended_its_commit_moves_on(ready):
+    # The case --from is for, end to end. Work in the copy of shared that lib/dep holds is taken by --from, then
+    # amended there and taken again: the first commit is one lib/shared checked out and did not make, so the second
+    # upgrade moves on from it. Nothing is staged by either. The copy's work is then pushed, and an upgrade without
+    # --from records it.
+    project = ready.project
+    copy, shared = project / "lib" / "dep" / "lib" / "shared", project / "lib" / "shared"
+    recorded_before = recorded(project, "lib/shared")
+    git(copy, "switch", "-q", "-c", "work")
+    first = a_commit_in(copy, "shared work")
+    assert typed(project, "git dep upgrade shared --from lib/dep/lib/shared").returncode == 0
+    git(copy, "commit", "-q", "--amend", "-m", "shared work, amended")
+    amended = head(copy)
+
+    again = typed(project, "git dep upgrade shared --from lib/dep/lib/shared")
+
+    assert again.returncode == 0, again.stderr
+    assert moves_on("lib/shared", first) in again.stdout.splitlines()
+    assert (head(shared), recorded(project, "lib/shared")) == (amended, recorded_before)
+    git(copy, "push", "-q", "origin", "work:main")
+    pushed = typed(project, f"git dep upgrade shared {amended}")
+    assert pushed.returncode == 0, pushed.stderr
+    assert (head(shared), recorded(project, "lib/shared")) == (amended, amended)
+
+
+def test_upgrade_from_a_clone_moves_the_folder_and_stages_nothing(ready):
+    # A commit of this repository that records a commit no remote has cannot be pushed until that commit is, and
+    # --from takes work before it is pushed. So it moves the folder, leaves the index alone, and its last line
+    # says what records a version later.
+    project = ready.project
+    copy = project / "lib" / "dep" / "lib" / "shared"
+    recorded_before = recorded(project, "lib/shared")
+    git(copy, "switch", "-q", "-c", "work")
+    work = a_commit_in(copy, "shared work")
+
+    done = typed(project, "git dep upgrade shared --from lib/dep/lib/shared")
+
+    assert done.returncode == 0, done.stderr
+    assert (head(project / "lib" / "shared"), recorded(project, "lib/shared")) == (work, recorded_before)
+    assert " M lib/shared" in git(project, "status", "--porcelain").splitlines()
+    assert not [line for line in printed(done) if line.startswith("$ git add ")]
+    assert done.stdout.splitlines()[-1] == (
+        f"lib/shared is at {work[:10]}, from lib/dep/lib/shared, and not staged: a commit that records it could "
+        "not be pushed while no remote has it. Once a remote has it: git dep upgrade lib/shared [<version>]"
+    )
 
 
 def test_upgrade_goes_through_with_a_commit_on_no_branch_in_another_dependency(ready):
@@ -381,7 +551,7 @@ def test_upgrade_moves_a_folder_on_from_a_commit_no_remote_has_to_a_commit_that_
     done = typed(project, "git dep upgrade shared --from lib/dep/lib/shared")
 
     assert done.returncode == 0, done.stderr
-    assert (head(project / "lib" / "shared"), recorded(project, "lib/shared")) == (newer, newer)
+    assert head(project / "lib" / "shared") == newer
 
 
 def test_upgrade_moves_a_folder_beneath_on_from_a_commit_no_remote_has_to_a_commit_that_descends_from_it(ready):
@@ -417,8 +587,7 @@ def test_upgrade_names_a_commit_left_behind_and_a_commit_missing_in_the_same_fol
 
     assert stopped.returncode == 1
     assert stopped.stderr.splitlines()[-3:] == [
-        f"lib/tool/lib/deep: its commit {held[:10]} is on no branch and on no remote. "
-        "To put it on a branch: git -C lib/tool/lib/deep switch -c <branch>",
+        keep_or_leave("lib/tool/lib/deep", held),
         f"lib/tool/lib/deep has no commit {stray[:10]}, after the fetch from its remote. "
         f"lib/tool at {version[:10]} records it.",
         "lib/tool is not moved, and nothing is staged.",
@@ -429,7 +598,7 @@ def test_upgrade_names_a_commit_left_behind_and_a_commit_missing_in_the_same_fol
 def test_upgrade_from_a_copy_in_the_tree_takes_a_commit_no_remote_has(ready):
     # Work in lib/dep/lib/shared, the copy of shared that lib/dep holds, is committed and not pushed. Typed with
     # the commit's short hash and that copy as --from, the upgrade finds the commit in the copy, fetches it from
-    # there by its full hash, moves lib/shared to it and stages it.
+    # there by its full hash, and moves lib/shared to it.
     project = ready.project
     copy = project / "lib" / "dep" / "lib" / "shared"
     git(copy, "switch", "-q", "-c", "work")
@@ -438,12 +607,11 @@ def test_upgrade_from_a_copy_in_the_tree_takes_a_commit_no_remote_has(ready):
     done = typed(project, f"git dep upgrade shared {work[:10]} --from lib/dep/lib/shared")
 
     assert done.returncode == 0, done.stderr
-    assert (head(project / "lib" / "shared"), recorded(project, "lib/shared")) == (work, work)
+    assert head(project / "lib" / "shared") == work
     assert printed(done)[: -len(WRITING_THE_SETTINGS)] == [
         "$ git -C lib/shared fetch --tags",
         f"$ git -C lib/shared fetch --no-recurse-submodules ../dep/lib/shared {work}",
         f"$ git -C lib/shared checkout --detach {work}",
-        "$ git add lib/shared",
     ]
 
 
@@ -473,7 +641,7 @@ def test_upgrade_from_a_clone_with_no_version_takes_the_commit_that_clone_is_at(
     done = typed(project, "git dep upgrade shared --from lib/dep/lib/shared")
 
     assert done.returncode == 0, done.stderr
-    assert (head(project / "lib" / "shared"), recorded(project, "lib/shared")) == (work, work)
+    assert head(project / "lib" / "shared") == work
 
 
 def test_upgrade_from_a_clone_names_its_uncommitted_changes_which_are_not_taken(ready):
@@ -514,7 +682,6 @@ def test_upgrade_from_a_clone_takes_a_commit_beneath_from_the_matching_folder_of
         f"$ git -C lib/tool/lib/deep fetch --no-recurse-submodules {shlex.quote(str(clone / 'lib' / 'deep'))} {beneath}",
         f"$ git -C lib/tool checkout --detach {version}",
         "$ git -C lib/tool submodule update --init --recursive",
-        "$ git add lib/tool",
     ]
     assert (head(project / "lib" / "tool"), head(project / "lib" / "tool" / "lib" / "deep")) == (version, beneath)
 

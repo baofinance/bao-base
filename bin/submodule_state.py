@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+import made_here
 from forge_config import forge_config
 
 # The repository that is bao-base, by the last segment of its URL: what a project depends on to share our
@@ -837,9 +838,11 @@ def keep_or_go_back(
     here = here or Here(project, project)
     in_folder = here.git(project / path)
     go_back = here.update(project, path)
-    if git(project / path, "rev-list", "-n", "1", "HEAD", "--not", "--branches", "--remotes").stdout.strip():
-        # git's update moves the folder whatever it holds. A commit that is on no branch and on no remote would
-        # then be reachable from git's reflog alone, so it is put on a branch first.
+    unreached = made_here.unreached_commits(lambda *arguments: git(project / path, *arguments).stdout.strip())
+    if any(how != made_here.NOT_MADE_HERE for _, how in unreached):
+        # git's update moves the folder whatever it holds. A commit the folder made that is on no branch and on no
+        # remote would then be reachable from git's reflog alone, so it is put on a branch first. One the folder
+        # checked out and did not make is a copy: the work is where it was made.
         go_back = f"first put the folder's commit on a branch ({in_folder} switch -c <branch>), then {go_back}"
     if unpushed:
         # Pointing the repository at a commit no remote holds breaks every other clone, so keeping it means

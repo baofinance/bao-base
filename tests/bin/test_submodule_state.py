@@ -335,6 +335,26 @@ def test_going_back_from_a_commit_on_no_branch_says_to_put_it_on_a_branch_first(
     assert condition(facts_for(world.project)).name == "consistent"
 
 
+def test_going_back_from_a_commit_the_folder_did_not_make_needs_no_branch_first(world):
+    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep upgrade --from`
+    # leaves. Its reflog shows no commit made in it, so git's update loses nothing of the folder's, and the way
+    # back is the update alone.
+    dep = world.project / "lib" / "dep"
+    clone = world.project.parent / "work"
+    git(world.project.parent, "clone", "-q", str(world.dep_source), str(clone))
+    arrived = add_commit(clone, "made elsewhere")
+    git(dep, "fetch", "-q", str(clone), arrived)
+    git(dep, "checkout", "-q", "--detach", arrived)
+
+    facts = facts_for(world.project)
+    fix = repair(facts, condition(facts), keep_command(world.project, "lib/dep"))
+
+    assert fix == (
+        "To keep the folder's version: push it (git -C lib/dep push), then git add lib/dep. "
+        "To go back to the version this repository points to: git submodule update --init --recursive -- lib/dep."
+    )
+
+
 def test_an_uninitialised_submodule_outranks_every_other_reading(world):
     # Nothing else about it is meaningful, so it must not be reported as a version disagreement.
     subprocess.run(["rm", "-rf", str(world.project / "lib" / "dep")], check=True)

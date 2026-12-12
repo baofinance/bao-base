@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from git_dep_world import BY_PATH, a_commit_in, commit, git, head, typed
+from git_dep_world import BY_PATH, a_commit_in, commit, git, head, keep_or_leave, made_elsewhere, typed
 
 
 def report(where: Path, command: str = "git dep status") -> list[str]:
@@ -69,9 +69,9 @@ def test_status_names_a_folder_on_a_branch(ready):
     assert report(project) == ["lib/dep: on branch work", "7 dependency folders: 1 named above"]
 
 
-def test_status_names_a_commit_on_no_branch_that_no_remote_has(ready):
-    # An update would leave such a commit behind, reachable from git's reflog alone. status gives the command
-    # that puts it on a branch, and typed as printed that command does.
+def test_status_names_a_commit_on_no_branch_that_the_folder_made(ready):
+    # An update would leave such a commit behind, reachable from git's reflog alone. status gives both ways out,
+    # and typed as printed the first puts the commit on a branch.
     project = ready.project
     shared = project / "lib" / "shared"
     recorded = head(shared)
@@ -83,14 +83,29 @@ def test_status_names_a_commit_on_no_branch_that_no_remote_has(ready):
 
     assert found == [
         f"lib/shared: at {made[:10]}, and this repository records {recorded[:10]}",
-        "lib/shared: its commit is on no branch and on no remote. "
-        "To put it on a branch: git -C lib/shared switch -c <branch>",
+        keep_or_leave("lib/shared", made, again=False),
         "lib/shared: 1 commit that no remote has",
         "7 dependency folders: 1 named above",
     ]
     assert afterwards == [
         "lib/shared: on branch kept",
         f"lib/shared: at {made[:10]}, and this repository records {recorded[:10]}",
+        "lib/shared: 1 commit that no remote has",
+        "7 dependency folders: 1 named above",
+    ]
+
+
+def test_status_names_a_commit_on_no_branch_that_the_folder_did_not_make(ready):
+    # The folder is at a commit it fetched and checked out, which no remote has: what --from leaves. An update
+    # loses nothing of the folder's by moving it, so the line says so and gives no command.
+    project = ready.project
+    shared = project / "lib" / "shared"
+    recorded = head(shared)
+    arrived = made_elsewhere(ready, "shared", shared, "made elsewhere")
+
+    assert report(project) == [
+        f"lib/shared: at {arrived[:10]}, and this repository records {recorded[:10]}",
+        f"lib/shared: its commit {arrived[:10]} is on no branch and on no remote, and was not made here",
         "lib/shared: 1 commit that no remote has",
         "7 dependency folders: 1 named above",
     ]

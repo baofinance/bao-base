@@ -35,6 +35,8 @@ from typing import NamedTuple
 
 BAO_BASE = Path(__file__).resolve().parents[3]
 SCRIPT = BAO_BASE / "bin" / "git-dep"
+# The script loads it from beside itself.
+MODULE = BAO_BASE / "bin" / "made_here.py"
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 EARLIER_COOKBOOK = "# Dependencies: a cookbook\n\nThe cookbook as an earlier bao-base had it.\n"
 
@@ -151,6 +153,57 @@ def own_setting(folder: Path, key: str) -> str | None:
     return found.stdout.strip() if found.returncode == 0 else None
 
 
+def leave(where: str) -> str:
+    """git's update of the one folder `where`, typed in the clone's top folder: it puts the folder at the commit its
+    parent records, whatever the folder holds, which is how a commit is left behind on purpose."""
+    parent, _, inside = where.rpartition("/lib/")
+    if parent:
+        return f"git -C {parent} submodule update --init -- lib/{inside}"
+    return f"git submodule update --init -- {where}"
+
+
+def keep_or_leave(where: str, made: str, verdict: str = "was made here", again: bool = True) -> str:
+    """The line for a commit in `where` that a move would lose, with its two ways out: as `update` and `upgrade` stop
+    with it, and without the closing words, as `status` names it."""
+    line = (
+        f"{where}: its commit {made[:10]} is on no branch and on no remote, and {verdict}. "
+        f"To keep it, put it on a branch: git -C {where} switch -c <branch>. "
+        f"To leave it, for git's reflog alone to find: {leave(where)}"
+    )
+    return f"{line}, then type the command again." if again else line
+
+
+def moves_on(where: str, *commits: str) -> str:
+    """The line for the commits in `where` that no branch and no remote has and that the folder did not make, newest
+    first: a move loses nothing of the folder's, so it goes ahead."""
+    short = [commit[:10] for commit in commits]
+    if len(short) == 1:
+        named = f"its commit {short[0]} is on no branch and on no remote, and was not made here"
+    else:
+        listed = f"{', '.join(short[:-1])} and {short[-1]}"
+        named = f"its commits {listed} are on no branch and on no remote, and were not made here"
+    return f"{where}: {named}. The folder moves on."
+
+
+def made_elsewhere(world: World, remote: str, folder: Path, subject_line: str, dated: str | None = None) -> str:
+    """A commit made on the folder's commit in a clone of `remote` outside the tree, then fetched into `folder` and
+    checked out there: how `--from` leaves a folder. No remote has it. `dated` sets the commit's time. Returns the
+    commit."""
+    clone = world.root / f"work-{remote}-{subject_line.replace(' ', '-')}"
+    git(world.root, "clone", "-q", str(world.remote(remote)), str(clone))
+    git(clone, "checkout", "-q", "--detach", head(folder))
+    (clone / f"{subject_line.replace(' ', '-')}.txt").write_text(f"{subject_line}\n")
+    git(clone, "add", "-A")
+    when = {} if dated is None else {"GIT_AUTHOR_DATE": dated, "GIT_COMMITTER_DATE": dated}
+    subprocess.run(
+        ["git", "commit", "-qm", subject_line], cwd=clone, check=True, capture_output=True, env={**os.environ, **when}
+    )
+    made = head(clone)
+    git(folder, "fetch", "-q", str(clone), made)
+    git(folder, "checkout", "-q", "--detach", made)
+    return made
+
+
 PLACES = ("top", "in-a-dependency")
 
 
@@ -189,6 +242,9 @@ def build_world(root: Path, place: str) -> World:
     base = seeds / "base"
     (base / "bin").mkdir()
     shutil.copy(SCRIPT, base / "bin" / "git-dep")
+    shutil.copy(MODULE, base / "bin" / "made_here.py")
+    # As bao-base's own .gitignore has it: Python writes the module's bytecode beside it when the script runs.
+    (base / ".gitignore").write_text("__pycache__/\n")
     (base / "doc").mkdir()
     (base / "doc" / "dependencies.md").write_text(EARLIER_COOKBOOK)
     commit(base, "base b1")

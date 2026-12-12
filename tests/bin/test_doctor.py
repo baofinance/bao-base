@@ -1012,6 +1012,30 @@ def test_no_pointed_commit_is_reported_when_a_remote_holds_each(tmp_path):
     assert doctor.unpublished_commit_problems(_nest(tmp_path)) == []
 
 
+def test_a_commit_of_the_branch_that_points_to_a_commit_no_remote_holds_is_reported(tmp_path):
+    # git's push check judges every commit a push would send, not the last alone. An earlier commit of the branch
+    # points lib/unlocked to a commit only this computer has; the last commit and the index point to one a remote
+    # holds. The finding names that earlier commit, so the branch is mended before the push refuses it.
+    host = _nest(tmp_path)
+    unlocked = host / "lib" / "unlocked"
+    commit_in(unlocked, "mine")
+    mine = _head(unlocked)
+    _git(host, "add", "lib/unlocked")
+    _git(host, "commit", "-qm", "points to mine")
+    pointing = _head(host)
+    _git(unlocked, "checkout", "-q", "--detach", "origin/main")
+    _git(host, "add", "lib/unlocked")
+    _git(host, "commit", "-qm", "points back to the remote's")
+
+    (problem,) = doctor.unpublished_commit_problems(host)
+
+    assert problem.splitlines()[0] == (
+        f"lib/unlocked: no remote holds {_shown(unlocked, mine)}, "
+        f"the commit {host.name}'s commit {pointing[:10]} points to"
+    )
+    assert problem.splitlines()[-1] == "  Repair: push it (git -C lib/unlocked push)"
+
+
 def test_no_submodule_pointed_back_passes(tmp_path):
     assert _found(_host_with_a_dependency(tmp_path))[_POINTED_BACK] == []
 
@@ -3076,10 +3100,11 @@ def _a_commit_on_no_branch(folder: pathlib.Path) -> str:
     return _head(folder)
 
 
-def test_a_folder_at_a_commit_on_no_branch_that_no_remote_has_is_named(tmp_path, isolated):
-    # In a dependency's folder, and in a folder beneath a dependency. The next update moves such a folder and
-    # leaves the commit behind. Each finding has the command that puts the commit on a branch. Typed with a
-    # name for the branch, it leaves nothing to find.
+def test_a_folder_at_a_commit_on_no_branch_that_it_made_and_no_remote_has_is_named(tmp_path, isolated):
+    # In a dependency's folder, and in a folder beneath a dependency. The folder's reflog shows that the commit
+    # was made in it, and the next update moves the folder and leaves the commit behind. Each finding gives both
+    # ways out: the command that puts the commit on a branch, and git's update of that one folder, which leaves
+    # the commit for the reflog alone. Typed with a name for the branch, the first leaves nothing to find.
     host = _nest(tmp_path)
     child, unlocked = host / "lib" / "dep" / "lib" / "child", host / "lib" / "unlocked"
     in_child, in_unlocked = _a_commit_on_no_branch(child), _a_commit_on_no_branch(unlocked)
@@ -3087,13 +3112,29 @@ def test_a_folder_at_a_commit_on_no_branch_that_no_remote_has_is_named(tmp_path,
     problems = doctor.commit_on_no_branch_problems(host)
 
     assert problems == [
-        f"lib/dep/lib/child: {_shown(child, in_child)} is on no branch and on no remote\n"
-        "  Repair: git -C lib/dep/lib/child switch -c <branch>",
-        f"lib/unlocked: {_shown(unlocked, in_unlocked)} is on no branch and on no remote\n"
-        "  Repair: git -C lib/unlocked switch -c <branch>",
+        f"lib/dep/lib/child: {_shown(child, in_child)} is on no branch and on no remote, and was made here\n"
+        "  Repair: To keep it, put it on a branch: git -C lib/dep/lib/child switch -c <branch>. "
+        "To leave it, for git's reflog alone to find: git -C lib/dep submodule update --init -- lib/child.",
+        f"lib/unlocked: {_shown(unlocked, in_unlocked)} is on no branch and on no remote, and was made here\n"
+        "  Repair: To keep it, put it on a branch: git -C lib/unlocked switch -c <branch>. "
+        "To leave it, for git's reflog alone to find: git submodule update --init -- lib/unlocked.",
     ]
     for folder in (child, unlocked):
         _git(folder, "switch", "-q", "-c", "kept")
+    assert doctor.commit_on_no_branch_problems(host) == []
+
+
+def test_a_folder_at_a_commit_on_no_branch_that_it_did_not_make_is_not_named(tmp_path, isolated):
+    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep upgrade --from`
+    # leaves. Its reflog shows no commit made in it, so an update loses nothing of the folder's.
+    host = _nest(tmp_path)
+    unlocked = host / "lib" / "unlocked"
+    work = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", str(tmp_path / "remotes" / "unlocked"), str(work))
+    commit_in(work, "made elsewhere")
+    _git(unlocked, "fetch", "-q", str(work), _head(work))
+    _git(unlocked, "checkout", "-q", "--detach", _head(work))
+
     assert doctor.commit_on_no_branch_problems(host) == []
 
 
@@ -3507,16 +3548,23 @@ def test_a_commit_no_remote_holds_is_pushed_typed_where_doctor_ran(tmp_path, pla
 
 
 @pytest.mark.parametrize("place", _PLACES)
-def test_a_commit_on_no_branch_is_put_on_one_typed_where_doctor_ran(tmp_path, place):
-    # Typed with a name for the branch, the repair leaves nothing to find.
+@pytest.mark.parametrize("way", ["To keep it, put it on a branch", "To leave it, for git's reflog alone to find"])
+def test_a_commit_on_no_branch_is_kept_or_left_typed_where_doctor_ran(tmp_path, place, way):
+    # Each way out, typed as printed, leaves nothing to find: the first with a name for the branch, which then
+    # holds the commit; the second with the folder back at the commit the repository points to.
     placed = _placed_host(tmp_path, place)
     host = _nested_in(placed.host, tmp_path / "remotes")
-    _a_commit_on_no_branch(host / "lib" / "unlocked")
+    made = _a_commit_on_no_branch(host / "lib" / "unlocked")
 
     (finding,) = doctor.commit_on_no_branch_problems(host, placed.here)
 
-    _typed(placed.typed, _the_repair(finding).replace("<branch>", "kept"))
+    for step in _way_out(_the_repair(finding), way):
+        _typed(placed.typed, step.replace("<branch>", "kept"))
     assert doctor.commit_on_no_branch_problems(host, placed.here) == []
+    if way.startswith("To keep"):
+        assert _head(host / "lib" / "unlocked") == made
+    else:
+        assert _head(host / "lib" / "unlocked") != made
 
 
 @pytest.mark.parametrize("place", _PLACES)

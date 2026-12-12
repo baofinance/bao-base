@@ -132,7 +132,11 @@ that is new.
 **As a command:** `git dep update`. It differs from the plain command in three ways:
 
 - It stops, before it moves anything, where a folder that is on no branch is at a commit that no branch and
-  no remote has. It names the folder and the command that puts the commit on a branch.
+  no remote has and that the folder made. It names the folder and both ways out: the command that puts the
+  commit on a branch, and git's update of that one folder, which leaves the commit for the reflog alone. A
+  folder at such a commit that it did not make, one it fetched and checked out as `git dep upgrade --from`
+  leaves it, is moved, and named: the work is where it was made. The folder's reflog tells the two apart. A
+  folder at the commit recorded for it is not moved, so it is no stop.
 - It leaves a folder that is on a branch where it is, and names it. The folders beneath that folder are still
   put at the commits it records.
 - It writes the settings last, so a folder that was checked out for the first time has them.
@@ -166,13 +170,15 @@ git submodule foreach --quiet --recursive 'git diff --quiet --ignore-submodules 
 ```
 
 The first names each folder whose current commit is on no branch and on no remote. An update would leave
-that commit behind. Put it on a branch first: `git -C <folder> switch -c <branch>`. The second names each
+that commit behind. Put it on a branch first: `git -C <folder> switch -c <branch>`. `git -C <folder> reflog`
+shows how the folder came to the commit: `commit:` says it was made there, `checkout:` that it was fetched
+and checked out, a copy of work made elsewhere, which an update loses nothing by. The second names each
 folder that holds an uncommitted change. That is work in progress, and nothing is wrong with it.
 
 **As a command:** `git dep status`. It names each folder that is not checked out, is on a branch, is not at
-the recorded commit, is at a commit that no branch and no remote has, holds commits that no remote has, or
-holds uncommitted changes. A file that git does not track counts as an uncommitted change there. It counts
-the folders. It changes nothing and fetches nothing.
+the recorded commit, is at a commit that no branch and no remote has, saying whether the folder made it,
+holds commits that no remote has, or holds uncommitted changes. A file that git does not track counts as an
+uncommitted change there. It counts the folders. It changes nothing and fetches nothing.
 
 **`yarn doctor` requires every folder to be checked out, at every depth, at the recorded commit.** It does so
 whether or not a remapping reads the folder, so the files are in place for every import, now and after a
@@ -297,9 +303,11 @@ that this repository has to be tested with. `<folder>` is the top folder of that
 git -C lib/<name> fetch --no-recurse-submodules <folder> <commit>
 git -C lib/<name> checkout --detach <commit>
 git -C lib/<name> submodule update --init --recursive
-git add lib/<name>
 ```
 
+- Do not stage it. A commit of this repository that records a commit no remote has cannot be pushed: git's
+  push check refuses it until exactly that commit is on a remote, and an amend in the clone makes that never.
+  Test with the folder where it is. Once the work is pushed, record it with the upgrade above.
 - Give the hash whole. git reads a short one as the name of a branch or a tag in `<folder>`, and finds none.
 - `--no-recurse-submodules` keeps the fetch to `lib/<name>`. Without it, git also fetches each commit that
   `<commit>` records beneath, from the remote of the folder beneath. Where that remote lacks one, git ends with
@@ -311,8 +319,8 @@ git add lib/<name>
 - Do not add `<folder>` to the dependency as a remote. git's push check accepts a commit that is on the
   branches of any remote, so it would let this repository's commit be pushed while the dependency's commit is
   on this computer alone.
-- Until the commit is pushed, `git dep status` names `lib/<name>`, and git's push check refuses to push this
-  repository's commit.
+- Until the commit is pushed, `git dep status` names `lib/<name>`: it is not at the recorded commit, and its
+  commit is on no remote.
 
 **As a command:** `git dep upgrade <name> <version>`, where `<version>` is a tag or a commit,
 `git dep upgrade <name>` for the newest commit of the branch the dependency follows, and
@@ -320,9 +328,12 @@ git add lib/<name>
 commands above, then writes the settings. It differs from them in these ways:
 
 - It stops, before it moves anything, where the folder or a folder beneath it is on no branch, at a commit
-  that no branch and no remote has. It names the folder and the command that puts the commit on a branch. A
-  folder that the new version moves to a commit that descends from that one is moved: the commit stays
-  reachable. So a second upgrade from the same `--from` clone moves the folder on from the first one's commit.
+  that no branch and no remote has and that the folder made: its reflog shows the commit made in it. It names
+  the folder and both ways out: the command that puts the commit on a branch, and git's update of that one
+  folder, which leaves the commit for the reflog alone. A folder at such a commit that it did not make, one it
+  fetched and checked out as `--from` leaves it, is moved, and named. A folder that the new version moves to a
+  commit that descends from the one it is at is moved too: the commit stays reachable. So a second upgrade
+  from the same `--from` clone moves the folder on, whether the clone's work went on or was amended.
 - Without `--from`, it stops where `<version>` names a branch of the folder's own, and names the command for
   the remote's branch. It stops where the folder has no tag and no commit of that name after the fetch. It then
   names each other copy of the dependency in the tree that has one, with the command that takes it from there.
@@ -337,7 +348,8 @@ commands above, then writes the settings. It differs from them in these ways:
   whole. `<version>` is read there, so a short hash, a tag or a branch of that clone serves. With no version,
   it is the commit that clone is at: its uncommitted changes are not taken, and are named. The commit is
   fetched from there on every run. A commit beneath is fetched from the matching folder of that clone where
-  that folder holds it, and otherwise from its remote.
+  that folder holds it, and otherwise from its remote. Nothing is staged: a commit that records a commit no
+  remote has could not be pushed. The last line says how to record a version once a remote has it.
 - It leaves the dependency's folder on no branch. It leaves a folder beneath it that is on a branch where it
   is, and names it.
 - Its last line says whether a commit is left to you. After it, it names a folder beneath the dependency that
