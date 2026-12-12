@@ -54,7 +54,7 @@ from submodule_state import (
 
 def load_toml(path: Path) -> dict[str, Any]:
     """Parse a TOML file with the stdlib tomllib. bao-base runs on its pinned Python (3.13, see
-    bin/.python-version), so tomllib is always present — no third-party fallback needed."""
+    .python-version), so tomllib is always present — no third-party fallback needed."""
     with path.open("rb") as stream:
         return tomllib.load(stream)
 

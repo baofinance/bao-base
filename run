@@ -21,7 +21,6 @@ fi
 
 export BAO_BASE_BIN_DIR="$BAO_BASE_DIR/bin"
 export BAO_BASE_SCRIPT_DIR="$BAO_BASE_DIR/script"
-export BAO_BASE_TOOLS_DIR="$BAO_BASE_DIR/.tools"
 
 source "$BAO_BASE_BIN_DIR/run/logging"
 debug "pwd=$(pwd)"
@@ -31,14 +30,11 @@ debug "BAO_BASE_OS=$BAO_BASE_OS"
 debug "BAO_BASE_OS_SUBTYPE=$BAO_BASE_OS_SUBTYPE"
 debug "BAO_BASE_OS_VERSION=$BAO_BASE_OS_VERSION"
 
-source "$BAO_BASE_BIN_DIR/run/mutex"
-
 debug "Starting run script"
 debug "BAO_BASE_VERBOSITY=$BAO_BASE_VERBOSITY"
 debug "BAO_BASE_DIR=$BAO_BASE_DIR"
 debug "BAO_BASE_BIN_DIR=$BAO_BASE_BIN_DIR"
 debug "BAO_BASE_SCRIPT_DIR=$BAO_BASE_SCRIPT_DIR"
-debug "BAO_BASE_TOOLS_DIR=$BAO_BASE_TOOLS_DIR"
 
 # Check if we have any arguments left
 if [[ ${#args[@]} -lt 1 ]]; then
@@ -140,8 +136,22 @@ run_script_with_type() {
   local exit_code=0
   case "$script_type" in
     python)
-      debug "Executing via run-python: $script"
-      . "$BAO_BASE_BIN_DIR/run-python" "$script" "$@" || exit_code=$?
+      # uv is the one on the PATH, where uv's installer puts it; bao-base's pyproject.toml names the oldest uv
+      # it accepts. uv runs every bao-base script in the one environment that file describes, building it first
+      # when it is missing or behind its lock.
+      if ! command -v uv >/dev/null; then
+        error "uv is not on the PATH. Install it with uv's installer: https://docs.astral.sh/uv/getting-started/installation/"
+      fi
+      local uv_flags=()
+      case "$BAO_BASE_VERBOSITY" in
+        -*) uv_flags=("-qq" "--no-progress") ;;
+        0) uv_flags=("-qq") ;;
+        1) uv_flags=("-q") ;;
+        2) ;;
+        *) uv_flags=("--verbose") ;;
+      esac
+      debug "Executing with uv ${uv_flags[*]}: $script"
+      uv "${uv_flags[@]}" run --project "$BAO_BASE_DIR" "$BAO_BASE_BIN_DIR/$script" "$@" || exit_code=$?
       ;;
     node)
       debug "Executing via run-node: $script"
@@ -262,7 +272,7 @@ case "${execution_options[0]}" in
   dir_run_py)
     log "Running: $BAO_BASE_BIN_DIR/$SCRIPT_NAME/run.py ${args[*]}"
     script_type=$(detect_script_type "$SCRIPT_PATH/run.py" "python")
-    run_script_with_type "$script_type" "$SCRIPT_PATH/run.py" "${args[@]}" || {
+    run_script_with_type "$script_type" "$SCRIPT_NAME/run.py" "${args[@]}" || {
       exit_code=$?
       exit $exit_code
     }

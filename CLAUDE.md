@@ -33,6 +33,8 @@ decisions. Split where a batch would carry several, or one weighty enough to des
   ```
 - **Run only the batch's tests**, filtered (`--match-test`, `--match-path`, `pytest -k`). No formatter,
   linter, slither, validate, coverage, gas, sizes or full suite: the user runs those before pushing.
+  That is a tool run to check the code; running a tool to test a change to how it runs is the batch's
+  own test.
 - **Plan the tests first.** Before a new contract or a significant feature, list in the plan each test by
   function name, the single behavior it verifies, and whether it is a unit test or a fork test.
 - **Measure only what a decision or a fix rests on**, and call the rest unverified. Do not rehearse a
@@ -274,8 +276,8 @@ command. After a critical command, check `$?` or `${PIPESTATUS[@]}` explicitly. 
 ShellCheck.
 
 ### Python: import at the top; fix the environment, not the import
-Plain imports at module top, provided by the pinned environment (the bin uv environment, the Python in
-`bin/.python-version`). No import deferred into a function and no `try/except ImportError`: a missing
+Plain imports at module top, provided by the pinned environment (bao-base's uv environment, the Python in
+`.python-version`). No import deferred into a function and no `try/except ImportError`: a missing
 package means the wrong environment, which is what to fix. Discuss before writing a conditional import.
 
 ### Never read files likely to hold secrets

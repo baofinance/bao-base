@@ -1003,11 +1003,10 @@ def _run(args: list[str]) -> int:
     # tag section that says "no changes under src/" reads as a pass however it was qualified.
     # Nothing is lost by stopping: converge the versions and run it again, and both halves are
     # answerable.
-    bin_dir = os.environ.get("BAO_BASE_BIN_DIR")
-    if not bin_dir:
-        _err("ERROR: BAO_BASE_BIN_DIR must be set by the bao-base run script\n")
-        return 1
-    conflicts = subprocess.run([str(Path(bin_dir) / "run-python"), "dependency-conflicts.py"]).returncode
+    # dependency-conflicts runs in this environment, which is bao-base's
+    conflicts = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent / "dependency-conflicts.py")]
+    ).returncode
     if conflicts != 0:
         return conflicts
     _log("every dependency shared with a repository this one depends on is staged at the same commit")

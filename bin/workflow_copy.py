@@ -9,9 +9,9 @@ Two ways in, which is why the check has its own module rather than living inside
 
 - `doctor` lists it among every other repo-health check, for a developer at a keyboard.
 - run directly (`lib/bao-base/run workflow_copy`) it reports just this check, which is what the
-  test-foundry action calls. `run` provisions itself — bin/run-python installs uv and runs against
-  bin/pyproject.toml — so the action reaches it with nothing but bash, python3 and curl, before node
-  exists and without every consuming repo wiring a package.json entry.
+  test-foundry action calls. `run` builds its own Python environment — it runs the uv the action
+  installs first, against bao-base's pyproject.toml — so the action reaches it with nothing but bash,
+  python3 and uv, before node exists and without every consuming repo wiring a package.json entry.
 
 **This is the only check the action runs, and adding a second is a decision, not a tidy-up.** doctor
 runs on one machine, against a checkout that developer controls, where a false alarm costs a minute.

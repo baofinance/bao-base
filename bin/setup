@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """`yarn setup`: what a clone needs once, before it is worked in. It is safe at any time.
 
+bao-base's own environment, every bao-base script's and tool's, is built before this starts: `run` starts it
+through `uv run`, in that environment.
+
 1. `git dep setup`, run by the script's path, for the repository it is typed in. That writes the settings
    every clone holds, which the cookbook (doc/dependencies.md) gives, and the alias that lets git run
    `git dep`. It moves no folder.

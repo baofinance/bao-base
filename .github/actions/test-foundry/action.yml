@@ -35,12 +35,18 @@ runs:
         brew install bash
         bash --version
 
+    - name: Install uv python framework
+      shell: bash
+      run: |
+        curl -LsSf https://astral.sh/uv/install.sh | bash
+      id: uv-install
+
     - name: Check the workflows copied from bao-base
       shell: bash
       run: |
         # This repo's copies of bao-base's workflows still match the originals. Placed before the
-        # expensive setup because it needs none of it — bao-base's run provisions its own python —
-        # so drift is reported in seconds instead of after foundry, node and a full install. It is
+        # expensive setup because it needs only uv, installed just before it, which builds bao-base's
+        # python — so drift is reported in seconds instead of after foundry, node and a full install. It is
         # the only check run from here on purpose; see bin/workflow_copy.py for why adding a second
         # is a decision rather than a tidy-up.
         #
@@ -53,12 +59,6 @@ runs:
         # ci-execute-next-line
         if [[ -d lib/bao-base ]]; then lib/bao-base/run workflow_copy; else ./run workflow_copy; fi
       id: workflow-copy
-
-    - name: Install uv python framework
-      shell: bash
-      run: |
-        curl -LsSf https://astral.sh/uv/install.sh | bash
-      id: uv-install
 
     - name: Resolve latest nightly tag
       id: nightly

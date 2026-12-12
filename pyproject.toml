@@ -6,17 +6,40 @@ requires-python = ">=3.9,<3.14"
 
 dependencies = [
   "ruff==0.15.22",
-  "pandas>=2.3.3",
+  # Core data utilities
+  "pandas~=2.2.3",
+  "tabulate~=0.9.0",
+  "toml~=0.10.2",
+  "python-dotenv~=1.1.0",
+  # Coloured terminal output (doctor.py pass/fail report)
+  "rich~=13.7",
+  # keccak256, for deployed.json's bytecode digests. The ecosystem hashes with keccak and `cast
+  # keccak` is what anyone checking a value by hand will reach for; sha256 was chosen only because it
+  # is in the stdlib, which is convenience deciding a format others have to verify against.
+  "pycryptodome~=3.20",
+  # Stage timings for deployment recovery: a named timer per stage writes its own line and keeps
+  # per-stage totals for the closing summary, so nothing is parsed back out of the log.
+  "codetiming~=1.4",
+  # ABI decoding of a view's struct or array answer, for the approved file: the Ethereum Foundation's own library,
+  # the one web3.py decodes with
+  "eth-abi~=5.2",
+  # Testing frameworks
   "pytest~=8.4.0",
   "pytest-cov~=4.1.0",
-  "tabulate>=0.9.0",
-  "slither-analyzer>=0.11.3",
+  "pytest-xdist~=3.5.0",
+  "coverage~=7.3.2",
+  # JSONC parsing (doctor reads .vscode/settings.json)
+  "json5>=0.15.0",
+  # Static analysis of the Solidity sources (`yarn slither`)
+  "slither-analyzer==0.11.3",
   "solc-select>=1.0.4",
 ]
 
 [tool.uv]
 # Force uv to treat this as an application/environment, not a package to publish.
 package = false
+# The oldest uv that builds bao-base's environment and writes its lock: uv refuses an older one.
+required-version = ">=0.13.8"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -33,5 +56,6 @@ line-length = 120
 # this also covers the lib of every repository that extends these settings.
 extend-exclude = ["lib"]
 # git runs the script as `git dep`, so it has no .py ending, and ruff reads only files that have one unless told.
-# `bin/setup`, which `yarn setup` runs, has none either.
-extend-include = ["bin/git-dep", "bin/setup"]
+# `bin/setup`, which `yarn setup` runs, has none either, nor have `bin/ruff` and `bin/slither`, named after the
+# commands they run.
+extend-include = ["bin/git-dep", "bin/setup", "bin/ruff", "bin/slither"]

@@ -3,81 +3,29 @@ set -euo pipefail
 shopt -s extdebug
 
 # assumed environment variables - also keeps shellcheck happy
-BAO_BASE_BIN_DIR=$BAO_BASE_BIN_DIR
 BAO_BASE_DIR=$BAO_BASE_DIR
-BAO_BASE_OS=$BAO_BASE_OS
 BAO_BASE_VERBOSITY=$BAO_BASE_VERBOSITY
 
-# Optional leading `--project <dir>`: run against that project's pyproject.toml (e.g. the bao-base
-# ROOT, where ruff's version AND its [tool.ruff] config live) instead of the default bin env. Anything
-# after it is the script/command + its args, exactly as before.
-DEPENDENCIES_DIR_OVERRIDE=""
-if [[ "${1:-}" == "--project" ]]; then
-  DEPENDENCIES_DIR_OVERRIDE="$2"
-  shift 2
-fi
-
-# Set the path to the script
+# What to run: the path of a Python file (`run` hands over the bin script it chose), or the name of a
+# command in bao-base's environment (ruff, slither). A bare name is always a command: bin/ruff, a bash
+# wrapper, hands on the name `ruff`, which read as a file in bin would name the wrapper itself.
 SCRIPT="$1"
 shift
 debug "Script to run: $SCRIPT"
 debug "Arguments: $*"
 debug "Verbosity level: $BAO_BASE_VERBOSITY"
 
-# Set up directories: an explicit --project wins; else if "script" is a directory, use it; else bin.
-if [[ -n "$DEPENDENCIES_DIR_OVERRIDE" ]]; then
-  DEPENDENCIES_DIR="$DEPENDENCIES_DIR_OVERRIDE"
-elif [ ! -d "$BAO_BASE_BIN_DIR/$SCRIPT" ]; then
-  DEPENDENCIES_DIR="$BAO_BASE_BIN_DIR"
-else
-  DEPENDENCIES_DIR="$BAO_BASE_BIN_DIR/$SCRIPT"
+# uv is the one on the PATH, where uv's installer puts it. bao-base's pyproject.toml names the oldest uv it accepts.
+if ! UV_BIN=$(command -v uv); then
+  error "uv is not on the PATH. Install it with uv's installer: https://docs.astral.sh/uv/getting-started/installation/"
 fi
-debug "Dependencies directory: $DEPENDENCIES_DIR"
-
-# don't touch .profile or .bashrc
-export UV_UNMANAGED_INSTALL=1
-
-# Local directories for tools and environments
-# shellcheck disable=SC2154
-UV_DIR="$BAO_BASE_TOOLS_DIR/uv"
 
 # environment variables used by uv
+# shellcheck disable=SC2154
 export UV_PYTHON_BIN_DIR="$BAO_BASE_TOOLS_DIR/python/bin" # where it installs python
 # uv's cache is left at its default (~/.cache/uv): absolute, and shared by every repository. A path under
 # BAO_BASE_TOOLS_DIR is relative to this directory, so a child that runs elsewhere - a recovery syncing a
 # commit's toolchain inside its export - would name an empty cache there and download everything again.
-
-# Define uv and virtual environment paths based on OS
-if [[ "$BAO_BASE_OS" == "windows" ]]; then
-  UV_BIN="$UV_DIR/uv.exe"
-else
-  UV_BIN="$UV_DIR/uv"
-fi
-
-mutex_acquire "uv"
-
-# Install uv locally
-if [[ ! -x "$UV_BIN" ]]; then
-  debug "uv not found at $UV_BIN, installing to $UV_DIR..."
-
-  # Create only a temp directory for Cargo/Rustup (still needed)
-  temp_install_dir="$BAO_BASE_TOOLS_DIR/cargo"
-
-  # Download and execute the script directly without saving to a temp file
-  installation_output=$(curl -fsSL https://astral.sh/uv/install.sh | CARGO_HOME="$temp_install_dir" RUSTUP_HOME="$temp_install_dir/rustup" UV_INSTALL_DIR="$UV_DIR" NO_MODIFY_PATH=1 bash 2>&1) || {
-    rm -rf "$temp_install_dir"
-    error "Failed to install uv"
-    info1 "Installation output: $installation_output"
-    exit 1
-  }
-
-  # Output the installation results through the info function
-  info1 "$installation_output"
-  rm -rf "$temp_install_dir"
-  debug "uv installed successfully to: $UV_BIN"
-fi
-
-mutex_release "uv"
 
 debug "Using uv at: $UV_BIN: $($UV_BIN --version)" # lint-bash disable=command-substitution
 UV_CMD=("$UV_BIN")
@@ -95,15 +43,11 @@ else
 fi
 debug "Using command: ${UV_CMD[*]}"
 
-# Check for pyproject.toml
-PYPROJECT_TOML="$DEPENDENCIES_DIR/pyproject.toml"
+# Every bao-base script and tool runs in bao-base's one environment, built from its root pyproject.toml.
+PYPROJECT_TOML="$BAO_BASE_DIR/pyproject.toml"
 if [[ ! -f "$PYPROJECT_TOML" ]]; then
   error "No pyproject.toml found at $PYPROJECT_TOML"
-  exit 1
 fi
-debug "Found pyproject.toml file at $PYPROJECT_TOML"
-
-debug "Using pyproject.toml at $PYPROJECT_TOML"
 debug "Using pyproject.toml at $PYPROJECT_TOML"
 
 # build the command - let uv handle everything automatically
@@ -113,20 +57,7 @@ debug "Using pyproject.toml at $PYPROJECT_TOML"
 # - Generate/update uv.lock if needed
 # - Install dependencies from pyproject.toml/uv.lock
 UV_RUN_CMD=("${UV_CMD[@]}")
-UV_RUN_CMD+=("run" "--project" "$DEPENDENCIES_DIR")
-
-# Check if the script is a Python script or a command
-debug "Checking if '$DEPENDENCIES_DIR/$SCRIPT.py' exists"
-if [ -f "$DEPENDENCIES_DIR/$SCRIPT" ]; then
-  debug "Running Python script: $DEPENDENCIES_DIR/$SCRIPT"
-  UV_RUN_CMD+=("$DEPENDENCIES_DIR/$SCRIPT")
-elif [ -f "$DEPENDENCIES_DIR/$SCRIPT.py" ]; then
-  debug "Running Python script: $DEPENDENCIES_DIR/$SCRIPT.py"
-  UV_RUN_CMD+=("$DEPENDENCIES_DIR/$SCRIPT.py")
-else
-  debug "Running Python command: $SCRIPT"
-  UV_RUN_CMD+=("$SCRIPT")
-fi
+UV_RUN_CMD+=("run" "--project" "$BAO_BASE_DIR" "$SCRIPT")
 
 # Add all arguments
 for arg in "$@"; do

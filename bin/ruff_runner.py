@@ -1,10 +1,10 @@
 """Find and run the bao-base project's ruff - the one resolver shared by the `fmt-python` /
 `lint-python` wrappers, so "which ruff" lives in a single place.
 
-Ruff comes from the bao-base ROOT project (its pyproject.toml owns the version AND the `[tool.ruff]`
-config), auto-loaded on demand via `run-python --project <root>` — the same uv bootstrap every other
-bao-base tool uses (and the same ruff the editor is wired to). The `format`/`check` subcommand and any
-flags are the caller's; this just hands them to ruff.
+Ruff comes from bao-base's environment (its pyproject.toml owns the version AND the `[tool.ruff]`
+config): `run` starts the wrappers there, with that environment's commands first on the PATH, and the
+editor's bin/ruff runs the same ruff. The `format`/`check` subcommand and any flags are the caller's;
+this just hands them to ruff.
 
 Named `ruff_runner`, not `ruff`: `bin/` is on `sys.path`, so a `ruff.py` here would shadow the `ruff`
 package in the venv's site-packages (the ruff distribution ships a Python launcher module alongside
@@ -26,8 +26,5 @@ def default_paths() -> list[str]:
 
 
 def run(*args: str) -> int:
-    """Run ruff from the bao-base ROOT project, auto-loaded via `run-python --project <root>` (the same
-    uv bootstrap every other bao-base tool uses); return ruff's exit code."""
-    bin_dir = Path(__file__).resolve().parent
-    run_python = bin_dir / "run-python"
-    return subprocess.run([str(run_python), "--project", str(bin_dir.parent), "ruff", *args]).returncode
+    """Run the ruff of the environment this runs in, bao-base's; return ruff's exit code."""
+    return subprocess.run(["ruff", *args]).returncode

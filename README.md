@@ -183,27 +183,6 @@ You will need to set up you `package.json` so that it has the following:
 }
 ```
 
-### running it all
-
-This workflow can be executed locally. Add this to your `package.json`
-
-```json
-{
-  "scripts": {
-    "pre-push": "gh act -P ubuntu-latest=-self-hosted",
-    "install:act": "gh extension install https://github.com/nektos/gh-act"
-  }
-}
-```
-
-There is no npm package for this, so you have to install it manually by:
-
-```shell
-$ yarn install:act
-```
-
-The local execution uses your .env file which is not available on github so you need to add any API keys into you github repo.
-
 # Development
 
 ## Foundry
@@ -225,6 +204,9 @@ https://book.getfoundry.sh/
 
 ### build and test
 
+bao-base's scripts run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which
+must be on the PATH. `required-version` in `pyproject.toml` names the oldest uv they accept.
+
 ```shell
 $ yarn              # install node dependencies
 $ yarn test         # build and run tests, also installs git submodules
@@ -241,12 +223,4 @@ We store those file `coverage.txt`, `sizes.txt`, and `gas.txt` in git so that th
 $ yarn fmt      # uses prettier
 $ yarn slither
 $ yarn lint     # uses solhint
-```
-
-### running it all
-
-You can run all the commands above before you `commit` and certainly before you `push` by:
-
-```shell
-$ yarn pre-push
 ```

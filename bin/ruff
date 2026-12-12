@@ -1,22 +1,14 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""ruff from bao-base's environment: the `ruff.path` each repository's `.vscode/settings.json` names.
 
-# Run ruff from the bao-base ROOT project: lib/bao-base/pyproject.toml owns ruff's version AND its
-# [tool.ruff] config, so ruff resolves there — not the shared bin env, not a per-tool dir. run-python
-# does the uv/python/venv bootstrap, so ruff auto-loads on demand like every other bao-base tool.
-#
-# Reached two ways; the only difference is whether `run` has set up the environment yet:
-#  - `run ruff …`  — run has already set BAO_BASE_* and SOURCES this, so just do the work (no `exec`,
-#                    which would replace run's own shell).
-#  - direct exec   — the editor's `ruff.path` runs this with no environment. Re-enter through `run`
-#                    (which sets it up) rather than duplicating run's preamble here. `-q` because run's
-#                    INFO lines go to STDOUT and would corrupt ruff's LSP stdio (run-python is quiet).
-if [[ -z "${BAO_BASE_BIN_DIR:-}" ]]; then
-  self="$(readlink -f "${BASH_SOURCE[0]}")"
-  # dirname of a path readlink already resolved, so there is no failure to check
-  exec "$(dirname "$(dirname "$self")")/run" -q ruff "$@" # lint-bash disable=command-substitution
-fi
+bao-base's pyproject.toml holds ruff's version and its `[tool.ruff]` settings, and `uv run` runs ruff in that
+environment, building it first when it is missing or behind its lock. `-qq` because the editor speaks to ruff
+over its standard input and output, which no line of uv's may enter. The standard library only: the editor
+starts this with the system's python3, outside any environment.
+"""
 
-# set by `run`; unset it would send ruff to the wrong project and so to the wrong [tool.ruff] config
-: "${BAO_BASE_DIR:?must be set by the bao-base run script}"
-"$BAO_BASE_BIN_DIR/run-python" --project "$BAO_BASE_DIR" ruff "$@"
+import os
+import sys
+from pathlib import Path
+
+os.execvp("uv", ["uv", "-qq", "run", "--project", str(Path(__file__).resolve().parent.parent), "ruff", *sys.argv[1:]])
