@@ -1,4 +1,4 @@
-"""Tests for bin/optional-yarn-script — running a project's optional package.json script.
+"""Tests for bao-optional-yarn-script — running a project's optional package.json script.
 
 The test-foundry action offers a consumer two of these: `debug`, a pre-test diagnostic run before
 anything slow, and `wtf`, bespoke checks run at the end. They ask the same question — does this
@@ -6,23 +6,23 @@ project define the script at all? — and differ only in what printing something
 output is information; for `wtf` output IS the verdict. So they share one implementation, and the
 difference is the `--output-means-failure` flag.
 
-Why a script rather than shell inside action.yml: shell embedded in a step is reachable only by
-GitHub. Here it is reachable by `run`, which makes it both replayable through bin/CI and testable
+Why a tool rather than shell inside action.yml: shell embedded in a step is reachable only by
+GitHub. Here it is reachable by `run`, which makes it both replayable through `run CI` and testable
 from here.
 
 Every test puts a stub `yarn` on PATH whose behaviour it chooses, so the four combinations of
-"printed something" and "exited non-zero" are all reachable without a real project. Invoked as bash
-directly rather than through `run`, which would add provisioning for no benefit — the same shape as
-test_ci.py.
+"printed something" and "exited non-zero" are all reachable without a real project. The entry point
+runs directly rather than through `run`, which would add provisioning for no benefit — the same shape
+as test_ci.py.
 """
 
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
-BAO_BASE = Path(__file__).resolve().parents[2]
-SCRIPT = BAO_BASE / "bin" / "optional-yarn-script"
+SCRIPT = Path(sys.executable).parent / "bao-optional-yarn-script"
 
 # Stands in for yarn. One stub covers every case; which branch it takes is chosen per test through
 # YARN_MODE. An unset mode is a loud failure rather than a silent success, so a test that forgets to
@@ -54,7 +54,7 @@ def invoke(tmp_path, *args, scripts=None, package_json=True, yarn_mode="silent")
         (project / "package.json").write_text(json.dumps({"scripts": scripts or {}}))
 
     return subprocess.run(
-        ["bash", str(SCRIPT), *args],
+        [str(SCRIPT), *args],
         cwd=project,
         env={**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}", "YARN_MODE": yarn_mode},
         capture_output=True,
@@ -133,7 +133,7 @@ def test_an_unreadable_package_json_is_an_error_not_an_absent_script(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     (project / "package.json").write_text("{ not json")
-    result = subprocess.run(["bash", str(SCRIPT), "debug"], cwd=project, capture_output=True, text=True)
+    result = subprocess.run([str(SCRIPT), "debug"], cwd=project, capture_output=True, text=True)
     assert result.returncode != 0
     assert "package.json" in result.stderr
 
@@ -141,7 +141,7 @@ def test_an_unreadable_package_json_is_an_error_not_an_absent_script(tmp_path):
 def test_a_missing_script_name_is_rejected(tmp_path):
     result = invoke(tmp_path, "--output-means-failure")
     assert result.returncode != 0
-    assert "script name" in result.stderr
+    assert "required: script_name" in result.stderr
 
 
 def test_an_unknown_flag_is_rejected(tmp_path):

@@ -1,0 +1,225 @@
+"""Replay what GitHub runs for a repository: the steps of its actions marked `# ci-execute-next-line`.
+
+Without an action named, a run covers every action the repository's own workflows use, which is what GitHub runs for
+it: all of bao-base's in bao-base, the one a project has copied in a project. The workflows are the repository's, in
+`.github/workflows` of the folder the command is typed in; the actions they name are bao-base's, in
+`$BAO_BASE_DIR/.github/actions`, which `run` sets.
+
+A run that stops part-way, at a failing step or at Ctrl-C, carries on with `--retry` from the step that stopped, or
+with `--skip` from the step after it. `tmp/.ci-state` records where it stopped, from before each step starts until
+every step of the run has passed.
+"""
+
+import argparse
+import logging
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from bao_base import log
+
+LOGGER = logging.getLogger("bao_base.ci")
+
+MARKER = "# ci-execute-next-line"
+
+RESUME = "Run 'yarn CI --retry' (or -r) to retry this step, or 'yarn CI --skip' (or -s) to skip it."
+
+# A workflow reaches an action through a `uses:` naming a folder in the repository. The other kind of `uses:` names a
+# published action (actions/checkout@v6), which has no local path.
+LOCAL_ACTION = re.compile(r"^(-\s+)?uses:\s*(\.\S+)\s*$")
+
+# `run` is recognised only where a command can start: the start of the line, or after `; `, `then ` or `else `, as in
+# the one-line if of the step that locates bao-base. Matched anywhere, the "/run" in a message or a URL would put a
+# GitHub-only step into the replay.
+RUN_INVOCATION = re.compile(r"(^|; |then |else )(\S*/)?run\s")
+
+
+def is_replayable(command: str) -> bool:
+    """Whether `command` runs locally: a yarn script, or a target of bao-base's `run`, which needs neither node nor a
+    package.json entry, so an action can use it before yarn exists. Anything else is a GitHub-only step."""
+    return command.startswith("yarn ") or RUN_INVOCATION.search(command) is not None
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Each line is shown before the step after it writes its own output to the same stream.
+    sys.stdout.reconfigure(line_buffering=True)
+    log.configure(os.environ, sys.stderr)
+    parser = argparse.ArgumentParser(prog="CI", description=__doc__.partition("\n")[0])
+    parser.add_argument(
+        "action", nargs="?", help="one folder of bao-base's .github/actions; without it, each one the workflows use"
+    )
+    parser.add_argument("-d", "--debug", action="store_true", help="list the steps a run would run, and run none")
+    resume = parser.add_mutually_exclusive_group()
+    resume.add_argument("-r", "--retry", action="store_true", help="carry on the stopped run from the step that stopped")
+    resume.add_argument("-s", "--skip", action="store_true", help="carry on the stopped run from the step after it")
+    arguments = parser.parse_args(argv)
+
+    actions_dir = Path(os.environ["BAO_BASE_DIR"]) / ".github" / "actions"
+    workflows_dir = Path.cwd() / ".github" / "workflows"
+    state_file = Path.cwd() / "tmp" / ".ci-state"
+    action_argument = arguments.action
+    resuming = arguments.retry or arguments.skip
+
+    # What a stopped run left: the action argument it was given, where it stopped, and the actions it finished. A new
+    # run leaves the file alone until it records its own first step, so a run stopped by a mistyped action name or a
+    # broken action.yml leaves the stopped run resumable.
+    stopped_action = ""
+    stopped_step = 0
+    completed: list[str] = []
+    if resuming:
+        if not state_file.is_file():
+            invocation = f"yarn CI {action_argument}" if action_argument else "yarn CI"
+            LOGGER.error(f"no .ci-state file found — run '{invocation}' first")
+            return 1
+        text = state_file.read_text()
+        record = {words[0]: words[1:] for words in (line.split() for line in text.splitlines()) if words}
+        stopped = record.get("stopped", [])
+        if len(stopped) != 2 or not stopped[1].isdigit():
+            LOGGER.error(f"{state_file} does not record where a run stopped; it holds:\n{text}")
+            return 1
+        stopped_action, stopped_step = stopped[0], int(stopped[1])
+        completed = record.get("completed", [])
+        stopped_run = " ".join(record.get("action", []))
+        # An action argument says which action to run; --retry and --skip carry on the run that stopped. Naming
+        # another run than the one recorded asks for both, and either reading does something nobody asked for.
+        if action_argument is not None and action_argument != stopped_run:
+            if stopped_run:
+                LOGGER.error(
+                    f"the run to resume was started as '{stopped_run}', so it cannot be resumed as '{action_argument}'"
+                )
+            else:
+                LOGGER.error(f"the run to resume was started with no action, so it cannot be resumed as '{action_argument}'")
+            return 1
+        # carrying on covers what the stopped run covered, so a bare --retry needs no argument back
+        action_argument = stopped_run or None
+
+    # Each action the run covers, with the workflows that use it, for the run to announce.
+    actions: dict[str, str] = {}
+    if action_argument is not None:
+        actions[action_argument] = ""
+    else:
+        for workflow in sorted(workflows_dir.glob("*.yml")) + sorted(workflows_dir.glob("*.yaml")):
+            # A "latest" workflow is its stable twin with another foundry version, and the replay installs no foundry,
+            # so it would repeat the stable workflow's steps.
+            if workflow.name.endswith(("latest.yml", "latest.yaml")):
+                continue
+            for line in workflow.read_text().splitlines():
+                match = LOCAL_ACTION.match(line.lstrip())
+                if match is None or "/.github/actions/" not in match.group(2):
+                    continue
+                name = match.group(2).removesuffix("/").rpartition("/")[2]
+                # The stable and latest workflows use one action between them, and so may any other pair: an action
+                # runs once, announced with each workflow that uses it.
+                actions[name] = f"{actions[name]} {workflow.name}" if name in actions else workflow.name
+    if not actions:
+        LOGGER.error(
+            f"no workflow in {workflows_dir} names an action in this repo\n"
+            "(workflows whose name ends 'latest.yml' are not among those looked at)"
+        )
+        return 1
+    if resuming and stopped_action not in actions:
+        LOGGER.error(
+            f"the run to resume stopped in '{stopped_action}', which this run does not cover\n"
+            f"this run covers: {' '.join(actions)}"
+        )
+        return 1
+
+    # The file is removed at the end only when it records this run: the stopped run this one carries on, or a run
+    # that recorded a step of its own.
+    records_this_run = resuming
+    skipped: list[str] = []
+    for action, workflows in actions.items():
+        if resuming and action in completed:
+            continue
+        print()
+        print(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
+
+        action_yml = actions_dir / action / "action.yml"
+        if not action_yml.is_file():
+            # The valid names are written down nowhere else: they are the folders that hold an action.yml.
+            valid = sorted(path.parent.name for path in actions_dir.glob("*/action.yml"))
+            listing = f"valid actions: {' '.join(valid)}" if valid else f"no action.yml found under {actions_dir}/"
+            LOGGER.error(f"actions file not found: {action_yml}\n{listing}")
+            return 1
+
+        steps: list[str] = []
+        marked = False
+        for line in action_yml.read_text().splitlines():
+            command = line.lstrip()
+            if marked:
+                if not command:
+                    LOGGER.error(f"blank line after '{MARKER}' in {action_yml}")
+                    return 1
+                if not is_replayable(command):
+                    LOGGER.error(f"'{MARKER}' not followed by a yarn script or a bao-base 'run' target (got: {command})")
+                    return 1
+                steps.append(command)
+                marked = False
+            elif command == MARKER:
+                marked = True
+            elif is_replayable(command):
+                skipped.append(f"{action}: {command}")
+        if marked:
+            LOGGER.error(f"'{MARKER}' at end of file with no following command")
+            return 1
+
+        # Only the action the run stopped in starts part-way; the ones after it have not been reached.
+        start = 0
+        if resuming and action == stopped_action:
+            if stopped_step >= len(steps):
+                LOGGER.error(f"the run to resume stopped at step {stopped_step + 1} of {action}, which has {len(steps)}")
+                return 1
+            start = stopped_step
+            if arguments.skip:
+                print(f"Skipping {action} step {start + 1} of {len(steps)}: {steps[start]}")
+                start += 1
+            else:
+                print(f"Retrying from {action} step {start + 1} of {len(steps)}: {steps[start]}")
+
+        for index in range(start, len(steps)):
+            command = steps[index]
+            print()
+            print(f"=== {action} [{index + 1}/{len(steps)}] {command} ===")
+            if arguments.debug:
+                print("[debug] skipping execution")
+                continue
+            # The step to resume at is recorded before the step runs. A run stops in three ways, and only a failing
+            # step returns here: Ctrl-C stops this process along with the step, and a machine that goes away runs
+            # nothing more. With it goes the run it belongs to: the action argument (empty when the workflows chose
+            # the actions), so carrying on resumes that run, and the actions finished, so a resume skips them by name.
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                f"action {action_argument or ''}\nstopped {action} {index}\ncompleted {' '.join(completed)}\n"
+            )
+            records_this_run = True
+            # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or an
+            # environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
+            # startup file a script shell reads.
+            step = subprocess.Popen(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
+                env={name: value for name, value in os.environ.items() if name != "BASH_ENV"},
+            )
+            try:
+                status = step.wait()
+            except KeyboardInterrupt:
+                # Ctrl-C reaches the step too: the run stops once the step has ended.
+                step.wait()
+                LOGGER.error(f"INTERRUPTED at {action} step {index + 1}/{len(steps)}: {command}\n{RESUME}")
+                return 130
+            if status != 0:
+                LOGGER.error(f"FAILED at {action} step {index + 1}/{len(steps)}: {command}\n{RESUME}")
+                return 1
+        completed.append(action)
+
+    # A --debug run runs no step, so it finishes no run and leaves the file as it found it.
+    if not arguments.debug and records_this_run:
+        state_file.unlink(missing_ok=True)
+
+    if skipped:
+        print()
+        print(f"=== commands not executed (add '{MARKER}' above to run) ===")
+        for command in skipped:
+            print(f"  {command}")
+    return 0

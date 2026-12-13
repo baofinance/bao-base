@@ -41,6 +41,7 @@ dependencies = [
 [project.scripts]
 bao-anvil = "bao_base.anvil_fork:main"
 bao-broadcast-scope = "bao_base.broadcast_scope:main"
+bao-CI = "bao_base.ci:main"
 bao-CI-long = "bao_base.ci_long:main"
 bao-compare-duration = "bao_base.compare_duration:main"
 bao-compare-gas = "bao_base.compare_gas:main"
@@ -58,7 +59,9 @@ bao-gas = "bao_base.forge_test_runs:run_gas"
 bao-gas-usd = "bao_base.gas_usd:main"
 bao-import-direction = "bao_base.import_direction:main"
 bao-lint-python = "bao_base.lint_python:main"
-bao-pytest = "bao_base.pytest:main"
+bao-optional-yarn-script = "bao_base.optional_yarn_script:main"
+# pytest's own command: the function pytest's `pytest` script runs
+bao-pytest = "pytest:console_main"
 bao-regression-of = "bao_base.regression_of:main"
 bao-reinitializer-access = "bao_base.reinitializer_access:main"
 bao-run-and-verify = "bao_base.run_and_verify:main"
@@ -95,10 +98,11 @@ required-version = ">=0.13.8"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = "test_*.py"
+# -v names each test with its result.
 # duration_of returns before it measures anything (see the comment at that return), so the
 # tests covering what it records and compares have nothing to run against. They are excluded rather
 # than changed, and go back in the run when that return is removed.
-addopts = "--ignore=tests/bin/test_duration_of.py"
+addopts = "-v --ignore=tests/bin/test_duration_of.py"
 
 [tool.ruff]
 line-length = 120

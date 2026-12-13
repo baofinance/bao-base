@@ -1,107 +1,46 @@
-"""Tests for the pytest runner, which `./run pytest` runs: pytest in bao-base's Python environment.
+"""Tests for `run pytest`: pytest's own command, in bao-base's Python environment.
 
-pytest reads each path from the folder it is typed in, and takes its test paths from the project's configuration
-when given none. So the wrapper passes every argument unchanged, adding only `-v` when no verbosity is given.
-
-Each test runs the wrapper from a folder outside bao-base, with `BAO_BASE_DIR` naming a folder that holds `tests/`,
-as `run` sets it when typed from another repository. A stub `python3` first on PATH records the arguments it was
-given and exits as told, so what reaches pytest is read back exactly. The wrapper runs directly, not through `run`,
-which would run its own `python3` from PATH and so the stub.
+Each test runs `run pytest` from a project folder outside bao-base, as harbor's `yarn test:python` does, on one test
+file of two tests: one passes, one fails. pytest reads its paths and its configuration from the folder it is typed
+in, so what it reports is what it was given.
 """
 
-import json
-import os
+import re
 import subprocess
-import sys
 from pathlib import Path
 
-WRAPPER = Path(sys.executable).parent / "bao-pytest"
+from bao_base import BAO_BASE
 
-# Stands in for python3. It runs under this interpreter by its absolute path, so it never finds itself on PATH.
-STUB_PYTHON = """#!{interpreter}
-import json, os, sys
-with open(os.environ["STUB_RECORD"], "w") as record:
-    json.dump(sys.argv[1:], record)
-sys.exit(int(os.environ["STUB_EXIT"]))
+TWO_TESTS = """
+def test_passes():
+    pass
+
+
+def test_fails():
+    assert False
 """
 
 
-def invoke(tmp_path: Path, *args: str, exit_code: int = 0) -> tuple[subprocess.CompletedProcess, list[str] | None]:
-    """Run the wrapper from `tmp_path/typed`, with `BAO_BASE_DIR` at `tmp_path/project`. Both folders hold
-    `tests/test_a.py`. Returns the wrapper's completed process and the arguments the stub `python3` was given, or
-    None when it was not run."""
-    typed, project, stub = tmp_path / "typed", tmp_path / "project", tmp_path / "stub"
-    for folder in (typed, project):
-        (folder / "tests").mkdir(parents=True)
-        (folder / "tests" / "test_a.py").write_text("")
-    stub.mkdir()
-    python = stub / "python3"
-    python.write_text(STUB_PYTHON.format(interpreter=sys.executable))
-    python.chmod(0o755)
-    record = tmp_path / "record.json"
-    completed = subprocess.run(
-        [str(WRAPPER), *args],
-        cwd=typed,
-        env={
-            **os.environ,
-            "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
-            "BAO_BASE_DIR": str(project),
-            "STUB_RECORD": str(record),
-            "STUB_EXIT": str(exit_code),
-        },
-        capture_output=True,
-        text=True,
-    )
-    return completed, json.loads(record.read_text()) if record.exists() else None
+def run_pytest(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
+    """`run pytest <args>` typed in a project folder whose tests/test_two.py holds TWO_TESTS."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_two.py").write_text(TWO_TESTS)
+    return subprocess.run([str(BAO_BASE / "run"), "pytest", *args], cwd=tmp_path, capture_output=True, text=True)
 
 
-def test_a_long_keyword_expression_reaches_pytest_unchanged(tmp_path):
-    # A `-k` expression longer than a file name can be is a value, not a path: pytest runs, and is given it as typed.
-    expression = " or ".join(f"test_case_number_{i}" for i in range(20))
-    assert len(expression) > 255, len(expression)
+def test_the_arguments_reach_pytest_as_typed_and_nothing_is_added(tmp_path):
+    # `-k passes` reaching pytest deselects one test. Without `-v` pytest shows the file's results as one dot per
+    # test, so a verbosity added on the way would show the test's name instead.
+    completed = run_pytest(tmp_path, "tests/test_two.py", "-k", "passes")
 
-    completed, given = invoke(tmp_path, "-k", expression)
-
-    assert completed.returncode == 0, completed.stderr
-    assert given == ["-m", "pytest", "-v", "-k", expression], given
-
-
-def test_an_option_value_naming_a_folder_reaches_pytest_unchanged(tmp_path):
-    # `-k tests` selects by name. A folder of that name under bao-base does not make it a path.
-    completed, given = invoke(tmp_path, "-k", "tests")
-
-    assert completed.returncode == 0, completed.stderr
-    assert given == ["-m", "pytest", "-v", "-k", "tests"], given
-
-
-def test_a_path_reaches_pytest_as_typed(tmp_path):
-    # A path is read from the folder it is typed in, as pytest reads it: one that also exists under bao-base is not
-    # redirected there.
-    completed, given = invoke(tmp_path, "tests/test_a.py")
-
-    assert completed.returncode == 0, completed.stderr
-    assert given == ["-m", "pytest", "-v", "tests/test_a.py"], given
-
-
-def test_without_arguments_pytest_takes_its_own_test_paths(tmp_path):
-    # With no path given, pytest takes `testpaths` from the project's configuration, so the wrapper adds none.
-    completed, given = invoke(tmp_path)
-
-    assert completed.returncode == 0, completed.stderr
-    assert given == ["-m", "pytest", "-v"], given
-
-
-def test_a_verbosity_given_is_not_added_to(tmp_path):
-    # `-v` is added only when no verbosity is given: `-vv` stays as typed.
-    completed, given = invoke(tmp_path, "-vv")
-
-    assert completed.returncode == 0, completed.stderr
-    assert given == ["-m", "pytest", "-vv"], given
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "1 passed, 1 deselected" in completed.stdout, completed.stdout
+    assert re.search(r"^tests/test_two\.py \.", completed.stdout, re.MULTILINE), completed.stdout
 
 
 def test_the_exit_status_is_pytests(tmp_path):
-    # The wrapper's exit status is pytest's, so `yarn test:python` fails exactly when pytest does.
-    completed, given = invoke(tmp_path, "tests/test_a.py", exit_code=5)
+    # pytest exits 1 when a test fails, so `yarn test:python` fails exactly when pytest does.
+    completed = run_pytest(tmp_path, "tests/test_two.py")
 
-    assert given is not None, completed.stderr
-    assert completed.returncode == 5, completed.stderr
+    assert "1 failed, 1 passed" in completed.stdout, completed.stdout
+    assert completed.returncode == 1

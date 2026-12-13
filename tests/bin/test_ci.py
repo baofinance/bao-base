@@ -1,6 +1,6 @@
-"""Tests for bin/CI, which replays what GitHub runs — in sections, each headed by what it covers.
+"""Tests for bao-CI, which replays what GitHub runs — in sections, each headed by what it covers.
 
-This first one is how an unrecognised action name is reported. The action name is bin/CI's only
+This first one is how an unrecognised action name is reported. The action name is bao-CI's only
 positional argument, and the set of valid values is not written down anywhere a caller can see: it is
 whichever directories under .github/actions/ contain an action.yml. Naming the file that was not
 found tells you the guess was wrong but not what to guess instead, so the message has to enumerate
@@ -14,6 +14,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import pytest
 
 BAO_BASE = Path(__file__).resolve().parents[2]
 RUN = BAO_BASE / "run"
+CI = Path(sys.executable).parent / "bao-CI"
 ACTIONS_DIR = BAO_BASE / ".github" / "actions"
 
 
@@ -33,7 +35,7 @@ def run_ci(*args: str) -> subprocess.CompletedProcess:
 
 
 def run_ci_against(base_dir: Path, *args: str, cwd: Path = None) -> subprocess.CompletedProcess:
-    """bin/CI against a substitute BAO_BASE_DIR, so the actions it finds can be controlled.
+    """bao-CI against a substitute BAO_BASE_DIR, so the actions it finds can be controlled.
 
     Invoked directly rather than through `run`, which would supply the real BAO_BASE_DIR.
 
@@ -42,7 +44,7 @@ def run_ci_against(base_dir: Path, *args: str, cwd: Path = None) -> subprocess.C
     separate directories: the workflows are the repo's, the actions are bao-base's.
     """
     return subprocess.run(
-        ["bash", str(BAO_BASE / "bin" / "CI"), *args],
+        [str(CI), *args],
         cwd=str(cwd or base_dir),
         env={**os.environ, "BAO_BASE_DIR": str(base_dir)},
         capture_output=True,
@@ -98,7 +100,7 @@ def test_a_valid_action_is_accepted():
     assert result.returncode == 0
 
 
-# ── which commands bin/CI will replay ─────────────────────────────────────────────────────────────
+# ── which commands bao-CI will replay ─────────────────────────────────────────────────────────────
 # The action reaches bao-base two ways: through a repo's yarn scripts, and directly through
 # bao-base's own `run`, which needs neither node nor a package.json entry so CI can use it before
 # yarn exists. Both must replay locally — a step that only ever runs on GitHub is one you discover
@@ -134,7 +136,7 @@ def test_marked_yarn_command_is_still_executed(tmp_path):
 
 
 def test_marked_command_that_is_neither_is_rejected(tmp_path):
-    # the guard still has to fire: the marker means "replay this locally", and a step bin/CI cannot
+    # the guard still has to fire: the marker means "replay this locally", and a step bao-CI cannot
     # replay would be silently absent from every local run while appearing to be covered.
     name = _action_with_steps(
         tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        brew install bash\n"
@@ -193,10 +195,10 @@ def _stub_yarn(directory, exit_code):
 
 
 def execute_ci_against(base_dir, *args, stub_bin):
-    """bin/CI actually executing, rather than parsing under --debug. cwd is the fixture directory so
+    """bao-CI actually executing, rather than parsing under --debug. cwd is the fixture directory so
     the .ci-state file it writes as it runs lands there and not in the repo."""
     return subprocess.run(
-        ["bash", str(BAO_BASE / "bin" / "CI"), *args],
+        [str(CI), *args],
         cwd=base_dir,
         env={
             **os.environ,
@@ -209,7 +211,7 @@ def execute_ci_against(base_dir, *args, stub_bin):
 
 
 # Whether the tail of a compound command ran is probed through the filesystem, not through stdout:
-# bin/CI announces each step by echoing the command itself, so any marker word in the command is in
+# bao-CI announces each step by echoing the command itself, so any marker word in the command is in
 # the output before the command has run at all.
 
 
@@ -269,9 +271,9 @@ def _state(base_dir):
 
 
 def _stub_yarn_that_blocks_on(directory, blocking_argument):
-    """A `yarn` on PATH that hangs when given `blocking_argument`, so a test can interrupt bin/CI
+    """A `yarn` on PATH that hangs when given `blocking_argument`, so a test can interrupt bao-CI
     while a step is genuinely mid-flight. It announces the start through a file rather than stdout
-    because the test has to wait for that moment, and bin/CI's own pipes are read only on exit.
+    because the test has to wait for that moment, and bao-CI's own pipes are read only on exit.
 
     No child process runs between the file appearing and the hang. A bash script waiting for a child
     when Ctrl-C arrives carries on if that child then exits normally, so a `touch` finishing as the
@@ -292,15 +294,15 @@ def _stub_yarn_that_blocks_on(directory, blocking_argument):
 
 
 def interrupt_ci_during_the_blocking_step(base_dir, *args, stub_bin):
-    """Run bin/CI and Ctrl-C it while the blocking step runs.
+    """Run bao-CI and Ctrl-C it while the blocking step runs.
 
     Ctrl-C reaches every process in the terminal's foreground process group — the step's shell and
-    bin/CI alike — so the signal goes to the group, not to bin/CI's pid; signalling the pid alone
+    bao-CI alike — so the signal goes to the group, not to bao-CI's pid; signalling the pid alone
     would exercise a path no keypress produces. start_new_session puts the run in a group of its own
     so pytest is not signalled along with it.
     """
     process = subprocess.Popen(
-        ["bash", str(BAO_BASE / "bin" / "CI"), *args],
+        [str(CI), *args],
         cwd=base_dir,
         env={
             **os.environ,
@@ -314,7 +316,7 @@ def interrupt_ci_during_the_blocking_step(base_dir, *args, stub_bin):
     )
     deadline = time.monotonic() + 30
     while not (base_dir / "step-running").exists():
-        assert process.poll() is None, "bin/CI exited before reaching the blocking step"
+        assert process.poll() is None, "bao-CI exited before reaching the blocking step"
         assert time.monotonic() < deadline, "the blocking step never started"
         time.sleep(0.05)
     os.killpg(process.pid, signal.SIGINT)
@@ -323,7 +325,7 @@ def interrupt_ci_during_the_blocking_step(base_dir, *args, stub_bin):
 
 
 def test_an_interrupted_step_is_recorded_as_the_one_to_resume_at(tmp_path):
-    # Ctrl-C kills bin/CI along with the step, so nothing it could run as it exits would record
+    # Ctrl-C kills bao-CI along with the step, so nothing it could run as it exits would record
     # anything — and a power cut would not even allow that much.
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
@@ -414,7 +416,7 @@ def test_an_interrupt_before_any_step_starts_reports_nothing_to_resume(tmp_path)
     interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
 
     process = subprocess.Popen(
-        ["bash", str(BAO_BASE / "bin" / "CI"), name, "--retry", "--debug"],
+        [str(CI), name, "--retry", "--debug"],
         cwd=tmp_path,
         env={**os.environ, "BAO_BASE_DIR": str(tmp_path)},
         stdout=subprocess.PIPE,
@@ -621,7 +623,7 @@ def test_an_action_argument_replaces_the_derived_list(tmp_path):
 def _stub_yarn_logging(directory, failing_argument=None):
     """A `yarn` on PATH that records each invocation in ran.log and fails on one chosen argument.
 
-    The log is how a test tells which steps ran: bin/CI echoes each command before running it, so a
+    The log is how a test tells which steps ran: bao-CI echoes each command before running it, so a
     command's presence in stdout says only that it was announced.
     """
     directory.mkdir(exist_ok=True)

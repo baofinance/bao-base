@@ -52,7 +52,7 @@ runs:
         #
         # bao-base is lib/bao-base in a consumer and the repo itself when bao-base IS the repo, and
         # `uses:` takes no expressions so the path cannot be supplied where the action is referenced.
-        # Both cases fit in the one command, which is also what bin/CI replays locally — so the step
+        # Both cases fit in the one command, which is also what `run CI` replays locally — so the step
         # is the same line of shell wherever it runs. A repo with neither fails on the missing file,
         # which is the honest outcome: there is no bao-base to check against.
         cd ${{ inputs.cwd }}
@@ -121,7 +121,7 @@ runs:
       shell: bash
       run: |
         # A repo's own pre-test diagnostic — typically reporting whether the secrets its fork tests
-        # need actually arrived. Optional; bin/optional-yarn-script says why it is a package.json
+        # need actually arrived. Optional; bao_base.optional_yarn_script says why it is a package.json
         # script rather than a step added here, and what its output means.
         #
         # Placed here rather than first because it is a yarn script and yarn does not exist until the
