@@ -51,9 +51,12 @@ def test_a_script_without_extension_is_found_by_its_shebang(tmp_path):
 
 
 def test_a_shebang_after_the_first_line_does_not_make_a_bash_script(tmp_path):
-    # the control: a discovery that took every file holding a shebang line would pass the test above
+    # the control: a discovery that took every file holding a shebang line would pass the test above.
+    # The folder then holds no bash file, which is not an error: a run that failed would also print no finding.
     (tmp_path / "subject").write_text('not a script\n#!/usr/bin/env bash\necho "today $(date)"\n')
-    assert FINDING not in run_lint(BAO_BASE, tmp_path)[1]
+    status, output = run_lint(BAO_BASE, tmp_path)
+    assert status == 0, output
+    assert FINDING not in output
 
 
 def ignore_project(tmp_path, ignore_lines):

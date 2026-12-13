@@ -6,7 +6,7 @@ SHFMT_VERSION="3.11.0"
 # Create a new array starting with style options
 args=()
 # Use an associative array to ensure uniqueness of files
-declare -A file_set
+declare -A file_set=()
 
 SHEBANGS="#!/bin/bash:#!/usr/bin/env bash:#!/bin/sh:#!/usr/bin/env sh:#!/usr/bin/env bats:#!lib/bao-base/run"
 
