@@ -41,6 +41,21 @@ def test_command_substitution_is_still_reported(tmp_path):
     assert FINDING in lint(tmp_path, 'echo "today $(date)"\n')
 
 
+# A script without an extension, as most entry points in bin/ are, is found by its shebang. Only the first
+# line is a shebang: the same text on a later line is not, and does not make the file a bash script.
+
+
+def test_a_script_without_extension_is_found_by_its_shebang(tmp_path):
+    (tmp_path / "subject").write_text('#!/usr/bin/env bash\necho "today $(date)"\n')
+    assert FINDING in run_lint(BAO_BASE, tmp_path)[1]
+
+
+def test_a_shebang_after_the_first_line_does_not_make_a_bash_script(tmp_path):
+    # the control: a discovery that took every file holding a shebang line would pass the test above
+    (tmp_path / "subject").write_text('not a script\n#!/usr/bin/env bash\necho "today $(date)"\n')
+    assert FINDING not in run_lint(BAO_BASE, tmp_path)[1]
+
+
 def ignore_project(tmp_path, ignore_lines):
     """A directory holding one failing script, plus the .lint-bash-ignore read from the WORKING dir."""
     (tmp_path / "bin").mkdir()

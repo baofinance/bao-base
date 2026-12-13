@@ -72,7 +72,7 @@ for arg in "$@"; do
             # Use grep with -m1 to only match the first line of the file
             while IFS= read -r file; do
               # Validate that this is actually a bash file by checking first line contains shebang
-              if [[ -n "${file}" ]] && head -n1 "${file}" | grep -q "^${shebang}"; then
+              if [[ -n "${file}" ]] && grep -q "^${shebang}" < <(head -n1 "${file}"); then
                 info2 " found ${file} with ${shebang}"
                 file_set["$file"]=1
               fi
