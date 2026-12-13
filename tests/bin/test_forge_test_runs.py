@@ -1,4 +1,4 @@
-"""Tests for the forge runs bin/test, bin/gas and bin/coverage make, built by bin/forge_test_runs.py: the
+"""Tests for the forge runs `run test`, `run gas` and `run coverage` make, built by forge_test_runs: the
 command each run hands forge, the environment every run gets - so that no project's foundry.toml has to
 carry it - and what reaches forge when an entry point is run.
 
@@ -16,9 +16,10 @@ import tomllib
 
 import pytest
 
-import forge_test_runs
+from bao_base import forge_test_runs
 
-_BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
+# The folder of the environment's commands, which holds each run's entry point, `bao-<run>`.
+_ENTRY_POINTS = pathlib.Path(sys.executable).parent
 _RUNS = ["test", "gas", "coverage"]
 _INVARIANT_SETTINGS = ("FOUNDRY_INVARIANT_FAIL_ON_REVERT", "FOUNDRY_INVARIANT_RUNS", "FOUNDRY_INVARIANT_DEPTH")
 _EVERY_RUN = [
@@ -107,7 +108,7 @@ def _forge_saw(
         rerun_results_file.write_text(json.dumps(rerun_results))
         process_env["STUB_FORGE_RERUN_RESULTS"] = str(rerun_results_file)
     result = subprocess.run(
-        [sys.executable, str(_BIN / run), *arguments],
+        [str(_ENTRY_POINTS / f"bao-{run}"), *arguments],
         cwd=work,
         env=process_env,
         capture_output=True,
@@ -596,7 +597,7 @@ def _verify_run(
         calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
         return {"verified": verified, "calls": calls, "work": work}
     done = subprocess.run(
-        [sys.executable, str(_BIN / command), *arguments],
+        [str(_ENTRY_POINTS / f"bao-{command}"), *arguments],
         cwd=work,
         env=env,
         capture_output=True,

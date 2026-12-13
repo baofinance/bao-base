@@ -1,4 +1,4 @@
-"""bin/deployment_records.py's second layer: what a record MEANS.
+"""deployment_records' second layer: what a record MEANS.
 
 Built on a real git repository because the check that matters - "has this repo ever held this path" -
 is a question about history, and a fixture that faked it would only confirm the assertion was written
@@ -14,9 +14,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from deployment_records import Entry, normalise  # noqa: E402
+from bao_base.deployment_records import Entry, normalise
 
 REMAPPINGS = """[profile.default]
 src = "src"

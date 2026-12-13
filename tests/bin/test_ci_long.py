@@ -1,5 +1,5 @@
 """
-Tests for bin/CI-long.py - test-long and then CI, into one log, for overnight.
+Tests for CI-long - test-long and then CI, into one log, for overnight.
 
 Driven end to end through the stand-in `run` in conftest, which runs the real test-long when asked, so
 the hand-over of the log between the two is exercised as it happens in a real run.

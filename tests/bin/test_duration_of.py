@@ -1,5 +1,5 @@
 """
-Tests for bin/duration-of.py — the wrapper that records how long a run's test suites took.
+Tests for duration-of — the wrapper that records how long a run's test suites took.
 
 Duration is orthogonal to what a run measures, so this decorates any run rather than living inside
 `regression-of`: `duration-of test` covers the plain test run, `duration-of regression-of gas` the
@@ -11,14 +11,15 @@ dispatches bash scripts by SOURCING them, so a sourcing wrapper would be killed 
 command and lose the timings exactly when a regression occurred.
 """
 
-import importlib.util
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 
-DURATION_OF = pathlib.Path(__file__).resolve().parents[2] / "bin" / "duration-of.py"
+from bao_base import duration_of
+
+DURATION_OF = pathlib.Path(sys.executable).parent / "bao-duration-of"
 
 
 def _log(cpu_seconds: dict[str, float]) -> str:
@@ -43,14 +44,6 @@ BASELINE_CPU = {
 STUB_LOG = _log(BASELINE_CPU)
 
 
-def load_module():
-    spec = importlib.util.spec_from_file_location("duration_of", DURATION_OF)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module
-
-
 def run_wrapper(directory: pathlib.Path, exit_code: int, *args: str) -> subprocess.CompletedProcess:
     """Run duration-of against a stub `run` that prints a canned log and exits with `exit_code`.
 
@@ -62,7 +55,7 @@ def run_wrapper(directory: pathlib.Path, exit_code: int, *args: str) -> subproce
     stub.chmod(0o755)
     environment = dict(os.environ, BAO_BASE_DIR=str(directory))
     return subprocess.run(
-        [sys.executable, str(DURATION_OF), *args],
+        [str(DURATION_OF), *args],
         cwd=directory,
         env=environment,
         capture_output=True,
@@ -73,7 +66,7 @@ def run_wrapper(directory: pathlib.Path, exit_code: int, *args: str) -> subproce
 def test_name_deduced_from_command():
     # The measure is named after the run, taken as the last positional before the first flag: the
     # trailing argument is not usable because pass-through flags carry their own values.
-    measure_name = load_module().measure_name
+    measure_name = duration_of.measure_name
     assert measure_name(["test"]) == "test"
     assert measure_name(["regression-of", "gas"]) == "gas"
     assert measure_name(["regression-of", "gas", "--no-match-contract", "RangeIntegral"]) == "gas"
@@ -167,7 +160,7 @@ def test_change_is_written_against_a_committed_baseline():
         stub.write_text(f"#!/usr/bin/env bash\ncat <<'LOG'\n{regressed_log}LOG\nexit 0\n")
         stub.chmod(0o755)
         result = subprocess.run(
-            [sys.executable, str(DURATION_OF), "test"],
+            [str(DURATION_OF), "test"],
             cwd=base,
             env=dict(os.environ, BAO_BASE_DIR=str(base)),
             capture_output=True,

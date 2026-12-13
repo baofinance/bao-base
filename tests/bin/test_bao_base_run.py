@@ -1,8 +1,8 @@
-"""Tests for bin/bao_base_run.py: a command through bao-base's runner, as a person types it from the folder they are in."""
+"""Tests for bao_base_run: a command through bao-base's runner, as a person types it from the folder they are in."""
 
 import os
 
-import bao_base_run
+from bao_base import bao_base_run
 
 
 # The runner's path from here, then the arguments, each quoted as the shell needs: from another folder the path climbs

@@ -1,15 +1,6 @@
-import importlib.util
-import pathlib
 import textwrap
 
-
-def load_module():
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "extract-gas.py"
-    spec = importlib.util.spec_from_file_location("extract_gas", module_path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module
+from bao_base import extract_gas
 
 
 def sample_table_basic() -> str:
@@ -71,7 +62,7 @@ def sample_table_excluded_path() -> str:
 
 
 def test_basic_table():
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_table_basic())
     assert result is not None
     df, path = result
@@ -82,7 +73,7 @@ def test_basic_table():
 
 
 def test_function_names_with_digits():
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_table_with_digits())
     assert result is not None
     df, path = result
@@ -93,7 +84,7 @@ def test_function_names_with_digits():
 
 
 def test_function_names_with_dollar_and_underscore():
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_table_with_dollar())
     assert result is not None
     df, _ = result
@@ -103,13 +94,13 @@ def test_function_names_with_dollar_and_underscore():
 
 
 def test_excluded_path_returns_none():
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_table_excluded_path())
     assert result is None
 
 
 def test_overloaded_function_signatures():
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_table_with_overloads())
     assert result is not None
     df, path = result
@@ -123,7 +114,7 @@ def test_overloaded_function_signatures():
 
 def test_deployment_cost_rows_excluded():
     """Deployment cost rows (starting with digits) should not appear as function rows."""
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_table_with_digits())
     assert result is not None
     df, _ = result
@@ -151,14 +142,14 @@ def sample_invariant_call_summary_table() -> str:
 
 def test_invariant_call_summary_table_returns_none():
     """A forge invariant call-summary table is not a gas table and must be skipped, not raise."""
-    module = load_module()
+    module = extract_gas
     result = module.toNamedDataFrame(sample_invariant_call_summary_table())
     assert result is None
 
 
 def test_mixed_stream_skips_invariant_and_keeps_gas_table():
     """End-to-end: a log holding an invariant summary and a gas table yields only the gas table."""
-    import forge_tables
+    from bao_base import forge_tables
 
     log = "\n".join(
         [
@@ -183,7 +174,7 @@ def test_mixed_stream_skips_invariant_and_keeps_gas_table():
         ]
     )
 
-    module = load_module()
+    module = extract_gas
     parsed = [module.toNamedDataFrame(table) for table in forge_tables.extract(log)]
     kept = [result for result in parsed if result is not None]
 

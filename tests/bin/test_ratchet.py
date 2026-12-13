@@ -1,4 +1,4 @@
-"""Tests for bin/ratchet.py - the shared regression ratchet.
+"""Tests for ratchet - the shared regression ratchet.
 
 `resolve` reads a regression file's baseline from the git INDEX and distinguishes the four states of a
 possibly-missing file, OFFERING a git-restore command for the deleted cases without ever running a
@@ -14,10 +14,9 @@ from pathlib import Path
 
 import pytest
 
-import ratchet
+from bao_base import ratchet
 
-BIN = Path(__file__).parent.parent.parent / "bin"
-COMPARE_GAS = str(BIN / "compare-gas.py")
+COMPARE_GAS = "bao_base.compare_gas"
 
 
 # ── format helpers: the shapes compare-gas.py parses (fresh extract, new-format baseline) ──
@@ -37,13 +36,14 @@ def _committed(rows: dict) -> str:
 
 
 def _stub_compare(directory: Path, exit_code: int, merged: str = "MERGED\n", report: str = "moved\n") -> str:
-    """A compare script honouring the contract - two positional paths in; merged on stdout, report on
-    stderr, an exit code out - but with a fixed, chosen result, to drive apply's branches directly."""
+    """A compare module honouring the contract - two positional paths in; merged on stdout, report on
+    stderr, an exit code out - but with a fixed, chosen result, to drive apply's branches directly. Its
+    name is returned: `python -m` finds it in `directory` when that is the working directory."""
     script = directory / f"stub_compare_{exit_code}.py"
     script.write_text(
         f"import sys\nsys.stdout.write({merged!r})\nsys.stderr.write({report!r})\nsys.exit({exit_code})\n"
     )
-    return str(script)
+    return script.stem
 
 
 # ── resolve: the four baseline states ────────────────────────────────────────

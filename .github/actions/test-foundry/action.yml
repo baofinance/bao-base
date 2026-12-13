@@ -47,7 +47,7 @@ runs:
         # This repo's copies of bao-base's workflows still match the originals. Placed before the
         # expensive setup because it needs only uv, installed just before it, which builds bao-base's
         # python — so drift is reported in seconds instead of after foundry, node and a full install. It is
-        # the only check run from here on purpose; see bin/workflow_copy.py for why adding a second
+        # the only check run from here on purpose; see tool/src/bao_base/workflow_copy.py for why adding a second
         # is a decision rather than a tidy-up.
         #
         # bao-base is lib/bao-base in a consumer and the repo itself when bao-base IS the repo, and

@@ -79,7 +79,7 @@ them — even while still codeless — exactly as it references its own not-yet-
   for one proxy (`Minter_v1(ETH::fxUSD::minter)`), the month for a shared one or a library (`Config_v1(2025-12)`),
   then the month, the day and an address prefix where needed to tell entries of one contract apart. The parser
   reads every schema the serializer has written; the serializer writes only the newest (schema 2).
-  `verify-audit --write` completes the files of earlier deploys (`bin/state_findings.py`): each implementation's
+  `verify-audit --write` completes the files of earlier deploys (`tool/src/bao_base/state_findings.py`): each implementation's
   source and libraries from the record, each library it links, each proxy's later implementations from its
   `Upgraded` events on Etherscan, and an entry for each implementation a proxy runs that has none; all written
   through `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change. A contract a
@@ -130,7 +130,7 @@ none ran. They name for the check, in the environment, the node, the listing of 
 batch file: for verify-script the last the deploy's run saved, for verify-batch the one given. Each names the block
 checked: verify-script the one `--block` gives, the block the deploy left the node at, needed once a batch has run
 after it; without, the check reads the node's head. verify-script first finds the deploy the node holds, as
-run-and-verify finds it (`bin/script_deploy.py`, below), and stops when there is none; it names the deploy's
+run-and-verify finds it (`tool/src/bao_base/script_deploy.py`, below), and stops when there is none; it names the deploy's
 transactions (`transactions.tsv`, none for a deploy that sent none), which a check may replay. verify-batch first
 finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
@@ -186,7 +186,7 @@ the listing names. It fits a deploy of implementations only. The code check read
   execution, recording the slots they wrote and the ether they moved; each slot must hold just after the execution
   what the replay left in it, or the check stops. `checkTheDeployWroteNoListedProxy` replays the deploy's the same
   way, and stops on each slot of a listed proxy they wrote.
-- **The approval.** No expected value is computed in code. The runner (`bin/check_approval.py`) writes the changes
+- **The approval.** No expected value is computed in code. The runner (`tool/src/bao_base/check_approval.py`) writes the changes
   between the two points, an entry a line per reading whose value differs, with its value at each (`(absent)` where
   a point has none), and the execution's transfers, role updates and ether, every address written as its name. A view
   that reverts is written as the error of the check's build (`out/_verify`) its selector names, its static arguments

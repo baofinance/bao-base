@@ -19,9 +19,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from deployment_recovery import (  # noqa: E402
+from bao_base.deployment_recovery import (
     GitFailed,
     artefact_for,
     all_commits,
@@ -144,7 +142,7 @@ NOT_HELD = "0123456789abcdef0123456789abcdef01234567"
 
 def git_searches(monkeypatch) -> list[list[str]]:
     """Every `git grep` run from here on, as the list it fills."""
-    import deployment_recovery
+    from bao_base import deployment_recovery
 
     searches: list[list[str]] = []
     real = subprocess.run
@@ -1086,7 +1084,7 @@ def test_a_library_declaration_is_located(repo):
 
 def test_declared_in_names_the_library_a_file_declares(repo):
     # What a library's baseline is checked against: the name its source declares at the baseline's commit.
-    from deployment_recovery import declared_in
+    from bao_base.deployment_recovery import declared_in
 
     (repo / "src" / "Config_v1.sol").write_text("pragma solidity 0.8.30;\n\nlibrary Config_v1 {\n}\n")
     git(repo, "add", "-A")
@@ -1126,7 +1124,7 @@ def test_the_search_works_on_a_posix_engine_and_not_only_on_glibc(repo, monkeypa
     # contract went unfound there and every row read "no candidate built what is deployed" - a search
     # that never looked, reported as one that found nothing. The pattern has to mean the same to both.
     monkeypatch.setattr(
-        "deployment_recovery.declaration_of",
+        "bao_base.deployment_recovery.declaration_of",
         lambda *contract_types: as_posix_reads_it(declaration_of(*contract_types)),
     )
 

@@ -27,7 +27,6 @@
     "test": "./run test",
     "test:duration": "./run test-duration",
     "test:long": "./run test-long",
-    "test:bash": "[ $# -gt 0 ] && ./node_modules/bats/bin/bats tests/**/\"${0}\".bats; [ $# -eq 0 ] && ./node_modules/bats/bin/bats tests/**/*.bats",
     "test:python": "./run pytest tests/ -n auto",
     "test:addresses": "./lib/bao-base/bin/check_addresses.sh ./lib/bao-base/script/addresses.mainnet.json ./lib/bao-base/script/addresses.arbitrum.json",
     "coverage": "./run regression-of coverage",
@@ -41,9 +40,6 @@
   "dependencies": {
     "@openzeppelin/upgrades-core": "1.44.0",
     "@solidity-parser/parser": "^0.20.2",
-    "bats": "^1.11.1",
-    "bats-assert": "^2.0.0",
-    "bats-support": "^0.3.0",
     "prettier": "^3.6.2",
     "prettier-plugin-solidity": "^2.1.0",
     "solhint": "^5.2.0"

@@ -1,4 +1,4 @@
-"""Tests for bin/etherscan_report.py: the report of each contract's Etherscan verification, for the contracts a state
+"""Tests for etherscan_report: the report of each contract's Etherscan verification, for the contracts a state
 file holds. Etherscan is replaced by a fetch that answers as its contract API's `getsourcecode` does (replies measured
 on mainnet, 2026-11-12) and records each question asked."""
 
@@ -9,8 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import etherscan_report
-import state_findings
+from bao_base import etherscan_report, state_findings
 
 EXPLORER = "https://etherscan.io"
 NOW = datetime(2026, 12, 5, 23, 34, 18, tzinfo=timezone.utc)

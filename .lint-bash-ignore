@@ -1,15 +1,8 @@
-# Files bin/lint-bash does not check yet. One path per line; a path that no longer exists is an error,
+# Files bin/lint-bash does not check. One path per line; a path that no longer exists is an error,
 # so this list cannot outlive what it excuses.
 #
-# TEMPORARY. Everything here is the legacy bash deployment layer, which is being migrated to python;
-# these files are expected to be deleted rather than fixed, so cleaning their 41 findings would be work
-# thrown away. Every other bash file in the repo is checked, and a NEW file is checked by default -
-# this is a list of what is left behind, not a list of what is looked at.
+# bin/run/logging serves only the bash tools, and goes with them rather than being fixed. Every other
+# bash file in the repo is checked, and a NEW file is checked by default.
 #
-# Delete an entry when its file is migrated or fixed; delete the file when the list is empty.
-bin/deploy.sh
-bin/maul.sh
-bin/run/blockchain
+# Delete an entry when its file is deleted or fixed; delete this file when the list is empty.
 bin/run/logging
-bin/run/recording
-bin/run/transacting

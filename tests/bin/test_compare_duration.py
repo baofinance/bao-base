@@ -1,5 +1,5 @@
 """
-Tests for bin/compare-duration.py - per-suite CPU compared by median-of-ratios.
+Tests for compare_duration - per-suite CPU compared by median-of-ratios.
 
 The end-to-end detection behaviour (a machine change flags nothing; one suite going 40x flags only
 itself, however much it distorts the run around it) is the spec in test_duration_scenarios.py. This
@@ -7,41 +7,27 @@ file pins the internals that produce it: the robust scale, the per-suite hold/fl
 floor, the file format, and the honest notes about what the method cannot do.
 """
 
-import importlib.util
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
-COMPARE_DURATION = BIN / "compare-duration.py"
+from bao_base import compare, compare_duration, duration_format
+
+COMPARE_DURATION = Path(sys.executable).parent / "bao-compare-duration"
 MILLISECONDS_PER_SECOND = 1000
 
-
-def load_module():
-    sys.path.insert(0, str(BIN))
-    spec = importlib.util.spec_from_file_location("compare_duration", COMPARE_DURATION)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module
-
-
-MODULE = load_module()
-FLOOR_MS = MODULE.DURATION_POLICY["floor_seconds"] * MILLISECONDS_PER_SECOND
+FLOOR_MS = compare_duration.DURATION_POLICY["floor_seconds"] * MILLISECONDS_PER_SECOND
 
 
 def _policy_header() -> str:
-    sys.path.insert(0, str(BIN))
-    import compare  # noqa: E402
-
-    return compare.header_line(MODULE.DURATION_POLICY)
+    return compare.header_line(compare_duration.DURATION_POLICY)
 
 
 def duration_file(name_to_seconds: dict, with_header: bool) -> str:
     """A duration file from absolute per-suite CPU seconds (stored as milliseconds)."""
     lines = [_policy_header(), ""] if with_header else []
-    lines += [MODULE.SUITE_SECTION, "| name | milliseconds |", "|---|---|"]
+    lines += [compare_duration.SUITE_SECTION, "| name | milliseconds |", "|---|---|"]
     lines += [f"| {name} | {round(seconds * MILLISECONDS_PER_SECOND)} |" for name, seconds in name_to_seconds.items()]
     return "\n".join(lines) + "\n"
 
@@ -53,7 +39,7 @@ def run_merge(committed: dict, fresh: dict) -> tuple[int, dict, str]:
         (base / "committed.txt").write_text(duration_file(committed, with_header=True))
         (base / "fresh.txt").write_text(duration_file(fresh, with_header=False))
         result = subprocess.run(
-            [sys.executable, str(COMPARE_DURATION), str(base / "committed.txt"), str(base / "fresh.txt")],
+            [str(COMPARE_DURATION), str(base / "committed.txt"), str(base / "fresh.txt")],
             capture_output=True,
             text=True,
         )
@@ -75,7 +61,7 @@ def test_machine_scale_is_the_median_of_ratios():
     # by the movers. This is what decouples the per-suite verdict from the run around it.
     committed = {f"test/{c}.t.sol:X": 10_000 for c in "ABCDEFG"}
     fresh = dict(committed, **{"test/A.t.sol:X": 20_000, "test/B.t.sol:X": 30_000})
-    scale, measurable = MODULE.machine_scale(committed, fresh, FLOOR_MS)
+    scale, measurable = compare_duration.machine_scale(committed, fresh, FLOOR_MS)
     assert scale == 1.0
     assert measurable == 7
 
@@ -83,7 +69,7 @@ def test_machine_scale_is_the_median_of_ratios():
 def test_scale_recovers_a_uniform_machine_change():
     committed = {f"test/{c}.t.sol:X": 10_000 for c in "ABCDE"}
     fresh = {name: value * 2 for name, value in committed.items()}
-    scale, _ = MODULE.machine_scale(committed, fresh, FLOOR_MS)
+    scale, _ = compare_duration.machine_scale(committed, fresh, FLOOR_MS)
     assert scale == 2.0
 
 
@@ -92,7 +78,7 @@ def test_scale_ignores_sub_floor_suites():
     # and must not enter the median.
     committed = {"test/A.t.sol:X": 10_000, "test/tiny.t.sol:X": 10}  # tiny is 10ms < 50ms floor
     fresh = {"test/A.t.sol:X": 10_000, "test/tiny.t.sol:X": 5_000}  # tiny exploded, but was sub-floor
-    _, measurable = MODULE.machine_scale(committed, fresh, FLOOR_MS)
+    _, measurable = compare_duration.machine_scale(committed, fresh, FLOOR_MS)
     assert measurable == 1  # only A counted
 
 
@@ -223,8 +209,6 @@ def test_display_shows_milliseconds_then_seconds():
 
 
 def test_display_precision_follows_the_floor():
-    import duration_format  # noqa: E402
-
     assert duration_format.seconds_decimals(0.5) == 1
     assert duration_format.seconds_decimals(0.05) == 2
     assert duration_format.seconds_decimals(5.0) == 0
@@ -268,7 +252,7 @@ def test_no_suites_is_a_no_op():
         (base / "committed.txt").write_text("")
         (base / "fresh.txt").write_text("")
         result = subprocess.run(
-            [sys.executable, str(COMPARE_DURATION), str(base / "committed.txt"), str(base / "fresh.txt")],
+            [str(COMPARE_DURATION), str(base / "committed.txt"), str(base / "fresh.txt")],
             capture_output=True,
             text=True,
         )

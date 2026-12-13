@@ -1,4 +1,4 @@
-"""bin/columns.py aligns the rows of ONE group.
+"""columns aligns the rows of ONE group.
 
 Every case here is a property of the alignment rather than an expected string: an expected string
 would have to be rewritten by whoever changes the gap, and would then assert only that it had been
@@ -8,12 +8,7 @@ property of the report; here it is the reason the function takes one group at a 
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from columns import rows  # noqa: E402
+from bao_base.columns import rows
 
 
 def starts(line: str, count: int | None = None) -> list[int]:

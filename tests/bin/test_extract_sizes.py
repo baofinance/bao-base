@@ -1,18 +1,10 @@
-import importlib.util
 import json
 import pathlib
 
 import pandas as pd
 import pytest
 
-
-def load_module():
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "extract-sizes.py"
-    spec = importlib.util.spec_from_file_location("extract_sizes", module_path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module
+from bao_base import extract_sizes
 
 
 def sample_table() -> str:
@@ -24,7 +16,7 @@ def sample_table() -> str:
 
 
 def test_deploy_cost_includes_init_and_is_last_column(tmp_path, monkeypatch):
-    module = load_module()
+    module = extract_sizes
     _artifact(tmp_path, "out/_sizes/MinimalStub.sol/MinimalStub.json", "src/MinimalStub.sol")
     _artifact(tmp_path, "out/_sizes/OzStyleStub.sol/OzStyleStub.json", "src/OzStyleStub.sol")
     monkeypatch.chdir(tmp_path)
@@ -57,7 +49,7 @@ def test_deploy_cost_includes_init_and_is_last_column(tmp_path, monkeypatch):
 
 
 def test_is_excluded_filters_test_contracts(monkeypatch):
-    module = load_module()
+    module = extract_sizes
 
     def mock_path(name):
         paths = {
@@ -104,7 +96,7 @@ def _artifact(folder: pathlib.Path, artifact_path: str, source: str) -> None:
 def test_the_source_comes_from_the_sizes_build_not_from_other_builds(tmp_path, monkeypatch):
     """A contract's source is read from the sizes build's artifact, whatever artifacts of that name other builds
     left in out/."""
-    module = load_module()
+    module = extract_sizes
     _artifact(tmp_path, "out/Old.t.sol/Moved.json", "script/verify/old/Old.t.sol")
     _artifact(tmp_path, "out/_campaign/Moved.sol/Moved.json", "test/harness/Moved.sol")
     _artifact(tmp_path, "out/_sizes/Moved.sol/Moved.json", "script/src/Moved.sol")
@@ -117,7 +109,7 @@ def test_the_source_comes_from_the_sizes_build_not_from_other_builds(tmp_path, m
 def test_an_artifact_outside_the_sizes_build_is_not_read(tmp_path, monkeypatch):
     """A contract with no artifact in the sizes build stops the extract, naming the contract, even when another
     build left an artifact of that name in out/."""
-    module = load_module()
+    module = extract_sizes
     _artifact(tmp_path, "out/Old.t.sol/Moved.json", "script/verify/old/Old.t.sol")
     (tmp_path / "out" / "_sizes").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
@@ -129,7 +121,7 @@ def test_an_artifact_outside_the_sizes_build_is_not_read(tmp_path, monkeypatch):
 def test_a_bare_name_with_two_artifacts_stops_the_extract(tmp_path, monkeypatch):
     """Two artifacts of one bare name in the sizes build stop the extract, naming both, rather than one being
     picked."""
-    module = load_module()
+    module = extract_sizes
     _artifact(tmp_path, "out/_sizes/A.sol/Twin.json", "src/A.sol")
     _artifact(tmp_path, "out/_sizes/B.sol/Twin.json", "script/verify/b/B.sol")
     monkeypatch.chdir(tmp_path)
@@ -148,7 +140,7 @@ def test_a_qualified_contract_cell_yields_its_path_without_a_lookup():
     parenthesised string is not an artifact filename, so it finds nothing and the row escapes the
     lib/test exclusion it should have been caught by.
     """
-    module = load_module()
+    module = extract_sizes
 
     assert (
         module.get_contract_source_path("Aggregator_USDE_BTC (src/aggregators/megaeth/Aggregator_USDE_BTC.sol)")
@@ -159,6 +151,6 @@ def test_a_qualified_contract_cell_yields_its_path_without_a_lookup():
 def test_a_qualified_library_contract_is_still_excluded():
     """The exclusion is what the path is read for: a lib/ contract that happens to share its name with
     one of ours must not be counted as deployable."""
-    module = load_module()
+    module = extract_sizes
 
     assert module.is_excluded_contract("UUPSUpgradeable (lib/solady/src/utils/UUPSUpgradeable.sol)") is True

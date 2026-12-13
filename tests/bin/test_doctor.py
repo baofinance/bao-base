@@ -1,12 +1,11 @@
-"""Tests for bin/doctor.py — repo-health checks (remapping consistency + submodule-tree health).
+"""Tests for doctor — repo-health checks (remapping consistency + submodule-tree health).
 
-The module guards its execution under `if __name__ == "__main__"`, so loading it by path is
+The module guards its execution under `if __name__ == "__main__"`, so importing it is
 side-effect-free. Pure functions are exercised directly; the git-based checks run against synthetic
 repositories built in `tmp_path`, so the tests are isolated and repeatable. Each test names the single
 behaviour it verifies.
 """
 
-import importlib.util
 import json
 import os
 import pathlib
@@ -19,16 +18,8 @@ import typing
 
 import pytest
 
-# Load bin/doctor.py by path (import-safe — see module guard). This file lives in tests/bin/, so the
-# repo root (containing bin/) is two parents up.
-_module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "doctor.py"
-_spec = importlib.util.spec_from_file_location("doctor", _module_path)
-doctor = importlib.util.module_from_spec(_spec)
-assert _spec.loader is not None
-_spec.loader.exec_module(doctor)
-
-# doctor imports it, so it is found once doctor is loaded.
-from submodule_state import COOKBOOK_LEFT_BEHIND  # noqa: E402
+from bao_base import BAO_BASE, doctor
+from bao_base.submodule_state import COOKBOOK_LEFT_BEHIND
 
 
 def _git(repo: pathlib.Path, *args: str) -> None:
@@ -463,7 +454,7 @@ def test_unused_files_counts_an_upgrade_annotation_as_use(tmp_path, tag):
 
 @pytest.mark.parametrize("directory", ["test/_sizes", "test/fixtures"])
 def test_unused_files_tool_built_directories_are_entry_points(tmp_path, directory):
-    # bin/sizes builds test/_sizes by path and the Python tests build test/fixtures by path, so what they
+    # bao-sizes builds test/_sizes by path and the Python tests build test/fixtures by path, so what they
     # hold, and what it imports, is in use
     repo = _forge_project(
         tmp_path / "host",
@@ -2011,12 +2002,12 @@ def test_fork_endpoints_include_the_helpers_a_projects_tests_inherit(tmp_path):
     # helpers, which a project's tests and checks compile, so a project forking nowhere in its own sources still needs
     # that entry
     repo = _with_rpc_endpoints(_forge_project(tmp_path / "host", _used_by_a_test_and_a_script()), "")
-    problems = doctor.fork_endpoint_problems(repo, _BAO_BASE)
+    problems = doctor.fork_endpoint_problems(repo, BAO_BASE)
     assert len(problems) == 1
     assert "test/BaoForkTest.sol:" in problems[0], problems[0]
     assert "script/snap/NodeCheck.sol:" in problems[0], problems[0]
     assert '"mainnet"' in problems[0], problems[0]
-    assert doctor.fork_endpoint_problems(_with_rpc_endpoints(repo, 'mainnet = "http://127.0.0.1:1"\n'), _BAO_BASE) == []
+    assert doctor.fork_endpoint_problems(_with_rpc_endpoints(repo, 'mainnet = "http://127.0.0.1:1"\n'), BAO_BASE) == []
 
 
 # ── every fork in test code is at a registered block ───────────────────────────────────────────────────
@@ -2119,14 +2110,11 @@ def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_pa
 
 # ── ruff's settings extend bao-base's ──────────────────────────────────────────────────────────────────
 
-_BAO_BASE = _module_path.parents[1]
-
-
 def _consumer(tmp_path: pathlib.Path, pyproject: str | None) -> pathlib.Path:
     """A repository declaring bao-base at lib/bao-base, as a consumer does, with `pyproject` as its pyproject.toml."""
     repo = tmp_path / "consumer"
     (repo / "lib").mkdir(parents=True)
-    (repo / "lib" / "bao-base").symlink_to(_BAO_BASE, target_is_directory=True)
+    (repo / "lib" / "bao-base").symlink_to(BAO_BASE, target_is_directory=True)
     (repo / ".gitmodules").write_text(
         '[submodule "lib/bao-base"]\n\tpath = lib/bao-base\n\turl = https://github.com/baofinance/bao-base.git\n'
     )
@@ -2165,7 +2153,7 @@ def test_ruff_settings_that_extend_another_file_say_where_it_leads(tmp_path):
 
     assert doctor.ruff_settings_problems(repo, repo / "lib" / "bao-base") == [
         f'[tool.ruff] in pyproject.toml extends "shared/ruff.toml", which leads to {repo.resolve()}/shared/ruff.toml, '
-        f"not to bao-base's {_BAO_BASE / 'pyproject.toml'}.\n"
+        f"not to bao-base's {BAO_BASE / 'pyproject.toml'}.\n"
         '  Repair: set extend = "lib/bao-base/pyproject.toml" in [tool.ruff] in pyproject.toml'
     ]
 
@@ -2183,7 +2171,7 @@ def test_ruff_reads_ruff_toml_before_pyproject_toml(tmp_path):
 
 
 def test_bao_base_itself_has_nothing_to_extend(tmp_path):
-    assert doctor.ruff_settings_problems(_BAO_BASE, _BAO_BASE) == []
+    assert doctor.ruff_settings_problems(BAO_BASE, BAO_BASE) == []
 
 
 # ── .claude/rules/bao-base links to bao-base's rules ────────────────────────────────────────────────────
@@ -2219,7 +2207,7 @@ def test_a_committed_rules_link_to_bao_bases_rules_passes(tmp_path):
 
 def test_bao_base_itself_needs_no_rules_link():
     # bao-base's rules are in its own .claude/rules, measured from bao-base's own folder.
-    assert doctor.claude_rules_link_problems(_BAO_BASE, _BAO_BASE) == []
+    assert doctor.claude_rules_link_problems(BAO_BASE, BAO_BASE) == []
 
 
 def test_a_bao_base_without_rules_is_reported(tmp_path):
@@ -2261,7 +2249,7 @@ def test_a_folder_in_place_of_the_rules_link_is_reported(tmp_path, kind):
 def test_a_rules_link_elsewhere_names_where_it_links(tmp_path):
     # An absolute link reaches bao-base's rules on this computer only: the text is judged, not where it leads.
     repo = _rules_consumer(tmp_path)
-    elsewhere = str(_BAO_BASE / ".claude" / "rules")
+    elsewhere = str(BAO_BASE / ".claude" / "rules")
     _with_rules_link(repo, elsewhere)
     _git(repo, "add", _RULES_LINK)
 
@@ -2290,7 +2278,7 @@ def test_each_rules_link_repair_leaves_no_finding(tmp_path, state):
         _write_files(repo, {f"{_RULES_LINK}/solidity.md": "a rule\n"})
         _git(repo, "add", _RULES_LINK)
     elif state == "elsewhere":
-        _with_rules_link(repo, str(_BAO_BASE / ".claude" / "rules"))
+        _with_rules_link(repo, str(BAO_BASE / ".claude" / "rules"))
         _git(repo, "add", _RULES_LINK)
     elif state == "untracked":
         _with_rules_link(repo, _RULES_TARGET)
@@ -2778,7 +2766,7 @@ def _two_deploys_recorded(repo: pathlib.Path) -> tuple[str, list[str]]:
     tag made here. Returns the commit and the two tags."""
     from dataclasses import replace
 
-    from deployment_baselines import add, derived_tags, make_tags, write_baselines
+    from bao_base.deployment_baselines import add, derived_tags, make_tags, write_baselines
     from test_deployment_baselines import PAUSER
 
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

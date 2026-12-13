@@ -9,7 +9,7 @@
 //
 // The verdict comes from source text parsed by @solidity-parser/parser (the parser solhint and
 // prettier-plugin-solidity are built on), never from a build: what a build produces depends on the compilers
-// installed, and this check's verdict must not. bin/validate runs it before its build.
+// installed, and this check's verdict must not. validate runs it before its build.
 //
 // Usage: node pinned-pragma.js [--ignore <file>]... [<root>...]      (roots default to src)
 //

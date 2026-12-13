@@ -1,4 +1,4 @@
-"""Tests for bin/pytest.py, which `./run pytest` runs: pytest in bao-base's Python environment.
+"""Tests for the pytest runner, which `./run pytest` runs: pytest in bao-base's Python environment.
 
 pytest reads each path from the folder it is typed in, and takes its test paths from the project's configuration
 when given none. So the wrapper passes every argument unchanged, adding only `-v` when no verbosity is given.
@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-WRAPPER = Path(__file__).resolve().parents[2] / "bin" / "pytest.py"
+WRAPPER = Path(sys.executable).parent / "bao-pytest"
 
 # Stands in for python3. It runs under this interpreter by its absolute path, so it never finds itself on PATH.
 STUB_PYTHON = """#!{interpreter}
@@ -40,7 +40,7 @@ def invoke(tmp_path: Path, *args: str, exit_code: int = 0) -> tuple[subprocess.C
     python.chmod(0o755)
     record = tmp_path / "record.json"
     completed = subprocess.run(
-        [sys.executable, str(WRAPPER), *args],
+        [str(WRAPPER), *args],
         cwd=typed,
         env={
             **os.environ,

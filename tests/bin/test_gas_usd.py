@@ -1,4 +1,4 @@
-"""Tests for bin/gas-usd, built by bin/gas_usd.py: what each function in regression/gas.txt that changes state
+"""Tests for gas-usd, built by gas_usd: what each function in regression/gas.txt that changes state
 costs in US dollars, at mainnet's prices.
 
 Each test runs the entry point from a throwaway working directory holding a regression/gas.txt and, under
@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-_BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
+_GAS_USD = pathlib.Path(sys.executable).parent / "bao-gas-usd"
 _GWEI = 10**9
 _BLOCK = 20_000_000
 
@@ -168,7 +168,7 @@ def _run(
     gas: dict[str, dict[str, int]] | None = _GAS,
     builds: dict[str, tuple[str, list[dict]]] | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[list[str]]]:
-    """Run bin/gas-usd in `folder`/work, holding `gas` as regression/gas.txt (none when None) and `builds` under
+    """Run bao-gas-usd in `folder`/work, holding `gas` as regression/gas.txt (none when None) and `builds` under
     out/_gas (`_ABIS`' when None), with a stub cast answering from `_CHAIN` updated by `chain`; the finished
     process, and the arguments of every call cast got."""
     stub_dir = folder / "stub"
@@ -195,7 +195,7 @@ def _run(
         "STUB_CAST_CHAIN": str(described),
     }
     ran = subprocess.run(
-        [sys.executable, str(_BIN / "gas-usd")], cwd=work, env=env, capture_output=True, text=True, check=False
+        [str(_GAS_USD)], cwd=work, env=env, capture_output=True, text=True, check=False
     )
     calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
     return ran, calls

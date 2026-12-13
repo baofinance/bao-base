@@ -1,4 +1,4 @@
-"""bin/submodule_state.py reads what a submodule claims to be, and names what is wrong with it.
+"""submodule_state reads what a submodule claims to be, and names what is wrong with it.
 
 Every state here is BUILT WITH REAL GIT rather than hand-assembled, because the point of the module
 is that it reads git correctly - a fixture that fakes the facts would only confirm the assertions
@@ -20,10 +20,8 @@ from typing import NamedTuple
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-import submodule_state  # noqa: E402
-from submodule_state import (  # noqa: E402
+from bao_base import submodule_state
+from bao_base.submodule_state import (
     COOKBOOK,
     COOKBOOK_LEFT_BEHIND,
     COOKBOOK_SHARED,

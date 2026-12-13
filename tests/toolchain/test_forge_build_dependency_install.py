@@ -19,13 +19,10 @@ second more than a tautology - if forge stopped auto-installing, the first test 
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-BAO_BASE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(BAO_BASE / "bin"))
-
-from deployment_recovery import checkouts_by_repository, export_tree  # noqa: E402
+from bao_base import BAO_BASE
+from bao_base.deployment_recovery import checkouts_by_repository, export_tree
 
 FOUNDRY_TOML = '[profile.default]\nsrc = "src"\nlibs = ["lib"]\nauto_detect_remappings = false\n'
 SOURCE = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n"

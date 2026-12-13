@@ -1,4 +1,4 @@
-"""Tests for bin/run-batch: Safe batch files executed on the local node as their signer would, each batch mined into
+"""Tests for bao-run-batch: Safe batch files executed on the local node as their signer would, each batch mined into
 one block and applied whole or not at all, as a Safe transaction is.
 
 The pure parts (`read_batch`, `send_command`, `block_problem`) are asserted as values. The entry runs against a stub
@@ -12,9 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import run_batch
+from bao_base import BAO_BASE, run_batch
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
+RUN_BATCH = Path(sys.executable).parent / "bao-run-batch"
 NODE_STUB = Path(__file__).resolve().parent / "run_batch_node.py"
 
 # The owner every target answers, and its count of mined transactions on the node.
@@ -85,14 +85,14 @@ def run(
     local: bool = True,
     **node: object,
 ) -> tuple[subprocess.CompletedProcess, dict, list[list[str]]]:
-    """Run bin/run-batch on `files`, for `network` and with `--local` unless they say otherwise, against the node of
+    """Run bao-run-batch on `files`, for `network` and with `--local` unless they say otherwise, against the node of
     `node_environment`, and return what it did, the node after it, and each command the stub was handed (without its
     `--rpc-url local`)."""
     environment = node_environment(tmp_path, **node)
     node_file, log = Path(environment["STUB_NODE"]), Path(environment["STUB_LOG"])
     where = (["--network", network] if network is not None else []) + (["--local"] if local else [])
     done = subprocess.run(
-        [sys.executable, str(BIN / "run-batch"), *map(str, files), *where, *arguments],
+        [str(RUN_BATCH), *map(str, files), *where, *arguments],
         cwd=tmp_path,
         env={**os.environ, **environment},
         capture_output=True,
@@ -178,7 +178,7 @@ def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
         assert len(node["blocks"]["101"]) == count
         lines = done.stderr.splitlines()
         assert f"  Transactions: {','.join(node['blocks']['101'])}" in lines, done.stderr
-        runner = os.path.relpath(BIN.parent / "run", case)
+        runner = os.path.relpath(BAO_BASE / "run", case)
         assert f"  Its check:    {runner} verify-batch {file} --network mainnet --local --block 101" in lines, lines
 
 

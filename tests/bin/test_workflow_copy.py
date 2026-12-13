@@ -1,4 +1,4 @@
-"""Tests for bin/workflow_copy.py — the check `doctor` lists and the action runs on its own.
+"""Tests for workflow_copy — the check `doctor` lists and the action runs on its own.
 
 A consumer cannot point `uses:` at bao-base's workflow, so it holds a hand-copy. The copy may differ
 in TWO ways and no more.
@@ -13,10 +13,9 @@ every upstream env line must still be present, and in upstream's order — but t
 Everywhere else both directions count: a line the copy is missing is an upstream fix that never
 arrived, and a line only the copy has is an addition upstream never took.
 
-conftest puts bin/ on sys.path, so this imports the module directly.
 """
 
-import workflow_copy
+from bao_base import workflow_copy
 
 # The action step as each side spells it: bao-base reaches its own action directly, a consumer
 # reaches the same directory through the submodule.
@@ -242,6 +241,6 @@ def test_the_check_carries_the_problems_it_found(tmp_path):
     # `check` is what both entrypoints report, so it must actually run `problems` rather than
     # describe it — a Check with the right name and an empty problems list would read as passing.
     repo, _ = _workflow_pair(tmp_path, None, "name: mine\njobs: {}\n")
-    check = workflow_copy.check(repo, workflow_copy.BAO_BASE_ROOT)
+    check = workflow_copy.check(repo, workflow_copy.BAO_BASE)
     assert "workflows copied from bao-base" in check.name
-    assert check.problems == workflow_copy.problems(repo, workflow_copy.BAO_BASE_ROOT)
+    assert check.problems == workflow_copy.problems(repo, workflow_copy.BAO_BASE)

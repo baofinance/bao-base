@@ -1,29 +1,23 @@
-"""Tests for bin/verify-audit.py: what it reports, with what exit status, and its build primitives.
+"""Tests for verify-audit: what it reports, with what exit status, and its build primitives.
 
 Most tests build a throwaway foundry git repo, drive it into one state, and run verify-audit over it,
 asserting on the combined output and the exit status. Those are entered through `run`, as every
-script under bin/ is: `run` exports the environment the script reaches other tools by
-(BAO_BASE_BIN_DIR), so executing the file directly leaves that unset and the failure lands on
-whichever line reaches for it first.
+tool is.
 
 The last section reaches individual functions instead, for properties that are clearer pinned at the
 function than inferred from a whole run - whether a signature survives a rename, and whether the
 metadata guard reads `forge config` correctly.
 """
 
-import importlib.util
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-BAO_BASE = Path(__file__).resolve().parents[2]
-RUN = BAO_BASE / "run"
+from bao_base import BAO_BASE, verify_audit
 
-_spec = importlib.util.spec_from_file_location("verify_audit", BAO_BASE / "bin" / "verify-audit.py")
-verify_audit = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(verify_audit)
+RUN = BAO_BASE / "run"
 
 FOUNDRY_TOML = '[profile.default]\nsrc = "src"\nout = "out"\n'
 

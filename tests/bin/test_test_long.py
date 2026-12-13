@@ -1,5 +1,5 @@
 """
-Tests for bin/test-long.py - the suite run once per fuzz seed, many fuzz runs each, for overnight.
+Tests for test-long - the suite run once per fuzz seed, many fuzz runs each, for overnight.
 
 Driven end to end through the stand-in `run` in conftest, so what is asserted is what test-long asks
 `run test` to do and what it leaves in its log.

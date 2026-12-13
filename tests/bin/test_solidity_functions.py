@@ -1,4 +1,4 @@
-"""Tests for bin/solidity-functions — per-function deployed-bytecode attribution.
+"""Tests for solidity_functions — per-function deployed-bytecode attribution.
 
 Two properties carry the tool's whole value, and BOTH fail silently when broken — the report still
 prints, still looks plausible, and is wrong — which is why they are pinned here rather than checked
@@ -13,23 +13,13 @@ by eye:
     anything if nothing can be dropped from the sum unnoticed.
 """
 
-import importlib.machinery
-import importlib.util
 import json
 import pathlib
 import re
 
 import pytest
 
-
-def load_module():
-    """Load bin/solidity-functions. It has no .py suffix, so the loader is named explicitly."""
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "solidity-functions"
-    loader = importlib.machinery.SourceFileLoader("solidity_functions", str(module_path))
-    spec = importlib.util.spec_from_loader("solidity_functions", loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+from bao_base import solidity_functions
 
 
 SAMPLE_SOURCE = """contract Sample {
@@ -61,7 +51,7 @@ def build_artifact(tmp_path, *, linked=True):
     The artifact is hand-built rather than produced by `forge build` so the expected attribution is
     known exactly: a real build would make the test assert whatever the compiler happened to emit.
     """
-    module = load_module()
+    module = solidity_functions
     funcs = module.find_functions(SAMPLE_SOURCE)
     alpha = next(f for f in funcs if f["name"] == "alpha")
     beta = next(f for f in funcs if f["name"] == "beta")
@@ -97,7 +87,7 @@ def build_artifact(tmp_path, *, linked=True):
 
 
 def run_main(monkeypatch, capsys, source_path, *extra_args):
-    module = load_module()
+    module = solidity_functions
     monkeypatch.setattr("sys.argv", ["solidity-functions", str(source_path), "--bytecode", *extra_args])
     assert module.main() == 0
     return capsys.readouterr().out
@@ -163,7 +153,7 @@ def test_placeholder_substitution_preserves_every_instruction_boundary(tmp_path)
     """The property the attribution rests on: resolving the placeholders yields byte-for-byte the
     same instruction stream as the same contract with a real address linked in. A substitution of
     any other length would silently re-align every instruction after the library reference."""
-    module = load_module()
+    module = solidity_functions
     linked = "73" + PLACEHOLDER + "00" * 6
     already_linked = "73" + "0" * 40 + "00" * 6
 
@@ -176,7 +166,7 @@ def test_placeholder_substitution_preserves_every_instruction_boundary(tmp_path)
 
 
 def test_bytecode_without_placeholders_is_left_alone(tmp_path):
-    module = load_module()
+    module = solidity_functions
     code = "60ff00"
 
     resolved, replaced = module.resolve_link_placeholders(code, pathlib.Path("Sample.json"))
@@ -187,7 +177,7 @@ def test_bytecode_without_placeholders_is_left_alone(tmp_path):
 def test_malformed_bytecode_reports_what_was_seen(tmp_path):
     """A non-hexadecimal byte that is NOT a link placeholder is a fact worth reporting — which
     artifact, which character, where — rather than a bare fromhex traceback."""
-    module = load_module()
+    module = solidity_functions
     artifact_path = pathlib.Path("out/Sample.sol/Sample.json")
 
     with pytest.raises(SystemExit) as excinfo:

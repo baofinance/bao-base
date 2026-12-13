@@ -14,7 +14,7 @@
   ],
   "ruff.configuration": "pyproject.toml",
   // taplo's formatting, which Even Better TOML applies on save: a check's approved file, and the received file beside
-  // it, keep the layout bin/check_approval.py writes and reads, an entry a line. `yarn doctor` checks each project's
+  // it, keep the layout check_approval writes and reads, an entry a line. `yarn doctor` checks each project's
   // settings give the same rules.
   "evenBetterToml.rules": [
     {

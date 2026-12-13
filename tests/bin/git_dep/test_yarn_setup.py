@@ -1,6 +1,6 @@
 """`yarn setup`: what a clone needs once, before it is worked in.
 
-`yarn setup` goes through `run` to `bin/setup`. That script runs `git dep setup` by the script's path. Then,
+`yarn setup` goes through `run` to setup's entry point, `bao-setup`. It runs `git dep setup` by the script's path. Then,
 where the repository has a Python environment of its own, it runs `uv sync --locked` in the top folder.
 
 uv is stood in for in all but the last test: a real one would download what the environment needs."""
@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 from git_dep_world import BAO_BASE, THE_THREE, WRITING_THE_SETTINGS, git, own_setting, printed, typed
 
-SETUP = BAO_BASE / "bin" / "setup"
+SETUP = Path(sys.executable).parent / "bao-setup"
 # A repository's own Python environment, as uv reads it: the smallest one, which needs nothing downloaded.
 PYPROJECT = (
     '[project]\nname = "scratch"\nversion = "0.1.0"\nrequires-python = ">=3.12"\ndependencies = []\n\n'
@@ -64,7 +65,7 @@ def uv(tmp_path, monkeypatch) -> StandIn:
 
 
 def test_the_setup_script_runs_git_dep_setup_in_the_clone_it_is_typed_in(world):
-    # `bin/setup` is what `yarn setup` runs: what a clone needs once before it is worked in. It runs
+    # `bao-setup` is what `yarn setup` runs: what a clone needs once before it is worked in. It runs
     # `git dep setup` by the script's path, for the repository it is typed in: a repository that uses
     # bao-base, and bao-base itself. Each gets the alias for the copy of the script it holds.
     project = world.project

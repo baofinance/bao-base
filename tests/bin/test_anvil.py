@@ -1,4 +1,4 @@
-"""Tests for bin/anvil: a local node forked from a network at a block or a transaction the command names, and the
+"""Tests for bao-anvil: a local node forked from a network at a block or a transaction the command names, and the
 local state folder made to describe it.
 
 A block is a number, `latest` (the chain's head), a name the repo's fork-block registry holds (as forge prints it from
@@ -23,9 +23,9 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import anvil_fork
+from bao_base import anvil_fork
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
+ANVIL = Path(sys.executable).parent / "bao-anvil"
 
 FOUND_BLOCK = 26309019
 TRANSACTION_BLOCK = 26204584
@@ -80,7 +80,7 @@ def run(
     registry: dict | None = REGISTRY,
     refusal: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, Path, list[list[str]]]:
-    """Run bin/anvil in a project folder whose fork-block registry is `registry`, with no script/ForkBlocks.s.sol for
+    """Run bao-anvil in a project folder whose fork-block registry is `registry`, with no script/ForkBlocks.s.sol for
     None, the listing refused with `refusal` when given, answering its question with `answer`, in the time zone `zone`,
     and return what it did, the local state folder, and each command the stubs were handed.
 
@@ -121,7 +121,7 @@ def run(
     if zone is not None:
         environment["TZ"] = zone
     done = subprocess.run(
-        [sys.executable, str(BIN / "anvil"), *arguments],
+        [str(ANVIL), *arguments],
         cwd=project,
         input=answer,
         env=environment,

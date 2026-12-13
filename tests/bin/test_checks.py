@@ -1,4 +1,4 @@
-"""bin/checks.py renders a check, and decides how much of it a reader is made to read.
+"""checks renders a check, and decides how much of it a reader is made to read.
 
 The report is the product here - `yarn doctor` is read far more often than it is changed - so what is
 asserted is what reaches the terminal, captured through rich rather than reasoned about. Every case
@@ -8,14 +8,9 @@ was that it had no passing half.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from checks import Check, report  # noqa: E402
+from bao_base.checks import Check, report
 
 PASSING = Check("a passing check", "why it is here", "what ignoring it costs", [])
 FAILING = Check("a failing check", "why it is here", "what ignoring it costs", ["something: is wrong"])

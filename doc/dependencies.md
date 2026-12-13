@@ -54,7 +54,7 @@ the folder, and "Work in a dependency" says which two steps tie it back to this 
   `Couldn't find the node_modules state file`. The path typed by hand needs only git and `python3`.
 - After that, `yarn setup` does one thing that is not about dependencies. Where the repository's top folder
   has a `pyproject.toml`, it builds the repository's own Python environment from `uv.lock`, with
-  `uv sync --locked`. `bin/setup` in bao-base says more.
+  `uv sync --locked`. `tool/src/bao_base/setup.py` in bao-base says more.
 - A repository that uses bao-base has the line `"setup": "./lib/bao-base/run setup"` among the scripts of its
   `package.json`. Do not name such a script `init`: `yarn init` is a command of yarn's own, which writes a
   new `package.json` over the one that is there.

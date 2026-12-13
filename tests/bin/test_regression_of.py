@@ -1,9 +1,9 @@
-"""End-to-end tests for bin/regression-of.py — the wrapper that checks a run's regression metric
+"""End-to-end tests for regression-of — the wrapper that checks a run's regression metric
 against the committed baseline and updates it only on a change.
 
-`regression-of.py <type>` is run as a subprocess against a stub `run` (installed via BAO_BASE_DIR,
+`regression-of <type>` is run as a subprocess against a stub `run` (installed via BAO_BASE_DIR,
 exactly the seam production uses) that prints a canned log for the type and exits with a chosen code.
-The REAL `extract-<type>`/`compare-<type>` from bin process that log, so this exercises the true
+The REAL `extract_<type>`/`compare_<type>` modules process that log, so this exercises the true
 pipeline: gas has a compare script (tolerance/ratchet); sizes has an extract script but no compare
 script (exact-match fallback); a type with neither uses the raw log and exact-match.
 
@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-REGRESSION_OF = pathlib.Path(__file__).resolve().parents[2] / "bin" / "regression-of.py"
+REGRESSION_OF = pathlib.Path(sys.executable).parent / "bao-regression-of"
 
 # A real gas table (as `run gas` would print it); extract-gas takes the Max column.
 GAS_LOG = (
@@ -58,7 +58,7 @@ def run_regression_of(base: pathlib.Path, regression_type: str, log: str, exit_c
     stub.write_text(f"#!/usr/bin/env bash\ncat <<'LOG'\n{log}LOG\nexit {exit_code}\n")
     stub.chmod(0o755)
     return subprocess.run(
-        [sys.executable, str(REGRESSION_OF), regression_type],
+        [str(REGRESSION_OF), regression_type],
         cwd=base,
         env=dict(os.environ, BAO_BASE_DIR=str(base)),
         capture_output=True,

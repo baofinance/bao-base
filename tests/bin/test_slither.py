@@ -1,5 +1,5 @@
 """
-Tests for bin/slither, the runner `yarn slither` starts: how it calls slither, and what it makes of the answer.
+Tests for the slither runner `yarn slither` starts: how it calls slither, and what it makes of the answer.
 
 A stub `slither` first on the PATH stands in for the real one. It records what it was given, and answers with
 the output and status a test asks for.
@@ -11,8 +11,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-BAO_BASE = Path(__file__).resolve().parents[2]
-RUNNER = BAO_BASE / "bin" / "slither"
+from bao_base import BAO_BASE
+
+RUNNER = Path(sys.executable).parent / "bao-slither"
 
 STUB_SLITHER = """#!/usr/bin/env python3
 import json
@@ -48,7 +49,7 @@ def run_slither(tmp_path: Path, *arguments: str, output: str = "", status: int =
         (work / folder / "_slither").mkdir(parents=True)
         (work / folder / "_slither" / "stale").write_text("from an earlier run")
     result = subprocess.run(
-        [sys.executable, str(RUNNER), *arguments],
+        [str(RUNNER), *arguments],
         cwd=work,
         capture_output=True,
         text=True,

@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """
-Tests for the regression merge, driven through its gas entry point (bin/compare-gas.py, which
-sets the gas policy and calls the shared bin/compare.py).
+Tests for the regression merge, driven through its gas entry point (compare_gas, which
+sets the gas policy and calls the shared compare).
 
 Tolerances come from the entry script's policy, not from the file: the `# regression:` header is
 OUTPUT, re-emitted each run, so a hand-edited header is overwritten rather than obeyed and a
@@ -18,15 +17,20 @@ writes a merged baseline, per (section, row), with:
 Exit 1 iff anything changed; only flagged rows differ from the committed baseline.
 """
 
+import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-COMPARE = Path(__file__).parent.parent.parent / "bin" / "compare-gas.py"
-MODULE = COMPARE.parent / "compare.py"
+from bao_base import compare
+
+COMPARE = "bao_base.compare_gas"
+# The shared compare module's source, and the package that holds it.
+MODULE = Path(compare.__file__)
 DEFAULT_HEADER = "# regression: better=lower abs=500 rel=0.001 display={:.3e} ratchet=on"
 # The coverage direction, driven through the CLI override since the gas entry script's policy is
 # better=lower. The baseline states the same direction so the run reports no policy change and the
@@ -72,31 +76,27 @@ def entry_script(policy: dict) -> str:
     that needs something other than the gas policy supplies its own entry point, exactly as a real
     regression type does.
     """
-    return (
-        "import sys\n"
-        f"sys.path.insert(0, {str(COMPARE.parent)!r})\n"
-        "import compare\n"
-        f"compare.main({policy!r}, 'test policy')\n"
-    )
+    return f"from bao_base import compare\ncompare.main({policy!r}, 'test policy')\n"
 
 
 def run_merge(committed_text: str, fresh_text: str, policy: dict | None = None) -> tuple[int, dict[str, int], str, str]:
     """Run a compare entry point on two temp files; return (returncode, merged_values, stdout, stderr).
 
-    `policy` None runs the real `compare-gas.py`, so the default path is exercised as shipped.
+    `policy` None runs the real compare_gas, so the default path is exercised as shipped.
     """
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
         (base / "committed.txt").write_text(committed_text)
         (base / "fresh.txt").write_text(fresh_text)
         if policy is None:
-            script = COMPARE
+            program = ["-m", COMPARE]
         else:
             script = base / "entry.py"
             script.write_text(entry_script(policy))
-        # Run under the same interpreter as the test so pandas/forge_tables (bin uv env) resolve.
+            program = [str(script)]
+        # Run under the same interpreter as the test, whose environment holds bao_base and pandas.
         result = subprocess.run(
-            [sys.executable, str(script), str(base / "committed.txt"), str(base / "fresh.txt")],
+            [sys.executable, *program, str(base / "committed.txt"), str(base / "fresh.txt")],
             capture_output=True,
             text=True,
         )
@@ -104,24 +104,24 @@ def run_merge(committed_text: str, fresh_text: str, policy: dict | None = None) 
 
 
 def run_mutated_module(module_text: str, committed_text: str, fresh_text: str) -> tuple[int, dict[str, int]]:
-    """Run the real entry script against a MUTATED copy of the shared compare module.
+    """Run the real entry module against a MUTATED copy of the shared compare module.
 
-    The mutated compare.py and an unmodified copy of the entry script share a temp dir, so the
-    entry script's own `sys.path.insert(0, dirname(__file__))` resolves `import compare` to the
-    mutant there; PYTHONPATH supplies the real bin dir for forge_tables and pandas.
+    A copy of the package, its compare module the mutant, is first on PYTHONPATH, so `bao_base`
+    resolves to the copy there; the environment still supplies pandas.
     """
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
-        (base / MODULE.name).write_text(module_text)
-        (base / COMPARE.name).write_text(COMPARE.read_text())
+        shutil.copytree(MODULE.parent, base / MODULE.parent.name)
+        (base / MODULE.parent.name / MODULE.name).write_text(module_text)
         (base / "committed.txt").write_text(committed_text)
         (base / "fresh.txt").write_text(fresh_text)
         env = dict(os.environ)
-        env["PYTHONPATH"] = str(COMPARE.parent) + os.pathsep + env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = str(base) + os.pathsep + env.get("PYTHONPATH", "")
         result = subprocess.run(
             [
                 sys.executable,
-                str(base / COMPARE.name),
+                "-m",
+                COMPARE,
                 str(base / "committed.txt"),
                 str(base / "fresh.txt"),
             ],
@@ -153,11 +153,11 @@ def _merged_values(stdout: str) -> dict[str, int]:
 
 
 def test_script_exists():
-    assert COMPARE.exists()
+    assert importlib.util.find_spec(COMPARE) is not None
 
 
 def test_help_mentions_tolerance():
-    r = subprocess.run([sys.executable, str(COMPARE), "--help"], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-m", COMPARE, "--help"], capture_output=True, text=True)
     assert r.returncode == 0
     assert "tolerance" in r.stdout
 
@@ -344,7 +344,7 @@ def test_better_higher_holds_a_within_tolerance_decrease():
 
 
 # The baseline read, its four missing-file states, and the "offer git, never run it" rule moved from
-# this bash-source-grepping harness into the shared `bin/ratchet.py`; they are covered by
+# this bash-source-grepping harness into the shared `ratchet`; they are covered by
 # `test_ratchet.py` (resolve's four states + the no-mutating-git guard) and, end to end through the
 # recoded wrapper, by `test_regression_of.py`.
 

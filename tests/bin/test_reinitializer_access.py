@@ -1,4 +1,4 @@
-"""Tests for bin/reinitializer-access: a reinitializer carries an access check. Each function in `src/` with the
+"""Tests for bao-reinitializer-access: a reinitializer carries an access check. Each function in `src/` with the
 `reinitializer` modifier has a modifier whose name starts with `only`, other than the three of OpenZeppelin's that do
 not check the caller.
 
@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from reinitializer_access import NOT_A_CALLER_CHECK, Violation, violations
+from bao_base.reinitializer_access import NOT_A_CALLER_CHECK, Violation, violations
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
+REINITIALIZER_ACCESS = Path(sys.executable).parent / "bao-reinitializer-access"
 
 
 def source(*lines: str) -> str:
@@ -178,9 +178,9 @@ def test_only_src_is_read(tmp_path):
 
 
 def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess:
-    """Run bin/reinitializer-access in a repository holding `files`."""
+    """Run reinitializer-access in a repository holding `files`."""
     root = repository(tmp_path / "repository", files)
-    return subprocess.run([sys.executable, str(BIN / "reinitializer-access")], cwd=root, capture_output=True, text=True)
+    return subprocess.run([str(REINITIALIZER_ACCESS)], cwd=root, capture_output=True, text=True)
 
 
 def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp_path):

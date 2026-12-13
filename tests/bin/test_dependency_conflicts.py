@@ -1,4 +1,4 @@
-"""bin/dependency-conflicts.py lays out what `submodule_state.conflicting_dependencies` read.
+"""dependency_conflicts lays out what `submodule_state.conflicting_dependencies` read.
 
 Only the layout is tested here - the reading has its own tests, against real git trees, in
 test_submodule_state.py. So these build `Mismatch` values directly: a fixture that went near git would
@@ -12,19 +12,9 @@ group whose annotations contradicted each other.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-from pathlib import Path
+from bao_base import dependency_conflicts
+from bao_base.submodule_state import Mismatch, Pinned
 
-BAO_BASE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(BAO_BASE / "bin"))
-
-from submodule_state import Mismatch, Pinned  # noqa: E402
-
-# Imported by path because the filename is hyphenated, as every executable in bin/ is.
-_spec = importlib.util.spec_from_file_location("dependency_conflicts", BAO_BASE / "bin" / "dependency-conflicts.py")
-dependency_conflicts = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(dependency_conflicts)
 report = dependency_conflicts.report
 
 

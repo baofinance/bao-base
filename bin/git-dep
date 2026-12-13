@@ -17,8 +17,8 @@ command makes a commit, and none pushes the repository it is typed in.
 It ends with status 0 when done, 1 when a check stopped it, 2 for a command or an argument it does not know,
 and with git's own status when a git command failed.
 
-It uses the standard library only and runs on Python 3.9 and later: on the python3 of whoever types it. It
-loads made_here.py from beside itself.
+It uses the standard library only and runs on Python 3.9 and later: on the python3 of whoever types it, before
+bao-base's environment exists. It imports made_here from bao-base's package, by that package's folder.
 """
 
 from __future__ import annotations
@@ -32,9 +32,12 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-import made_here
+# bao-base's package, in tool/src beside this bin folder: no environment installs it for the system's python3.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tool" / "src"))
 
-COOKBOOK = Path(__file__).resolve().parent.parent / "doc" / "dependencies.md"
+from bao_base import BAO_BASE, made_here  # noqa: E402
+
+COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 
 # The settings every clone holds, in the repository and in each dependency folder: the cookbook's "Settings".
 SETTINGS = (("push.recurseSubmodules", "check"), ("diff.submodule", "log"), ("status.submoduleSummary", "true"))

@@ -1,4 +1,4 @@
-"""Tests for bin/import-direction: imports run one way. `test/` imports `script/` and `src/`, and `script/` imports
+"""Tests for bao-import-direction: imports run one way. `test/` imports `script/` and `src/`, and `script/` imports
 `src/`. Nothing in `src/` or `script/` imports from a `test/` folder, its own repository's or another's.
 
 `violations` and `parse_remappings` are asserted as values, on repositories built in a temporary folder. The command
@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from import_direction import Remapping, Violation, parse_remappings, violations
+from bao_base.import_direction import Remapping, Violation, parse_remappings, violations
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
+IMPORT_DIRECTION = Path(sys.executable).parent / "bao-import-direction"
 
 # The remappings of a project whose dependency, in lib/dependency, has a test/ folder of its own.
 REMAPPINGS = [
@@ -254,7 +254,7 @@ def test_parse_remappings_refuses_a_context_remapping():
 
 
 def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess:
-    """Run bin/import-direction in a repository holding `files`, with a stub forge first on PATH."""
+    """Run import-direction in a repository holding `files`, with a stub forge first on PATH."""
     stub = tmp_path / "stub"
     stub.mkdir()
     forge = stub / "forge"
@@ -262,7 +262,7 @@ def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedPr
     forge.chmod(0o755)
     root = repository(tmp_path / "repository", files)
     return subprocess.run(
-        [sys.executable, str(BIN / "import-direction")],
+        [str(IMPORT_DIRECTION)],
         cwd=root,
         env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"},
         capture_output=True,

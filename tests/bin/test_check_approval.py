@@ -1,4 +1,4 @@
-"""Tests for bin/check_approval.py: the changes a check read between its two points, written for approval in TOML with
+"""Tests for check_approval: the changes a check read between its two points, written for approval in TOML with
 every address named, less those the approved file's rules take, and compared with the file a reviewer approved by
 their values, notes ignored."""
 
@@ -9,8 +9,8 @@ from pathlib import Path
 import eth_abi
 import pytest
 
-import check_approval
-from check_approval import Kind, Readings
+from bao_base import check_approval
+from bao_base.check_approval import Kind, Readings
 
 MINTER = "0x" + "11" * 20
 TOKEN = "0x" + "2b" * 20

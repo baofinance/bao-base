@@ -11,15 +11,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from dataclasses import replace  # noqa: E402
-
-from deployment_baselines import Baseline, add, dependency_baselines, key, review, write_baselines  # noqa: E402
+from bao_base.deployment_baselines import Baseline, add, dependency_baselines, key, review, write_baselines
 
 REMAPPINGS = '[profile.default]\nsrc = "src"\nremappings = ["@harbor/=src/"]\n'
 
@@ -55,7 +52,7 @@ def repo(tmp_path):
 
 def described_by(manifest: str, name: str):
     """One manifest's description of the same deployed contract, differing only in the name it gives."""
-    from deployment_records import Entry
+    from bao_base.deployment_records import Entry
 
     return Entry(
         address="0xAA",
@@ -75,7 +72,7 @@ def test_a_contract_two_manifests_describe_remembers_both_of_them(tmp_path):
     # report built from the entry sends the reader to one file, and for a CONFLICT that is as likely to
     # be the innocent one as the guilty one. Measured: the MegaETH aggregators' row named
     # v3-aggregators.json, where the disagreement was with v4-oracles.json.
-    from deployment_baselines import _by_address
+    from bao_base.deployment_baselines import _by_address
 
     merged, conflicts = _by_address(
         [described_by("deployments/mainnet/one.json", "Foo"), described_by("deployments/mainnet/two.json", "Bar")]
@@ -91,7 +88,7 @@ def test_a_third_manifest_disagreeing_is_reported_rather_than_quietly_winning(tm
     # as unset - so `ours or theirs` takes the third's value, and the reader is told about one
     # disagreement while a third description silently becomes the answer. A contested field stays
     # contested, and every manifest that differs is named.
-    from deployment_baselines import _by_address
+    from bao_base.deployment_baselines import _by_address
 
     merged, conflicts = _by_address(
         [
@@ -323,7 +320,7 @@ def test_a_disagreement_is_reported_even_when_the_contract_is_already_recorded(r
 def test_a_conflict_row_names_every_manifest_and_the_field_in_dispute(repo):
     # One row per contested ADDRESS, built from the merged entry so it carries every manifest describing
     # it - where a row per field named two files and left a third description of the same address unnamed.
-    from deployment_baselines import _by_address
+    from bao_base.deployment_baselines import _by_address
 
     merged, conflicts = _by_address(
         [
@@ -599,7 +596,7 @@ def test_a_record_whose_source_is_not_the_bytes_it_recorded_is_reported_once_as_
 def test_what_a_source_declares_cannot_be_read_from_a_path_its_commit_does_not_have(repo):
     # An unreadable file declares nothing that can be known. Answering None - "declares no single
     # contract" - reported a question never asked as an answer; the path and commit are the facts.
-    from deployment_recovery import declared_in
+    from bao_base.deployment_recovery import declared_in
 
     with pytest.raises(FileNotFoundError, match=r"src/Absent\.sol could not be read at [0-9a-f]{10}: fatal: "):
         declared_in(repo, head_of(repo), "src/Absent.sol", {})
@@ -683,7 +680,7 @@ def test_a_manifest_path_that_cannot_be_normalised_is_reported_not_failed(repo):
 
 
 def real_sources(repo: Path, commit: str, paths: list[str]) -> dict[str, str]:
-    from deployment_recovery import checkouts_by_repository, source_blobs, submodules_at
+    from bao_base.deployment_recovery import checkouts_by_repository, source_blobs, submodules_at
 
     return source_blobs(repo, commit, paths, submodules_at(repo, commit, checkouts_by_repository(repo)))
 
@@ -938,7 +935,7 @@ def tag_only_commit(repo: Path, name: str) -> str:
 
 def test_a_commit_only_a_tag_reaches_is_recordable(repo, tmp_path):
     # The tag holds it, so it is not the dangling commit "none" means - and a baseline may name it.
-    from deployment_baselines import commit_reach
+    from bao_base.deployment_baselines import commit_reach
 
     push_to_a_new_remote(repo, tmp_path)
     only = tag_only_commit(repo, "deploy/mainnet/state@local")
@@ -950,7 +947,7 @@ def test_whether_the_remote_has_the_tag_makes_no_difference(repo, tmp_path):
     # A pushed tag and a local-only one are indistinguishable in refs, and this no longer tries to tell
     # them apart: the question is only whether THIS checkout can resolve the commit. In CI the checkout
     # holds what was pushed, so the same local question answers "was it pushed" there for free.
-    from deployment_baselines import commit_reach
+    from bao_base.deployment_baselines import commit_reach
 
     push_to_a_new_remote(repo, tmp_path)
     only = tag_only_commit(repo, "deploy/mainnet/state@pushed")
@@ -962,7 +959,7 @@ def test_whether_the_remote_has_the_tag_makes_no_difference(repo, tmp_path):
 def test_a_dangling_commit_is_still_refused(repo, tmp_path):
     # The case the check exists for, unchanged: no ref of any kind reaches it, so nothing will ever carry
     # it to a remote and `git gc` may take it.
-    from deployment_baselines import commit_reach
+    from bao_base.deployment_baselines import commit_reach
 
     push_to_a_new_remote(repo, tmp_path)
     git(repo, "commit", "--allow-empty", "-qm", "about to be orphaned")
@@ -977,7 +974,7 @@ def test_a_clone_with_no_reachable_remote_is_still_answered(tmp_path):
     # an `ls-remote` on every review, which made "what happens when it fails" a live question; now the
     # only remote call left runs when something is ALREADY failing, to say whether origin holds what is
     # missing.
-    from deployment_baselines import OriginUnanswered, commit_reach, origin_tags
+    from bao_base.deployment_baselines import OriginUnanswered, commit_reach, origin_tags
 
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "config", "user.email", "t@t")
@@ -999,7 +996,7 @@ def test_a_clone_with_no_reachable_remote_is_still_answered(tmp_path):
 
 def test_a_deployment_tag_not_held_is_listed(repo, tmp_path):
     # Preservation is the tag's first job. A branch holding the commit is not enough: branches move.
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     push_to_a_new_remote(repo, tmp_path)
     baseline = baseline_for(commit=head_of(repo))
@@ -1010,7 +1007,7 @@ def test_a_deployment_tag_not_held_is_listed(repo, tmp_path):
 
 def test_a_deployment_tag_held_is_not_listed(repo, tmp_path):
     # Held under the name the record derives, so the commit is kept and the deploy is named.
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     push_to_a_new_remote(repo, tmp_path)
     baseline = baseline_for(commit=head_of(repo))
@@ -1023,7 +1020,7 @@ def test_a_deployment_tag_held_is_not_listed(repo, tmp_path):
 def test_another_tag_on_the_commit_does_not_stand_in(repo, tmp_path):
     # A release tag keeps the commit, but it does not name the deploy, so the deployment tag is still
     # wanted.
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     push_to_a_new_remote(repo, tmp_path)
     baseline = baseline_for(commit=head_of(repo))

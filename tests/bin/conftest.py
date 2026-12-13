@@ -10,11 +10,10 @@ from pathlib import Path
 
 import pytest
 
-# Put the bin directory on the path at conftest import time - BEFORE test modules are collected - so a
-# test can `import ratchet` (etc.) at module top, not only inside a function where a fixture has run.
-_BIN_DIR = Path(__file__).parent.parent.parent / "bin"
-if str(_BIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_BIN_DIR))
+from bao_base import BAO_BASE
+
+# The folder of the environment's commands, which holds each tool's entry point, `bao-<name>`.
+_ENTRY_POINTS = Path(sys.executable).parent
 
 
 class GitRepo:
@@ -85,7 +84,7 @@ def repo(tmp_path, monkeypatch):
 
 
 # The stand-in for bao-base's `run`. It records every call, prints a line naming it, and fails when
-# told to. `test-long` is the exception: it runs the REAL bin/test-long.py, so CI-long is exercised
+# told to. `test-long` is the exception: it runs the REAL test-long, so CI-long is exercised
 # against the real test-long, which in turn calls back into this stand-in for each `run test`.
 _FAKE_RUN = """#!{python}
 import json, os, subprocess, sys
@@ -95,7 +94,7 @@ with open({record!r}, "a") as record:
     record.write(json.dumps({{"argv": argv, "fuzz_runs": os.environ.get("FOUNDRY_FUZZ_RUNS")}}) + "\\n")
 
 if argv[0] == "test-long":
-    sys.exit(subprocess.run([sys.executable, {test_long!r}, *argv[1:]]).returncode)
+    sys.exit(subprocess.run([{test_long!r}, *argv[1:]]).returncode)
 
 print("output of run " + " ".join(argv), flush=True)
 fail_commands = os.environ.get("FAKE_RUN_FAIL_COMMANDS", "").split()
@@ -123,7 +122,9 @@ class FakeBaoBase:
         self._record.touch()
         run = self._base / "run"
         run.write_text(
-            _FAKE_RUN.format(python=sys.executable, record=str(self._record), test_long=str(_BIN_DIR / "test-long.py"))
+            _FAKE_RUN.format(
+                python=sys.executable, record=str(self._record), test_long=str(_ENTRY_POINTS / "bao-test-long")
+            )
         )
         run.chmod(0o755)
         # yarn puts a `run` of its own (`yarn run`) on PATH inside every script, so a bare `run` reaches
@@ -137,7 +138,7 @@ class FakeBaoBase:
         self._env.pop("FOUNDRY_FUZZ_RUNS", None)
 
     def run_script(self, script, *args, fail_commands=(), fail_seeds=(), env=None, in_bao_base=False):
-        """Run the real bin/<script>.py from the working directory; the completed process.
+        """Run the real tool `script`, by its entry point, from the working directory; the completed process.
 
         `in_bao_base` runs it the way `yarn` does inside bao-base itself: from the bao-base directory,
         where `run` sets BAO_BASE_DIR to ".", with yarn's own `run` on PATH.
@@ -152,7 +153,7 @@ class FakeBaoBase:
             process_env["BAO_BASE_DIR"] = "."
             process_env["PATH"] = f"{self._decoy_path}{os.pathsep}{process_env['PATH']}"
         return subprocess.run(
-            [sys.executable, str(_BIN_DIR / f"{script}.py"), *args],
+            [str(_ENTRY_POINTS / f"bao-{script}"), *args],
             cwd=self._base if in_bao_base else self.work,
             env=process_env,
             capture_output=True,
@@ -179,9 +180,6 @@ def bao_base(tmp_path):
     return FakeBaoBase(tmp_path)
 
 
-_BAO_BASE_ROOT = _BIN_DIR.parent
-
-
 @pytest.fixture(scope="session")
 def bao_base_dependencies() -> Path:
     """bao-base's lib folder, holding its own dependencies: every submodule its .gitmodules lists. Skips the test
@@ -189,16 +187,16 @@ def bao_base_dependencies() -> Path:
     yet (doc/dependencies.md)."""
     listed = subprocess.run(
         ["git", "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
-        cwd=_BAO_BASE_ROOT,
+        cwd=BAO_BASE,
         capture_output=True,
         text=True,
         check=True,
     ).stdout.splitlines()
     for line in listed:
-        folder = _BAO_BASE_ROOT / line.split(" ", 1)[1]
+        folder = BAO_BASE / line.split(" ", 1)[1]
         if not folder.is_dir() or not any(folder.iterdir()):
             pytest.skip("bao-base's own dependencies are not checked out")
-    return _BAO_BASE_ROOT / "lib"
+    return BAO_BASE / "lib"
 
 
 @pytest.fixture(scope="session")
@@ -210,7 +208,7 @@ def forge_project(tmp_path_factory, bao_base_dependencies):
     which forge reads sources; its out/ and cache/ are its own. Skipped where bao-base's own dependencies are not
     checked out, since a build there cannot resolve their imports."""
     project = tmp_path_factory.mktemp("bao-base-project")
-    shutil.copy(_BAO_BASE_ROOT / "foundry.toml", project / "foundry.toml")
+    shutil.copy(BAO_BASE / "foundry.toml", project / "foundry.toml")
     for name in ("src", "test", "script", "lib"):
-        (project / name).symlink_to(_BAO_BASE_ROOT / name, target_is_directory=True)
+        (project / name).symlink_to(BAO_BASE / name, target_is_directory=True)
     return project

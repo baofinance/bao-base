@@ -1,8 +1,0 @@
-#!/usr/bin/env python3
-"""`yarn coverage`: the coverage report. The command is forge_test_runs', which says what it is for."""
-
-import sys
-
-from forge_test_runs import main
-
-sys.exit(main("coverage", sys.argv[1:]))

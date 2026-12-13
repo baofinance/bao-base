@@ -6,7 +6,7 @@ sources with their syntax trees. Each expected value is written out in the test.
 
 import pytest
 
-from validation import ReconcileError, reconcile
+from bao_base.validation import ReconcileError, reconcile
 
 
 def test_reconcile_gives_an_output_only_source_its_files_content(tmp_path):

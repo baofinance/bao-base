@@ -25,11 +25,8 @@ import pytest
 from codetiming import Timer
 from Crypto.Hash import keccak
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
-sys.path.insert(0, str(BIN))
-
-from deployment_baselines import key, read_baselines  # noqa: E402
-from deployment_recovery import (  # noqa: E402
+from bao_base.deployment_baselines import key, read_baselines
+from bao_base.deployment_recovery import (
     Explanation,
     artefact_for,
     embedded_metadata,
@@ -47,7 +44,7 @@ def load_recover_baselines():
 
     It was loaded by path through `importlib` while it lived in a hyphenated script that nothing could
     import - the same fact that made `verify-audit` spawn a process to reach it. Both are gone."""
-    import recover_baselines
+    from bao_base import recover_baselines
 
     return recover_baselines
 
@@ -486,7 +483,7 @@ def test_the_nothing_to_recover_ending_prints_a_summary(tmp_path, monkeypatch, c
 
 
 def test_reprove_ends_with_a_summary_of_its_stages(tmp_path, monkeypatch, capsys):
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch, head, creation = a_recorded_repository(tmp_path)
     recover = load_recover_baselines()
@@ -1556,7 +1553,7 @@ def test_the_submodules_on_a_route_are_what_the_whole_walk_says_they_are(tmp_pat
     # The route to one file is asked of every commit a search reaches, so it is resolved level by level
     # instead of walking every submodule in the tree - and must give the same answer the walk gives for
     # that file, at no nesting, one level, and two.
-    from deployment_recovery import checkouts_by_repository, submodules_along, submodules_at
+    from bao_base.deployment_recovery import checkouts_by_repository, submodules_along, submodules_at
 
     repo, _ = repository_with_a_dependency(tmp_path, "contract Own {}\n", "contract Dep {}\n")
     inner = tmp_path / "inner-origin"
@@ -1618,7 +1615,7 @@ def test_a_deployed_contract_naming_no_compiler_is_reported_not_guessed(tmp_path
 
     recover = load_recover_baselines()
     # Its trailer removed: the code is otherwise exactly what was built.
-    from deployment_recovery import strip_metadata
+    from bao_base.deployment_recovery import strip_metadata
 
     chain = Chain({ADDRESS_A: strip_metadata(deployed_a)})
     monkeypatch.setattr(recover, "_deployed_code", chain.code)
@@ -2293,8 +2290,8 @@ def test_the_described_total_accounts_for_every_entry_the_manifests_hold(tmp_pat
 def test_a_drop_removes_the_contract_and_records_its_reason_in_one_call():
     # The shared call exists so that leaving the run and being accounted for cannot happen separately;
     # it also serves the stages BEFORE the search, where the key was never in the working set at all.
-    from deployment_baselines import drop
-    from deployment_records import Entry, Problem
+    from bao_base.deployment_baselines import drop
+    from bao_base.deployment_records import Entry, Problem
 
     def entry_for(address: str | None) -> Entry:
         return Entry(
@@ -2399,7 +2396,7 @@ ADDRESS_GHOST = "0x" + "ee" * 20
 
 def orphan_baseline(address: str, name: str):
     """A baseline for an address no manifest mentions: what deleting a manifest entry leaves behind."""
-    from deployment_baselines import Baseline
+    from bao_base.deployment_baselines import Baseline
 
     return Baseline(
         chainId=1,
@@ -2426,7 +2423,7 @@ def test_a_baseline_no_manifest_claims_is_named_in_the_summary(tmp_path, monkeyp
     # harbor dropped eleven manifest entries in one commit, leaving eleven baselines nothing claimed and
     # nothing saying what built the contracts still on chain. A count cannot be acted on: the reader
     # needs the address and the name to know which entry was deleted.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch = repository_of_oracles(
         tmp_path, {"A_USD": {"name": "A/USD", "address": ADDRESS_A, "contractPath": "src/A.sol:A"}}
@@ -2456,7 +2453,7 @@ def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch,
     # The rule itself, over one run holding all three: an entry review cannot key, an address two
     # manifests describe differently, and a baseline no manifest claims. Nothing may be counted that is
     # not also listed, whichever stage or side of the record it came from.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch = repository_of_oracles(
         tmp_path,
@@ -2515,7 +2512,7 @@ def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch,
 
 def recorded_baseline(repo: Path, scratch: Path, commit: str, digest: str):
     """A baseline for A at `commit`, claiming `digest` as the hash of its creation bytecode."""
-    from deployment_baselines import Baseline
+    from bao_base.deployment_baselines import Baseline
 
     return Baseline(
         chainId=1,
@@ -2552,7 +2549,7 @@ def a_recorded_repository(tmp_path):
 def test_a_rebuild_that_reproduces_the_recorded_hash_passes(tmp_path, monkeypatch, capsys):
     # The ordinary case: the commit still builds what the record says it built, so the proof the chain
     # gave once still holds without asking the chain again.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch, head, creation = a_recorded_repository(tmp_path)
     recover = load_recover_baselines()
@@ -2569,7 +2566,7 @@ def test_a_rebuild_that_does_not_reproduce_the_recorded_hash_is_reported(tmp_pat
     # The failure the field exists to catch: the inputs still resolve, and what they build is not what
     # was deployed. Nothing else in the system would notice - the screen and the constructor proof ran
     # once, at recovery, and their verdict lives on in this hash alone.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch, head, _ = a_recorded_repository(tmp_path)
     recover = load_recover_baselines()
@@ -2588,7 +2585,7 @@ def test_a_rebuild_that_does_not_reproduce_the_recorded_hash_is_reported(tmp_pat
 def test_the_rebuild_is_not_run_unless_asked(tmp_path, monkeypatch, capsys):
     # The per-build path stays cheap. A plain run says nothing about the hash, however wrong it is -
     # rebuilding eighty-three baselines is minutes, which is why the inputs check exists instead.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch, head, _ = a_recorded_repository(tmp_path)
     recover = load_recover_baselines()
@@ -2606,7 +2603,7 @@ def test_a_selector_that_names_nothing_still_reports_what_is_wrong(tmp_path, mon
     # that path returned before the listings, reporting less than the same run would without a selector.
     # A focused question is no reason to stop saying what is wrong: the head-line still counts the
     # entries that cannot be identified, and a count with no rows is what this section exists to remove.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch = repository_of_oracles(
         tmp_path,
@@ -2641,7 +2638,7 @@ def two_recorded_baselines(tmp_path, recover):
     """A and B committed and recorded, where A's recorded hash is right and B's is not."""
     from dataclasses import replace
 
-    from deployment_baselines import add
+    from bao_base.deployment_baselines import add
 
     repo, scratch = repository_of_oracles(
         tmp_path,
@@ -2663,7 +2660,7 @@ def test_only_chooses_which_baseline_is_reproved(tmp_path, monkeypatch, capsys):
     # The same selector, over the other set. `--only` narrows what is SEARCHED when recovering and what
     # is REBUILT when re-proving, which is one idea either way - and re-proving eighty-three baselines
     # to ask about one is the cost that makes a selector worth having.
-    from deployment_baselines import write_baselines
+    from bao_base.deployment_baselines import write_baselines
 
     recover = load_recover_baselines()
     repo, baselines = two_recorded_baselines(tmp_path, recover)
@@ -2682,7 +2679,7 @@ def test_a_selector_naming_no_recorded_baseline_is_refused(tmp_path, monkeypatch
     # A mistyped selector reads exactly like a clean run otherwise. The message differs from the
     # recovery one because the set does: there, a contract is missing from the backlog; here, from the
     # record.
-    from deployment_baselines import write_baselines
+    from bao_base.deployment_baselines import write_baselines
 
     recover = load_recover_baselines()
     repo, baselines = two_recorded_baselines(tmp_path, recover)
@@ -2803,7 +2800,7 @@ def driven(recover, monkeypatch, repo, deployed_a):
 def test_regeneration_replaces_a_baseline_the_existing_record_holds_wrongly(tmp_path, monkeypatch):
     # The reason this exists: an ordinary run sees the address as recorded and leaves the wrong commit
     # standing. Correcting it by hand is the edit the record refuses to sanction.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, deployed_a, head = a_repository_recording(tmp_path, "{}")
     write_baselines(repo, add({}, orphan_baseline(ADDRESS_A, "A")))
@@ -2835,7 +2832,7 @@ def test_regeneration_never_reads_the_existing_record(tmp_path, monkeypatch):
 def test_verify_reports_a_record_regeneration_would_change(tmp_path, monkeypatch, capsys):
     # The check half: regenerate in memory, say what differs, write nothing. A hand-edited record that
     # is internally consistent passes every other check in the system - this is what catches it.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, deployed_a, head = a_repository_recording(tmp_path, "{}")
     write_baselines(repo, add({}, orphan_baseline(ADDRESS_A, "A")))
@@ -2962,7 +2959,7 @@ def deployed_from_here(repo: Path, name: str, address: str, value: int, deployed
     branch, recorded and labelled. Returns that commit: origin does not hold it until the branch is pushed."""
     from dataclasses import replace
 
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     # The source the baseline names, so the review reads it at that commit as it would any other.
     (repo / "src" / f"{name}.sol").write_text(contract_source(name, value))
@@ -3522,7 +3519,7 @@ def test_push_fails_for_a_commit_origin_does_not_hold(tmp_path, monkeypatch):
     # holds, nor the branch. The run names the branch to push, and fails.
     from dataclasses import replace
 
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -3561,7 +3558,7 @@ def test_push_fails_for_a_commit_on_an_origin_branch_not_held_here(tmp_path, mon
     # nothing and says to pull. Pulled, it pushes the tag.
     from dataclasses import replace
 
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -4325,7 +4322,7 @@ def a_test_deploy_recorded(repo: Path) -> None:
     """The record gains contract B, named only by a test deploy's state file, `deployments/mainnet/test.json`."""
     from dataclasses import replace
 
-    from deployment_baselines import add, read_baselines, write_baselines
+    from bao_base.deployment_baselines import add, read_baselines, write_baselines
 
     test_deploy = replace(orphan_baseline(ADDRESS_B, "B"), stateFiles=["deployments/mainnet/test.json"])
     write_baselines(repo, add(read_baselines(repo), test_deploy))
@@ -4369,7 +4366,7 @@ def an_earlier_contract_recorded(repo: Path, head: str) -> str:
     tag's name moves to its time, which this returns. Its source is A's, which that commit holds."""
     from dataclasses import replace
 
-    from deployment_baselines import add, read_baselines, write_baselines
+    from bao_base.deployment_baselines import add, read_baselines, write_baselines
 
     earlier = "2026-01-02T00:00:00Z"
     sibling = replace(orphan_baseline(ADDRESS_B, "A"), commit=head, deployBlock=50, deployTimestamp=earlier)
@@ -5103,7 +5100,7 @@ def test_two_clones_recording_the_same_contracts_merge_cleanly_and_pass(tmp_path
     # tags, and the second merges the first's branch before pushing its own. The record has a fixed
     # form - keys sorted, nothing from the time of the run - so the two files are the same and the merge
     # has nothing to resolve.
-    from deployment_baselines import RECORD, review
+    from bao_base.deployment_baselines import RECORD, review
 
     first, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = first.parent / "origin.git"
@@ -5140,7 +5137,7 @@ def test_regeneration_returns_its_differences_as_data(tmp_path):
     # The caller reports the differences, so it is handed the differences themselves - not a transcript
     # to parse, and not an exit code that has forgotten which baseline moved. Two commands ask this
     # question and word the answer differently, which only one shared comparison can keep consistent.
-    from deployment_baselines import add, write_baselines
+    from bao_base.deployment_baselines import add, write_baselines
 
     recover = load_recover_baselines()
     repo = tmp_path / "repo"

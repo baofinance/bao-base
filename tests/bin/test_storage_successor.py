@@ -1,4 +1,4 @@
-"""Unit tests for the successor RULE in bin/storage-successor.py (successor_errors).
+"""Unit tests for the successor RULE in storage_successor (successor_errors).
 
 These pin the rule's branches with synthetic storageLayout dicts — the cheap, exhaustive way to cover every
 kind of change and every container nesting. The rule accepts a change only where it leaves every byte the
@@ -16,23 +16,12 @@ is a pool's reward integrals: the inner key of `mapping(address => mapping(uint8
 """
 
 import copy
-import importlib.util
 import json
 import os
-import pathlib
 
 import pytest
 
-
-def load_module():
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "storage-successor.py"
-    spec = importlib.util.spec_from_file_location("storage_successor", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-mod = load_module()
+from bao_base import storage_successor as mod
 
 
 def _int(bits, signed=False):
@@ -1790,7 +1779,7 @@ def test_unrecognized_bao_tag_is_flagged_recognized_ones_ignored():
     assert mod.unrecognized_bao_tags(build_info) == [("C.S", "bao-renamd-from")]
 
 
-# ── which contracts inherit OpenZeppelin's Initializable. bin/validate asks this to decide what a production
+# ── which contracts inherit OpenZeppelin's Initializable. bao-validate asks this to decide what a production
 #    implementation's constructor must do: one inheriting Initializable must disable them (one SSTORE, to the
 #    Initializable slot), while one that does not has no initializer to disable and must write no storage at
 #    all. The inheritance chain is the signal, not the bytecode, so a contract that DOES inherit Initializable
@@ -1856,7 +1845,7 @@ def test_another_namespace_does_not_count_as_initializable():
     assert mod.initializable_contracts(_tree(minter)) == []
 
 
-# ── which contracts have root variables: the state variables solc places in sequential slots. bin/validate fails a
+# ── which contracts have root variables: the state variables solc places in sequential slots. bao-validate fails a
 #    production implementation that has any. solc's storage layout lists them and never lists an ERC-7201 namespaced
 #    field. forge leaves the layout out of the build-info when it would be empty, so a contract with no root variables
 #    has no layout at all. So a build that never asked for layouts has to be an error, and so does one in which the
@@ -1886,7 +1875,7 @@ def _variable(label, slot, offset=0):
 # forge writes one of these for a later `forge inspect`, beside the build-info holding the compiled output
 _NO_COMPILED_OUTPUT = {"id": "dd58ffd9af95c782", "language": "Solidity", "source_id_to_path": {}}
 
-# the contract built with the others that declares root variables, as bin/validate names it from a project's folder
+# the contract built with the others that declares root variables, as bao-validate names it from a project's folder
 _KNOWN = "lib/bao-base/bin/solidity/KnownRootVariablesCanary.sol:KnownRootVariablesCanary"
 _KNOWN_LAYOUT = {_KNOWN: [_variable("first", "0"), _variable("second", "1")]}
 

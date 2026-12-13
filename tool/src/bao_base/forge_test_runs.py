@@ -1,0 +1,736 @@
+"""The forge runs `run test`, `run gas`, `run coverage`, `run verify-script` and `run verify-batch` make.
+
+One command each, built here, so that they agree on what every run gets and differ only in what each is
+for. The entry points are `run_test`, `run_gas`, `run_coverage`, `run_verify_script` and `run_verify_batch`;
+each of the first three hands its run's name and the command line's arguments to `main`, and the last two hand
+theirs to `verify_script` and `verify_batch`.
+tests/bin/test_forge_test_runs.py pins every command and setting below.
+
+Every run gets:
+
+- The verbosity BAO_BASE_VERBOSITY asks for, as -v, -vv and so on. Without it, test and coverage run with
+  -v, and gas with -s, which shows a failing test's logs and nothing else.
+
+- --no-dynamic-test-linking, which works around a forge defect that makes tests pass against source they
+  cannot pass against. Dynamic test linking (on by default since forge 1.8.0) rewrites `new Contract(...)`
+  in a test into a deploy performed at run time, so the test file no longer needs recompiling when only
+  that contract's body changes - and the build cache stops recompiling it. When the rewrite is not applied
+  to a contract the cache skips the recompile anyway, so the test keeps running the creation code compiled
+  into it earlier. Verified on forge 1.8.1: an edited aggregator reported all tests passing with gas figures
+  identical to the digit, against a return statement that could not produce them. Reported as
+  https://github.com/foundry-rs/foundry/issues/16682, which forge 1.8.3 fixed for contracts in the src
+  directory. A contract outside src - how harbor's tests reach bao-base in lib/ - still loses the change on
+  1.8.3, however it is imported: https://github.com/foundry-rs/foundry/issues/16901. Both bodies are kept
+  in bug-reports/. Remove this flag once forge fixes 16901 - not before.
+  tests/toolchain/test_forge_dynamic_test_linking.py fails if this flag is removed while the defect stands.
+  The gas run has its own cache (--cache-path cache/_gas), so it goes stale independently of the test run:
+  verified on forge 1.8.1, an edited contract reported the SAME gas to the digit, which is the one number
+  that run exists to measure and the one a regression baseline would then freeze.
+
+- --nmp "script/**/*.t.sol": the tests under script/ are the checks of a script's deploy and batch, read on
+  the node they ran on by verify-script and verify-batch, and not the project's test suite.
+
+- --gas-limit 18446744073709551615: the block gas limit of a test's own chain, lifted to the maximum so
+  that a setUp deploying a whole stack is not capped at forge's default of 2^30. A forked test takes the
+  forked block's limit instead, whatever this says. A run setting, so it lives here rather than in a
+  project's foundry.toml, where it would reach forge script as well.
+
+- --disable-block-gas-limit: a forked test takes the forked block's gas limit (60M on mainnet) in place of
+  the one above, and one call running a whole deploy or upgrade - what a script sends as many transactions
+  - exceeds it. So does a setUp deploying a stack of contracts under coverage, the one run that compiles
+  with the optimizer off (forge does that so line data maps back to source), which inflates every
+  contract's deployed code and with it the 200 gas per byte charged to deposit that code - a 40KB contract
+  costs over 8M gas to deploy. Either way the create halts out of gas and setUp reverts with no indication
+  of why. Lifted by the runs alone: in foundry.toml it would reach a script's simulation too, where the
+  check is what catches a transaction no block can hold; doctor refuses it there.
+
+- The invariant settings, as environment variables, so that no project's foundry.toml has to carry them:
+  a handler call that reverts fails the run - forge discards such a call unless told otherwise, and the run
+  then passes however many revert, so a handler whose every call reverts proves nothing; and the shared
+  tuning of 64 runs at depth 128 as defaults, which a caller raises for a longer run by hand, as in
+  `FOUNDRY_INVARIANT_RUNS=5000 yarn test --match-contract SomeInvariant`. The first is not a default a
+  caller can lower: a run that passed over reverts would be a pass that proves nothing.
+
+- A results/ folder: tests write their regression output there, which forge's fs_permissions allow but do
+  not create.
+
+What each run is for:
+
+- test: --deny never keeps the build cache. With warnings denied (foundry.toml's `deny = "warnings"`), forge
+  1.8.4 keeps none, because cached artifacts do not carry the warnings a warm build would have to re-check
+  (https://github.com/foundry-rs/foundry/pull/17202), so every run would recompile the whole project.
+  Warnings are still printed; gas is the run that fails on them.
+  tests/toolchain/test_forge_deny_warnings_cache.py fails if either half of that changes.
+  A failure the provider caused is re-run once. forge writes each test's result to tmp/forge-test-results.json
+  (--json-file), and when every failure in the run reads as the provider's - its JSON-RPC error ("server
+  returned an error response"), forge's retries on its refusals exhausted ("Max retries exceeded"), or the
+  fork backend's read failing ("Failed to send/recv") - the run names each failure and runs forge again
+  with the same arguments and `--match-contract` naming the failed suites, whole: a suite whose setUp failed
+  has every test to run again. (forge's own `--rerun` records a test's failure but not a setUp's, and with
+  nothing recorded runs everything.) The re-run's status is the run's. A failure that is not the provider's
+  fails the run at once and re-runs nothing: a re-run would only delay a real failure, and would hide a test
+  that fails on its own. The run ends by saying what it did: the provider's failures with each reason and
+  whether the re-run passed or what still failed, or the failures it did not re-run, the provider's beside
+  them, or that forge left no results file. A results file left by an earlier run is removed before forge
+  runs, so one that is missing afterwards means forge wrote none.
+
+- gas: the gas report, measured under --isolate, where every top-level call becomes its own transaction,
+  with the fuzz seed pinned so two runs of the same code measure the same calls. `--no-match-test
+  _notInGasReport` opts a test out of this run by name, the only selector forge offers: a many-iteration
+  stress test can cost hundreds of times its neighbours while adding nothing the shorter tests do not
+  already measure for the same functions. Such a test keeps that suffix; it still runs under test and
+  coverage, where the iterations earn their keep. forge takes only the LAST --no-match-test, so a caller's
+  own replaces this one rather than combining with it. --deny warnings makes this the run that fails on a
+  compiler warning. Coverage cannot be the gate: it compiles with the optimizer off, and solc then warns
+  that the larger contracts exceed the code size limit. Under denied warnings forge 1.8.4 keeps no cache,
+  so this run always compiles in full and cache/_gas stays empty until forge caches again.
+  The pinned seed alone does not fix the calls: forge also draws fuzz and invariant inputs from the
+  constants in the deployed bytecode, so an edit to any contract changes them, and with them a function's
+  measured maximum. A comment is enough, through the metadata hash solc appends to the bytecode. So this run
+  sets FOUNDRY_FUZZ_INCLUDE_PUSH_BYTES and FOUNDRY_INVARIANT_INCLUDE_PUSH_BYTES to false, replacing a
+  caller's own value: forge 1.9.0 has no flag for either. Measured in harbor-yield on forge 1.9.0: with the
+  constants in, three edits to one library, the last to a comment alone, each changed how often an
+  untouched function was called (1047 times before, then 1056, 1051 and 1054) and moved its maximum by up
+  to 41k gas; with them out, the library before and after a change of behaviour gave the same maxima. The
+  test and coverage runs keep forge's default, as the constants help the fuzzer find a bug.
+  This removes the largest cause, not every one. With the constants out, an edit to the library still
+  changed the invariant campaign by a call (1052 calls against 1053, and 1059 against 1060), and between two
+  runs one maximum moved by 34k gas for a reason not found. A maximum that only a fuzz or invariant test
+  reaches is less stable than one a deterministic test reaches, whose gas moved by 12 at most across a
+  comment-only edit.
+
+- coverage: --fuzz-seed 1: the baseline this run feeds (regression/coverage.txt) is compared exactly, so two
+  runs of the same code must fuzz with the same inputs - an unpinned seed lets a branch that only some
+  inputs reach come and go, and report a change that is not one. BAO_COVERAGE_RUN tells the Solidity code
+  it is under coverage.
+
+gas and coverage run deploy scripts whose logs go under BAO_DEPLOYMENT_LOGS_ROOT, a folder under tmp/ that
+the run makes and removes. Neither is re-run on a provider failure: each reports one run, and a re-run's
+report would be partial.
+
+- verify (verify-script, verify-batch): the checks of a deploy and of a Safe batch, read on the node they ran on.
+  verify-script takes run-script's arguments, and the block the deploy left the node at where the node has moved
+  on since (BAO_CHECK_BLOCK; its head without); verify-batch takes run-batch's and the block the batch ran in. Each runs
+  the check contract named after the script, <Script>_Deploy or <Script>_Batch, wherever script/verify/ holds
+  it. forge runs tests only from its configured test directory: a filter outside it, or one matching nothing,
+  reports no tests and exits 0, a check that checks nothing and passes. So this points the test directory at
+  script/verify (FOUNDRY_TEST), and fails unless forge's results show a test ran. Its build is out/_verify and
+  cache/_verify: forge's cache records the test directory and starts afresh when it differs, so a shared build
+  would recompile every file each time a verify run and the test run follow each other. Measured in harbor on
+  forge 1.10.0: 335 files in 39 s to another test directory, 520 in 173 s back; the artifacts are the same in
+  both builds. --deny never keeps that cache, as in the test run. Requests are paced at 50 compute units a
+  second (--compute-units-per-second, which reaches a fork a test creates) for a provider that refuses a
+  burst. forge's output goes to the terminal, which a caller saves as it saves run-script's and run-batch's,
+  the run's own messages with it.
+  The node is always named, `local` with --local and the network's alias without, as BAO_CHECK_NODE. The
+  listing of the node's state file, deployments/[local/]<net>/<salt>.state.json, and of bao-base's for the
+  network when the project's lib/bao-base has one (deployment_snap's), is written before forge runs and
+  named as BAO_CHECK_LISTING; the folder of each check's readings is BAO_CHECK_FOLDER, which a run removes
+  first, so the readings in it are this run's, and sorts after forge, for a person to compare; the batch file
+  is BAO_CHECK_BATCH_FILE, for verify-script the last the deploy's run saved in the node's batch folder, none when
+  it saved none. verify-batch first finds the batch's execution in the block (batch_execution),
+  stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK;
+  writes the Transfer logs of the execution to transfers.tsv and its RolesUpdated logs to role-updates.tsv; and
+  names their parties, parties.tsv, BAO_CHECK_PARTIES, for the check to read their entries. Each run prints what it
+  names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
+  test's result there (results.json), and a failure the provider caused is re-run once, as the test run's are.
+  Each failure a step acts on is printed with it: a check contract to write, the move that approves a received file,
+  the diff tool's review of a received file and its approved file, or an approved file to fix. The run returns the
+  steps with its exit status (`Verified`), for run-and-verify's summary.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, script_deploy
+from bao_base.provider_failures import reads_as_the_providers
+
+# where the test run has forge write each test's result, and where the gas run builds, which gas_usd
+# reads each contract's ABI from
+_TEST_RESULTS = "tmp/forge-test-results.json"
+GAS_BUILD = "out/_gas"
+# the build the checks of a deploy and a batch run from, its errors the ones a revert is named by
+VERIFY_BUILD = "out/_verify"
+
+_LIFTED = [
+    "--gas-limit",
+    "18446744073709551615",
+    "--disable-block-gas-limit",
+    "--no-dynamic-test-linking",
+]
+_EVERY_RUN = [*_LIFTED, "--nmp", "script/**/*.t.sol"]
+
+# the folder forge's test directory is pointed at for the checks of the scripts' deploys and batches
+CHECKS = Path("script/verify")
+
+# what the verify runs tell the checks: the listing's path; the folder each check writes its readings to; the node a
+# check reads, by its foundry.toml alias; the batch file; the block a batch is checked at, and the Transfer and the
+# RolesUpdated logs of its execution there; the transactions the check replays, a batch's execution's or a deploy's;
+# the transaction that follows a batch's execution in its block when one does, and the file the check writes the ether
+# the execution moved to
+LISTING_VARIABLE = "BAO_CHECK_LISTING"
+FOLDER_VARIABLE = "BAO_CHECK_FOLDER"
+NODE_VARIABLE = "BAO_CHECK_NODE"
+BATCH_FILE_VARIABLE = "BAO_CHECK_BATCH_FILE"
+BLOCK_VARIABLE = "BAO_CHECK_BLOCK"
+PARTIES_VARIABLE = "BAO_CHECK_PARTIES"
+TRANSACTIONS_VARIABLE = "BAO_CHECK_TRANSACTIONS"
+FOLLOWING_VARIABLE = "BAO_CHECK_FOLLOWING"
+ETHER_VARIABLE = "BAO_CHECK_ETHER"
+
+# What the fields of a line the check writes to the ether file hold, in order (NodeCheck's `checkTheBatch`)
+ETHER_FIELDS = "from, to, amount in wei"
+
+
+@dataclass(frozen=True)
+class Verified:
+    """What a check's run ends with: its exit status, and the step that acts on each failure that has one, a line each,
+    in the order found, as printed beside the failure."""
+
+    status: int
+    next_steps: list[str]
+
+
+def verbosity(environ: Mapping[str, str], quiet: str) -> str:
+    """The verbosity flag: -v, -vv ... for BAO_BASE_VERBOSITY above zero, else `quiet`."""
+    level = int(environ.get("BAO_BASE_VERBOSITY") or 0)
+    return "-" + "v" * level if level > 0 else quiet
+
+
+def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], results: str = _TEST_RESULTS) -> list[str]:
+    """The forge command the run `run` makes, with the caller's `arguments` after the run's own. The test and
+    verify runs have forge write each test's result to `results`."""
+    if run == "verify":
+        own = [
+            "forge",
+            "test",
+            verbosity(environ, "-v"),
+            *_LIFTED,
+            "--deny",
+            "never",
+            "--out",
+            VERIFY_BUILD,
+            "--cache-path",
+            f"cache/_{run}",
+            "--compute-units-per-second",
+            "50",
+            "--json-file",
+            results,
+        ]
+    elif run == "test":
+        own = [
+            "forge",
+            "test",
+            verbosity(environ, "-v"),
+            *_EVERY_RUN,
+            "--deny",
+            "never",
+            "--summary",
+            "--json-file",
+            results,
+        ]
+    elif run == "gas":
+        own = [
+            "forge",
+            "test",
+            verbosity(environ, "-s"),
+            "--out",
+            GAS_BUILD,
+            "--cache-path",
+            "cache/_gas",
+            *_EVERY_RUN,
+            "--no-match-test",
+            "_notInGasReport",
+            "--isolate",
+            "--gas-report",
+            "--fuzz-seed",
+            "1",
+            "--fuzz-runs",
+            "64",
+            "--deny",
+            "warnings",
+        ]
+    elif run == "coverage":
+        own = [
+            "forge",
+            "coverage",
+            verbosity(environ, "-v"),
+            *_EVERY_RUN,
+            "--fuzz-seed",
+            "1",
+            "--report",
+            "summary",
+            "--report",
+            "lcov",
+            "--deny",
+            "never",
+        ]
+    else:
+        raise ValueError(f"no such run: {run}")
+    return [*own, *arguments]
+
+
+def invariant_settings(environ: Mapping[str, str]) -> dict[str, str]:
+    """The invariant settings every run hands forge: the forced one, and the tuning as defaults a caller's
+    own value replaces. An empty value counts as unset, as it does in a shell."""
+    return {
+        "FOUNDRY_INVARIANT_FAIL_ON_REVERT": "true",
+        "FOUNDRY_INVARIANT_RUNS": environ.get("FOUNDRY_INVARIANT_RUNS") or "64",
+        "FOUNDRY_INVARIANT_DEPTH": environ.get("FOUNDRY_INVARIANT_DEPTH") or "128",
+    }
+
+
+def _failures(results: Path) -> dict[str, dict[str, str]]:
+    """The failed tests in forge's results file `results`, by suite, each with its reason."""
+    failures: dict[str, dict[str, str]] = {}
+    for suite, body in json.loads(results.read_text()).items():
+        for test, outcome in body["test_results"].items():
+            if outcome["status"] == "Failure":
+                failures.setdefault(suite, {})[test] = outcome.get("reason") or ""
+    return failures
+
+
+def _count(failures: Mapping[str, Mapping[str, str]]) -> int:
+    """The number of failed tests in `failures`."""
+    return sum(len(tests) for tests in failures.values())
+
+
+def _some(count: int, noun: str) -> str:
+    """`count` of `noun`, in the plural when there is not exactly one: "1 test", "2 suites"."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _say(heading: str, failures: Mapping[str, Mapping[str, str]]) -> None:
+    """Print `heading` and a line per failed test in `failures`: its suite, its name and its reason's first line."""
+    print(heading, file=sys.stderr)
+    for suite, tests in failures.items():
+        for test, reason in tests.items():
+            print(f"  {suite} {test}: {reason.splitlines()[0] if reason else ''}", file=sys.stderr)
+    sys.stderr.flush()
+
+
+def main(run: str, arguments: Sequence[str]) -> int:
+    """Make the run `run` with the caller's `arguments`; forge's exit status."""
+    environ = {**os.environ, **invariant_settings(os.environ)}
+    Path("results").mkdir(exist_ok=True)
+    logs_root: str | None = None
+    Path("tmp").mkdir(exist_ok=True)
+    if run in ("gas", "coverage"):
+        # named from the working directory, as the tests' file permissions are
+        logs_root = os.path.relpath(tempfile.mkdtemp(dir="tmp"))
+        environ["BAO_DEPLOYMENT_LOGS_ROOT"] = logs_root
+    if run == "gas":
+        environ["FOUNDRY_FUZZ_INCLUDE_PUSH_BYTES"] = "false"
+        environ["FOUNDRY_INVARIANT_INCLUDE_PUSH_BYTES"] = "false"
+    if run == "coverage":
+        environ["BAO_COVERAGE_RUN"] = "true"
+    forge = command(run, environ, arguments)
+    try:
+        if run == "test":
+            return _with_a_rerun(forge, Path(_TEST_RESULTS), lambda call: _plain(call, environ))
+        print("+ " + shlex.join(forge), file=sys.stderr, flush=True)
+        return subprocess.run(forge, env=environ, check=False).returncode
+    finally:
+        if logs_root is not None:
+            shutil.rmtree(logs_root, ignore_errors=True)
+
+
+def _plain(forge: list[str], environ: Mapping[str, str]) -> int:
+    """forge's exit status, its output left to the terminal."""
+    return subprocess.run(forge, env=environ, check=False).returncode
+
+
+def _with_a_rerun(forge: list[str], results: Path, launch: Callable[[list[str]], int]) -> int:
+    """Run `forge` through `launch`, and once more the suites it failed when the provider caused every failure;
+    the last run's exit status. forge writes each test's result to `results`, which a run removes first."""
+    print("+ " + shlex.join(forge), file=sys.stderr, flush=True)
+    results.unlink(missing_ok=True)
+    status = launch(forge)
+    if status == 0:
+        return status
+    if not results.is_file():
+        print("no results file; nothing re-run", file=sys.stderr, flush=True)
+        return status
+    failures = _failures(results)
+    providers = {
+        suite: {test: reason for test, reason in tests.items() if reads_as_the_providers(reason)}
+        for suite, tests in failures.items()
+    }
+    providers = {suite: tests for suite, tests in providers.items() if tests}
+    others = {
+        suite: {test: reason for test, reason in tests.items() if not reads_as_the_providers(reason)}
+        for suite, tests in failures.items()
+    }
+    others = {suite: tests for suite, tests in others.items() if tests}
+    if others:
+        _say(f"not re-run: {_count(others)} failed for reasons not the provider's:", others)
+        if providers:
+            _say(f"beside {_count(providers)} the provider failed:", providers)
+        return status
+    if providers:
+        summary = f"the provider failed {_some(_count(providers), 'test')} in {_some(len(providers), 'suite')}"
+        print(f"{summary}; re-running them once", file=sys.stderr, flush=True)
+        # the suites by their contract names, which is what --match-contract matches
+        names = "|".join(re.escape(suite.rsplit(":", 1)[-1]) for suite in providers)
+        rerun = [*forge, "--match-contract", f"^({names})$"]
+        print("+ " + shlex.join(rerun), file=sys.stderr, flush=True)
+        results.unlink(missing_ok=True)
+        status = launch(rerun)
+        _say(f"{summary}; re-run once:", providers)
+        if not results.is_file():
+            print("re-run: no results file", file=sys.stderr, flush=True)
+        elif still := _failures(results):
+            _say(f"re-run: {_count(still)} still failed:", still)
+        else:
+            print("re-run: all passed", file=sys.stderr, flush=True)
+    return status
+
+
+def _sort_readings(checks: Path) -> None:
+    """Sort each check's readings in `checks`, before and after, a line each, for a person to compare."""
+    if checks.is_dir():
+        for read in sorted(checks.glob("*/before.tsv")) + sorted(checks.glob("*/after.tsv")):
+            read.write_text("".join(f"{line}\n" for line in sorted(read.read_text().splitlines()) if line))
+
+
+def _tests_ran(results: Path) -> int:
+    """How many tests forge's results file `results` holds; none when forge wrote none."""
+    if not results.is_file():
+        return 0
+    return sum(len(body["test_results"]) for body in json.loads(results.read_text()).values())
+
+
+def front_options(
+    arguments: Sequence[str], valued: Sequence[str], flags: Sequence[str]
+) -> tuple[dict[str, str], set[str], list[str]]:
+    """The options at the front of `arguments`: the last value given to each of `valued`, each of `flags` given, and
+    the arguments after them, which are forge's."""
+    values: dict[str, str] = {}
+    given: set[str] = set()
+    rest = list(arguments)
+    while rest and (rest[0] in valued or rest[0] in flags):
+        option = rest.pop(0)
+        if option in flags:
+            given.add(option)
+            continue
+        if not rest:
+            sys.exit(f"❌ {option} takes a value")
+        values[option] = rest.pop(0)
+    return values, given, rest
+
+
+def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
+    """The node a check reads, by its foundry.toml alias, and the state files a check's listing is written from: the
+    node's of the salt, and bao-base's of the network when the project's bao-base has one. A node
+    state file that is not there stops the run, and so does a local state folder that does not describe the local node
+    (`anvil_fork.local_state_refusal`)."""
+    node = "local" if local else network
+    folder = Path("deployments") / "local" / network if local else Path("deployments") / network
+    state = folder / f"{salt}.state.json"
+    if not state.is_file():
+        sys.exit(f"❌ {state}: no such file")
+    if local:
+        refusal = anvil_fork.local_state_refusal(folder, Path("deployments") / network)
+        if refusal is not None:
+            sys.exit(refusal)
+    files = [state]
+    bao_base = Path("lib") / "bao-base" / "deployments" / network / "state.json"
+    if bao_base.is_file():
+        files.append(bao_base)
+    return node, files
+
+
+def _verify(
+    contract: str,
+    environ: Mapping[str, str],
+    folder: Path,
+    state_files: Sequence[Path],
+    arguments: Sequence[str],
+    execution: Mapping[str, tuple[Path, str]],
+) -> Verified:
+    """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
+    files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
+    each check folder forge wrote, its changes and the lines of `execution` (each kind's section word to its file, as
+    forge leaves it, and what its fields hold). The run's exit status, a failure when no test ran or a check folder is
+    not as approved, with the step that acts on each: the contract to write, or the approval's (`_approve`)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    listing = folder / "listing.tsv"
+    states = [json.loads(file.read_text()) for file in state_files]
+    listing.write_text("\n".join(deployment_snap.listing_lines(states, deployment_snap.forge_inspect)) + "\n")
+    checks = folder / "checks"
+    # a folder an earlier run left would be read as this run's
+    shutil.rmtree(checks, ignore_errors=True)
+    print(f"  listing:    {listing}, from {', '.join(map(str, state_files))}", file=sys.stderr, flush=True)
+    print(f"  readings:   {checks}", file=sys.stderr, flush=True)
+    environ = {**environ, "FOUNDRY_TEST": str(CHECKS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
+    results = folder / "results.json"
+    forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
+    status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
+    _sort_readings(checks)
+    named = deployment_snap.state_names(states)
+    approval = _approve(contract, folder, results, execution, named) if checks.is_dir() else Verified(0, [])
+    if status != 0:
+        return Verified(status, approval.next_steps)
+    if _tests_ran(results) == 0:
+        print(f"❌ forge ran no test of {contract} in {CHECKS}/: nothing was checked", file=sys.stderr, flush=True)
+        step = f"write: {contract}, a contract with a test, in {CHECKS}/"
+        print(f"  {step}", file=sys.stderr, flush=True)
+        return Verified(1, [step])
+    return approval
+
+
+def _approve(
+    contract: str,
+    folder: Path,
+    results: Path,
+    execution: Mapping[str, tuple[Path, str]],
+    named: Mapping[str, str],
+) -> Verified:
+    """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.toml` beside
+    the check's source (which forge's `results` name), a folder with none failing until a reviewer approves: the changes
+    from the folder's before state to its after state, and the lines of each of `execution`'s files in a section of
+    their own, named by the kind and opened by what its fields hold. Every
+    address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
+    address), else the one the check wrote beside its readings; the block checked is a placeholder; a revert is
+    written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
+    are listed in the folder's `ruled.tsv`. A folder not as
+    approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
+    file has a problem, with the step that acts on each, printed beside it: the move that approves the received file,
+    the diff tool's review of the two, or the approved file to fix."""
+    ran = json.loads(results.read_text()) if results.is_file() else {}
+    suites = [key for key in ran if key.endswith(f":{contract}")]
+    if not suites:
+        print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
+        return Verified(1, [])
+    source = Path(suites[0].rsplit(":", 1)[0])
+    kinds = {
+        word: check_approval.Kind(fields, [line for line in file.read_text().splitlines() if line])
+        for word, (file, fields) in execution.items()
+    }
+    errors = check_approval.build_errors(Path(VERIFY_BUILD))
+    views = check_approval.build_views(Path(VERIFY_BUILD))
+    status = 0
+    steps: list[str] = []
+    for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
+        missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
+        if missing:
+            print(f"❌ {check}: no {' or '.join(missing)}, which a check writes beside its readings", file=sys.stderr)
+            status = 1
+            continue
+        number, time = (check / "after-block.tsv").read_text().split()
+        before, after, names = (
+            (check / name).read_text().splitlines() for name in ("before.tsv", "after.tsv", "names.tsv")
+        )
+        own = {address.lower(): name for name, address in (line.split("\t") for line in names if line)}
+        approved = source.parent / f"{contract}.{check.name}.approved.toml"
+        ruled = check / "ruled.tsv"
+        try:
+            check_approval.verify_check(
+                check_approval.Readings(before, after, kinds),
+                approved,
+                ruled,
+                {**own, **named},
+                {number: "<block>", time: "<block time>"},
+                errors,
+                views,
+            )
+        except check_approval.ApprovedFileRefused as refused:
+            print(f"❌ {refused}", file=sys.stderr)
+            steps.append(f"fix: {refused.approved}")
+            print(f"  {steps[-1]}", file=sys.stderr)
+            status = 1
+            continue
+        except check_approval.NoApprovedFile as unapproved:
+            print(f"❌ {check}: no approved file {approved}; this run's is {unapproved.received}", file=sys.stderr)
+            print(unapproved.diff, end="", file=sys.stderr)
+            steps.append(f"approve, once reviewed: mv {unapproved.received} {approved}")
+            print(f"  {steps[-1]}", file=sys.stderr)
+            status = 1
+        except check_approval.NotApproved as differs:
+            print(f"❌ {check}: not as {approved} approves; this run's is {differs.received}", file=sys.stderr)
+            print(differs.diff, end="", file=sys.stderr)
+            # the reviewer's own diff tool, as git is set to open it, on the files themselves
+            steps.append(f"review: git difftool --no-index --no-prompt {differs.received} {approved}")
+            print(f"  {steps[-1]}", file=sys.stderr)
+            status = 1
+        else:
+            print(f"  approved:   {approved}", file=sys.stderr)
+        print(f"  ruled:      {ruled}", file=sys.stderr)
+    return Verified(status, steps)
+
+
+def verify_script(argv: Sequence[str]) -> Verified:
+    """`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] <forge
+    arguments>`: the checks of the script's deploy, the contract `<Script>_Deploy`, read on the node at block n, the
+    one the deploy left the node at, or at its head, given the deploy's transactions (`script_deploy.deployed`). A node
+    that holds no deploy of the script stops the run. The run's exit status, with the step that acts on each failure
+    (`_verify`)."""
+    usage = (
+        "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] "
+        "<forge arguments>..."
+    )
+    if not argv or argv[0].startswith("-"):
+        sys.exit(usage)
+    script = argv[0]
+    values, flags, arguments = front_options(argv[1:], ("--salt", "--network", "--block", "--out"), ("--local",))
+    for required in ("--salt", "--network"):
+        if required not in values:
+            sys.exit(f"❌ {required} is required\n{usage}")
+    if "--block" in values and not re.fullmatch(r"[0-9]+", values["--block"]):
+        sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
+    node, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
+    found, how = script_deploy.deployed(script, values["--network"], "--local" in flags)
+    if found is None:
+        sys.exit(f"❌ {node} holds no deploy of {script}: {how}")
+    contract = f"{script}_Deploy"
+    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+    folder.mkdir(parents=True, exist_ok=True)
+    transactions = folder / "transactions.tsv"
+    transactions.write_text("".join(f"{transaction}\n" for transaction in found.transactions))
+    environ = {
+        **os.environ,
+        **invariant_settings(os.environ),
+        NODE_VARIABLE: node,
+        TRANSACTIONS_VARIABLE: str(transactions),
+    }
+    print(f"verify-script {script}: {contract}, read on {node}", file=sys.stderr, flush=True)
+    print(f"  deploy:     {how}", file=sys.stderr, flush=True)
+    count = _some(len(found.transactions), "transaction")
+    print(f"  transactions: {transactions}, {count}", file=sys.stderr, flush=True)
+    if "--block" in values:
+        environ[BLOCK_VARIABLE] = values["--block"]
+        print(f"  block:      {values['--block']}", file=sys.stderr, flush=True)
+    else:
+        # the check reads the node's head; a block the caller's environment names is not the deploy's
+        environ.pop(BLOCK_VARIABLE, None)
+    # the last batch the deploy's run saved, the one its transactions queued: a later dry run's are not the deploy's
+    if found.saved:
+        environ[BATCH_FILE_VARIABLE] = str(found.saved[-1])
+        print(f"  batch file: {found.saved[-1]}", file=sys.stderr, flush=True)
+    else:
+        print("  batch file: none: the deploy's run saved none", file=sys.stderr, flush=True)
+    return _verify(contract, environ, folder, state_files, arguments, {})
+
+
+def verify_batch(argv: Sequence[str]) -> Verified:
+    """`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>`: the checks
+    of the batch, the contract `<Script>_Batch`, read on the node just after its execution in block `<n>`. The run's
+    exit status, with the step that acts on each failure (`_verify`)."""
+    usage = "❌ verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>..."
+    if not argv or argv[0].startswith("-"):
+        sys.exit(usage)
+    file = Path(argv[0])
+    values, flags, arguments = front_options(argv[1:], ("--network", "--block", "--out"), ("--local",))
+    for required in ("--network", "--block"):
+        if required not in values:
+            sys.exit(f"❌ {required} is required\n{usage}")
+    if not re.fullmatch(r"[0-9]+", values["--block"]):
+        sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
+    block = int(values["--block"])
+    if not file.is_file():
+        sys.exit(f"❌ {file}: no such file")
+    script = batch_execution.script_of(file)
+    if script is None:
+        sys.exit(f"❌ {file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json")
+    content = json.loads(file.read_text())
+    salt = content.get("meta", {}).get("name")
+    if not salt:
+        sys.exit(f"❌ {file} names no salt in meta.name")
+    node, state_files = _node_state(values["--network"], "--local" in flags, salt)
+    contract = f"{script}_Batch"
+    calls = batch_execution.batch_calls(content)
+    print(f"verify-batch {file}: {contract}, read on {node} at block {block}", file=sys.stderr, flush=True)
+    transactions = batch_execution.block_transactions(node, block)
+    executed = batch_execution.execution(transactions, calls)
+    if executed is None:
+        sys.exit(
+            f"❌ block {block} on {node} holds no execution of {file}'s {_some(len(calls), 'call')}: it holds "
+            f"{_some(len(transactions), 'transaction')}, none of them the Safe's execution of those calls, and not "
+            "exactly those calls from one sender"
+        )
+    receipts = [batch_execution.receipt(node, transaction) for transaction in executed]
+    for transaction, receipt in zip(executed, receipts):
+        if receipt["status"] != "0x1":
+            sys.exit(f"❌ transaction {transaction}, of the batch's execution in block {block}, reverted")
+    print(f"  execution:  {', '.join(executed)}", file=sys.stderr, flush=True)
+    hashes = [transaction["hash"] for transaction in transactions]
+    following = hashes[hashes.index(executed[-1]) + 1 :]
+    if following:
+        print(f"  following:  {following[0]}", file=sys.stderr, flush=True)
+    else:
+        print(f"  following:  none, the execution ends block {block}", file=sys.stderr, flush=True)
+    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+    folder.mkdir(parents=True, exist_ok=True)
+    transactions = folder / "transactions.tsv"
+    transactions.write_text("".join(f"{transaction}\n" for transaction in executed))
+    transfers = folder / "transfers.tsv"
+    lines = batch_execution.transfers(receipts)
+    transfers.write_text("".join(f"{line}\n" for line in lines))
+    print(f"  transfers:  {transfers}, {_some(len(lines), 'transfer')}", file=sys.stderr, flush=True)
+    role_updates = folder / "role-updates.tsv"
+    updates = batch_execution.role_updates(receipts)
+    role_updates.write_text("".join(f"{line}\n" for line in updates))
+    print(f"  role updates: {role_updates}, {_some(len(updates), 'role update')}", file=sys.stderr, flush=True)
+    parties = folder / "parties.tsv"
+    logged = [party for line in lines for party in line.split("\t")[1:3]] + [line.split("\t")[1] for line in updates]
+    # the zero address a mint comes from or a burn goes to holds no entry worth reading
+    named = [party for party in dict.fromkeys(logged) if int(party, 16) != 0]
+    parties.write_text("".join(f"{party}\n" for party in named))
+    ether = folder / "ether.tsv"
+    ether.write_text("")
+    environ = {
+        **os.environ,
+        **invariant_settings(os.environ),
+        NODE_VARIABLE: node,
+        BLOCK_VARIABLE: str(block),
+        BATCH_FILE_VARIABLE: str(file),
+        PARTIES_VARIABLE: str(parties),
+        TRANSACTIONS_VARIABLE: str(transactions),
+        ETHER_VARIABLE: str(ether),
+    }
+    # the check reads just after the execution; a following transaction the caller's environment names is not this one's
+    environ.pop(FOLLOWING_VARIABLE, None)
+    if following:
+        environ[FOLLOWING_VARIABLE] = following[0]
+    execution = {
+        "transfers": (transfers, batch_execution.TRANSFER_FIELDS),
+        "roles": (role_updates, batch_execution.ROLE_UPDATE_FIELDS),
+        "ether": (ether, ETHER_FIELDS),
+    }
+    return _verify(contract, environ, folder, state_files, arguments, execution)
+
+
+def run_test() -> int:
+    """`run test`: the test run, with the command line's arguments."""
+    return main("test", sys.argv[1:])
+
+
+def run_gas() -> int:
+    """`run gas`: the gas run, with the command line's arguments."""
+    return main("gas", sys.argv[1:])
+
+
+def run_coverage() -> int:
+    """`run coverage`: the coverage run, with the command line's arguments."""
+    return main("coverage", sys.argv[1:])
+
+
+def run_verify_script() -> int:
+    """`run verify-script`: the checks of a script's deploy, with the command line's arguments."""
+    return verify_script(sys.argv[1:]).status
+
+
+def run_verify_batch() -> int:
+    """`run verify-batch`: the checks of a batch, with the command line's arguments."""
+    return verify_batch(sys.argv[1:]).status

@@ -10,10 +10,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-import state_findings  # noqa: E402
-from deployment_baselines import Baseline, key  # noqa: E402
+from bao_base import state_findings
+from bao_base.deployment_baselines import Baseline, key
 
 MINTER = "0x00000000000000000000000000000000000000aa"
 CONFIG = "0x00000000000000000000000000000000000000c0"

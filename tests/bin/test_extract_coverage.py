@@ -1,17 +1,8 @@
-import importlib.util
-import pathlib
 import re
 
 import pytest
 
-
-def load_module():
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "extract-coverage.py"
-    spec = importlib.util.spec_from_file_location("extract_coverage", module_path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module
+from bao_base import extract_coverage
 
 
 # Rows the extractor keeps: under src/ or script/, not a deploy stub, not a verification one-shot.
@@ -56,7 +47,7 @@ def counts(cell: str) -> tuple[int, int]:
 
 
 def extract(kept: list[str]):
-    result = load_module().toNamedDataFrame(table(kept))
+    result = extract_coverage.toNamedDataFrame(table(kept))
     assert result is not None
     df, _ = result
     rows = df.values.tolist()

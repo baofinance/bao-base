@@ -1,4 +1,4 @@
-"""Tests for bin/snap: the readings of a deployment's contracts at a block, written to a sorted file.
+"""Tests for bao-snap: the readings of a deployment's contracts at a block, written to a sorted file.
 
 The listing is pure: it is built from state files and from what `forge inspect` prints for each contract type, so the
 tests hand it ABIs and storage layouts in the shape forge prints them and assert the lines. The entry runs with every
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-import deployment_snap
+from bao_base import deployment_snap
 
 TYPE = "Pool_v1"
 NAMESPACE_SLOT = 0x52C63247E1F47DB19D5CE0460030C497F067CA4CEBF71BA98EEADABE20BACE00

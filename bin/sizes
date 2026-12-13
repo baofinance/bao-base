@@ -1,8 +1,0 @@
-#!/usr/bin/env python3
-"""`yarn sizes`: the contract size table. The command is forge_sizes', which says what it is for."""
-
-import sys
-
-from forge_sizes import main
-
-sys.exit(main(sys.argv[1:]))

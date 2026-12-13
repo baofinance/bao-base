@@ -1,313 +1,125 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
+"""bao-base's starter. `run <name> [argument ...]` runs bao-base's tool <name>, with the arguments as typed.
+
+A tool is an entry point of bao-base's pyproject.toml, `bao-<name>`. uv runs it in bao-base's environment, building
+the environment first when it is missing or behind its lock. A name with a bash file in bin/ runs that file instead,
+in a bash of its own that loads bin/run/logging first.
+
+`run` writes a line before the tool and a line after it, to standard error, and exits with the tool's exit code.
+BAO_BASE_VERBOSITY sets how much uv says, and which of bao-base's messages show (bao_base.log).
+
+The system's python3 runs this file, before bao-base's environment exists, so it uses only the standard library and
+bao_base.log, which does too.
+"""
+
+import logging
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BAO_BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
+
+from bao_base import log  # noqa: E402 (found through the folder the line above adds)
+
+LOGGER = logging.getLogger("bao_base.run")
+
+# A bash tool runs after what its functions come from. It is not run under `||` or `if`, so `set -e` stops it at its
+# first failing command. bin/run/logging reads `args`, which the tool sets itself, and its stack trace reads the
+# arguments of each call, which bash records only under extdebug.
+BASH_TOOL = """
 set -euo pipefail
 shopt -s extdebug
-
-declare -a args=("$@")
-export args
-set --
-
-# set up where everything is, including backing out symlinks
-bao_base_dir_abs="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-# export BAO_BASE_DIR_REL="$(python3 -c "import os.path; print(os.path.relpath('$bao_base_dir_abs', '$(pwd)'))")"
-# export BAO_BASE_DIR=$(cd "$BAO_BASE_DIR_REL" && pwd)
-
-# Detect OS and set environment variables
-source "${bao_base_dir_abs}/bin/run/platform-utils.sh"
-if [[ "$BAO_BASE_OS" == "windows" ]]; then
-  export BAO_BASE_DIR="$bao_base_dir_abs"
-else
-  export BAO_BASE_DIR="$(python3 -c "import os.path; print(os.path.relpath('$bao_base_dir_abs', '$(pwd)'))")"
-fi
-
-export BAO_BASE_BIN_DIR="$BAO_BASE_DIR/bin"
-export BAO_BASE_SCRIPT_DIR="$BAO_BASE_DIR/script"
-
+args=()
+source "$BAO_BASE_BIN_DIR/run/platform-utils.sh"
 source "$BAO_BASE_BIN_DIR/run/logging"
-debug "pwd=$(pwd)"
-debug "args=${args[*]}"
+source "$0" "$@"
+"""
 
-debug "BAO_BASE_OS=$BAO_BASE_OS"
-debug "BAO_BASE_OS_SUBTYPE=$BAO_BASE_OS_SUBTYPE"
-debug "BAO_BASE_OS_VERSION=$BAO_BASE_OS_VERSION"
 
-debug "Starting run script"
-debug "BAO_BASE_VERBOSITY=$BAO_BASE_VERBOSITY"
-debug "BAO_BASE_DIR=$BAO_BASE_DIR"
-debug "BAO_BASE_BIN_DIR=$BAO_BASE_BIN_DIR"
-debug "BAO_BASE_SCRIPT_DIR=$BAO_BASE_SCRIPT_DIR"
+def utc(epoch: float) -> str:
+    """`epoch` as a day and a time to the hundredth of a second, in UTC."""
+    return time.strftime("%d-%b-%Y %H:%M:%S", time.gmtime(epoch)) + f".{int(epoch % 1 * 100):02d}"
 
-# Check if we have any arguments left
-if [[ ${#args[@]} -lt 1 ]]; then
-  error "No script specified"
-  exit 1
-fi
 
-SCRIPT_NAME="${args[0]}"
-args=("${args[@]:1}")
+def main(arguments: list[str]) -> int:
+    log.configure(os.environ, sys.stderr)
+    if not arguments:
+        LOGGER.error("no tool named: run <name> [argument ...]")
+        return 1
+    name, *rest = arguments
+    environment = {**os.environ, "BAO_BASE_DIR": os.path.relpath(BAO_BASE)}
+    bash_tool = BAO_BASE / "bin" / name
+    entry_point = f"bao-{name}"
+    is_bash_tool = bash_tool.is_file() and "bash" in bash_tool.read_text().partition("\n")[0]
+    if is_bash_tool:
+        command = ["bash", "-c", BASH_TOOL, str(bash_tool), *rest]
+        environment["BAO_BASE_BIN_DIR"] = str(Path(environment["BAO_BASE_DIR"]) / "bin")
+    else:
+        uv = shutil.which("uv")
+        if uv is None:
+            LOGGER.error(
+                "uv is not on the PATH. Install it with uv's installer: "
+                "https://docs.astral.sh/uv/getting-started/installation/"
+            )
+            return 1
+        verbosity = log.verbosity(os.environ)
+        if verbosity < 0:
+            quiet = ["-qq", "--no-progress"]
+        elif verbosity == 0:
+            quiet = ["-qq"]
+        elif verbosity == 1:
+            quiet = ["-q"]
+        elif verbosity == 2:
+            quiet = []
+        else:
+            quiet = ["--verbose"]
+        command = [uv, *quiet, "run", "--project", str(BAO_BASE), entry_point, *rest]
 
-SCRIPT_PATH="$BAO_BASE_BIN_DIR/$SCRIPT_NAME"
+    LOGGER.info(f"Running: {shlex.join(arguments)}")
+    started = time.time()
+    tool = subprocess.Popen(command, env=environment)
+    while True:
+        try:
+            status = tool.wait()
+            break
+        except KeyboardInterrupt:
+            # Ctrl-C reached the tool too: what it does with it decides the outcome.
+            continue
+    finished = time.time()
 
-debug "SCRIPT_NAME=$SCRIPT_NAME"
-debug "SCRIPT_PATH=$SCRIPT_PATH"
+    taken = finished - started + 0.005
+    days, seconds = divmod(int(taken), 24 * 60 * 60)
+    hours, seconds = divmod(seconds, 60 * 60)
+    minutes, seconds = divmod(seconds, 60)
+    if days > 0:
+        duration = f"{days} days {hours}h {minutes}m"
+    elif hours > 0:
+        duration = f"{hours}h {minutes}m {seconds}s"
+    elif minutes > 0:
+        duration = f"{minutes}m {seconds}s"
+    else:
+        duration = f"{seconds}.{int(taken % 1 * 100):02d}s"
+    LOGGER.info(f"took {duration}, started: {utc(started)}, finished: {utc(finished)} (UTC)")
 
-debug "Remaining args: ${args[*]}"
+    if status < 0:
+        # stopped by a signal: the shell's status for it
+        status = 128 - status
+    # uv's environment, which UV_PROJECT_ENVIRONMENT names when it is not .venv; a relative path is from bao-base
+    installed = BAO_BASE / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv") / "bin" / entry_point
+    if status != 0 and not is_bash_tool and not installed.exists():
+        LOGGER.error(
+            f"no tool named {name}: no entry point {entry_point} in {BAO_BASE / 'pyproject.toml'}, "
+            f"and no bash file {bash_tool}"
+        )
+    elif status != 0:
+        LOGGER.error(f"{name} failed with exit code {status}")
+    return status
 
-# Helper function to detect script type for any file
-# Args:
-#   $1: Path to script file
-#   $2: Optional default type if detection fails (useful for direct file extension checks)
-detect_script_type() {
-  local script_path="$1"
-  local default_type="${2:-unknown}"
-  local detected_type="$default_type"
 
-  # Skip detection if file doesn't exist
-  if [[ ! -f "$script_path" ]]; then
-    echo "$default_type"
-    return
-  fi
-
-  # First try to detect from shebang
-  if [[ -s "$script_path" ]]; then
-    local shebang
-    shebang=$(head -n 1 "$script_path" 2>/dev/null || echo "")
-    debug "Examining shebang: $shebang"
-
-    if [[ "$shebang" == *"python"* ]]; then
-      detected_type="python"
-      debug "Detected Python script from shebang"
-    elif [[ "$shebang" == *"bash"* || "$shebang" == *"sh"* ]]; then
-      detected_type="bash"
-      debug "Detected Bash script from shebang"
-    elif [[ "$shebang" == *"node"* || "$shebang" == *"nodejs"* ]]; then
-      detected_type="node"
-      debug "Detected Node.js script from shebang"
-    fi
-  else
-    debug "Script file is empty or couldn't read shebang"
-  fi
-
-  # Then check extension if shebang detection wasn't conclusive
-  if [[ "$detected_type" == "$default_type" ]]; then
-    if [[ "$script_path" == *.py ]]; then
-      detected_type="python"
-      debug "Detected Python script from extension"
-    elif [[ "$script_path" == *.js ]]; then
-      detected_type="node"
-      debug "Detected Node.js script from extension"
-    elif [[ "$script_path" == *.sh ]]; then
-      detected_type="bash"
-      debug "Detected Bash script from extension"
-    fi
-  fi
-
-  # Verify consistency between shebang and extension if both are detected
-  if [[ "$detected_type" != "$default_type" && "$script_path" == *.* ]]; then
-    local ext_type
-
-    case "${script_path##*.}" in
-      py) ext_type="python" ;;
-      js) ext_type="node" ;;
-      sh) ext_type="bash" ;;
-      *) ext_type="unknown" ;;
-    esac
-
-    if [[ "$ext_type" != "unknown" && "$detected_type" != "$ext_type" ]]; then
-      error "Mismatch between shebang ($detected_type) and file extension ($ext_type) in $script_path"
-      exit 1
-    fi
-  fi
-
-  echo "$detected_type"
-}
-
-# Run a script with the appropriate executor based on script type
-# Args:
-#   $1: Script type (python, node, bash)
-#   $2: Script path or name
-#   $@: Additional arguments to pass to the script
-run_script_with_type() {
-  local script_type="$1"
-  local script="$2"
-  shift 2
-
-  local started=$(snap_epoch)
-
-  local exit_code=0
-  case "$script_type" in
-    python)
-      # uv is the one on the PATH, where uv's installer puts it; bao-base's pyproject.toml names the oldest uv
-      # it accepts. uv runs every bao-base script in the one environment that file describes, building it first
-      # when it is missing or behind its lock.
-      if ! command -v uv >/dev/null; then
-        error "uv is not on the PATH. Install it with uv's installer: https://docs.astral.sh/uv/getting-started/installation/"
-      fi
-      local uv_flags=()
-      case "$BAO_BASE_VERBOSITY" in
-        -*) uv_flags=("-qq" "--no-progress") ;;
-        0) uv_flags=("-qq") ;;
-        1) uv_flags=("-q") ;;
-        2) ;;
-        *) uv_flags=("--verbose") ;;
-      esac
-      debug "Executing with uv ${uv_flags[*]}: $script"
-      uv "${uv_flags[@]}" run --project "$BAO_BASE_DIR" "$BAO_BASE_BIN_DIR/$script" "$@" || exit_code=$?
-      ;;
-    node)
-      debug "Executing via run-node: $script"
-      . "$BAO_BASE_BIN_DIR/run-node" "$script" "$@" || exit_code=$?
-      ;;
-    bash)
-      debug "Executing $script"
-      . "$BAO_BASE_BIN_DIR"/"$script" "$@" || exit_code=$?
-      ;;
-    *)
-      error "Unknown script type: $script_type"
-      return 1
-      ;;
-  esac
-
-  log_finish "${started}"
-
-  [[ "$exit_code" -gt "0" ]] && error "$script_type script execution failed with code $exit_code"
-  return $exit_code
-}
-
-# Auto-detect script type
-debug "Finding all execution options for $SCRIPT_NAME"
-
-# Array to store all executable options
-declare -a execution_options=()
-declare -a execution_descriptions=()
-
-# Check directory with run.sh or run.py
-if [[ -d "$SCRIPT_PATH" ]]; then
-  if [[ -x "$SCRIPT_PATH/run.sh" ]]; then
-    execution_options+=("dir_run_sh")
-    execution_descriptions+=("directory with run.sh: $SCRIPT_PATH/run.sh")
-  fi
-
-  if [[ -f "$SCRIPT_PATH/run.py" ]]; then
-    execution_options+=("dir_run_py")
-    execution_descriptions+=("directory with run.py: $SCRIPT_PATH/run.py")
-  fi
-fi
-
-# Check direct file match
-if [[ -f "$SCRIPT_PATH" ]]; then
-  execution_options+=("direct_file")
-  execution_descriptions+=("direct file: $SCRIPT_PATH")
-fi
-
-# Check pattern matches
-matching_files=$(find "$BAO_BASE_BIN_DIR" -maxdepth 1 -type f -name "$SCRIPT_NAME.*" | sort)
-file_count=$(echo "$matching_files" | grep -c "^" || echo "0")
-
-if [[ $file_count -gt 0 ]]; then
-  # Add each matching file as an option
-  while IFS= read -r matched_file; do
-    if [[ -n "$matched_file" ]]; then
-      execution_options+=("pattern_match:$matched_file")
-      execution_descriptions+=("pattern match: $(basename "$matched_file")")
-    fi
-  done <<<"$matching_files"
-fi
-
-# Handle findings
-option_count=${#execution_options[@]}
-
-debug "Found $option_count execution option$([ "$option_count" -eq 1 ] || echo 's')"
-for ((i = 0; i < option_count; i++)); do
-  debug "Option $((i + 1)): ${execution_descriptions[$i]}"
-done
-
-if [[ $option_count -eq 0 ]]; then
-  error "Could not determine script type for $SCRIPT_NAME"
-elif [[ $option_count -gt 1 ]]; then
-
-  # Show detailed execution information for each option
-  for ((i = 0; i < option_count; i++)); do
-    echo -n "    Option $((i + 1)): "
-
-    case "${execution_options[$i]}" in
-      dir_run_sh)
-        echo "Would run as bash script: $SCRIPT_NAME $*"
-        echo "        Path: $SCRIPT_PATH/run.sh"
-        ;;
-      dir_run_py)
-        script_type=$(detect_script_type "$SCRIPT_PATH/run.py" "python")
-        echo "Would run as $script_type script: $SCRIPT_NAME $*"
-        echo "        Path: $SCRIPT_PATH/run.py"
-        ;;
-      direct_file)
-        script_type=$(detect_script_type "$SCRIPT_PATH" "unknown")
-        echo "Would run as $script_type script: $SCRIPT_NAME $*"
-        echo "        Path: $SCRIPT_PATH"
-        ;;
-      pattern_match:*)
-        matched_file="${execution_options[$i]#pattern_match:}"
-        script_basename=$(basename "$matched_file")
-        script_type=$(detect_script_type "$matched_file" "unknown")
-        echo "Would run as $script_type script: $script_basename $*"
-        echo "        Path: $matched_file"
-        ;;
-    esac
-  done
-
-  error "Multiple execution options found for '$SCRIPT_NAME':"
-fi
-
-# Execute the single option
-debug "Proceeding with execution option: ${execution_descriptions[0]}"
-case "${execution_options[0]}" in
-  dir_run_sh)
-    log "Running: $BAO_BASE_BIN_DIR/$SCRIPT_NAME/run.sh ${args[*]}"
-    run_script_with_type "bash" "$SCRIPT_NAME/run.sh" "${args[@]}" || {
-      exit_code=$?
-      error "Directory run script execution failed with code $exit_code"
-      exit $exit_code
-    }
-    ;;
-
-  dir_run_py)
-    log "Running: $BAO_BASE_BIN_DIR/$SCRIPT_NAME/run.py ${args[*]}"
-    script_type=$(detect_script_type "$SCRIPT_PATH/run.py" "python")
-    run_script_with_type "$script_type" "$SCRIPT_NAME/run.py" "${args[@]}" || {
-      exit_code=$?
-      exit $exit_code
-    }
-    ;;
-
-  direct_file)
-    script_type=$(detect_script_type "$SCRIPT_PATH")
-    if [[ "$script_type" == "unknown" ]]; then
-      error "Could not determine script type for $SCRIPT_PATH"
-    fi
-
-    log "Running as $script_type: $BAO_BASE_BIN_DIR/$SCRIPT_NAME $*"
-    run_script_with_type "$script_type" "$SCRIPT_NAME" "${args[@]}" || {
-      exit_code=$?
-      exit $exit_code
-    }
-    ;;
-
-  pattern_match:*)
-    matched_file="${execution_options[0]#pattern_match:}"
-    script_basename=$(basename "$matched_file")
-    script_type=$(detect_script_type "$matched_file")
-
-    if [[ "$script_type" == "unknown" ]]; then
-      error "Could not determine script type for $matched_file"
-    fi
-
-    log "Running as $script_type: $BAO_BASE_BIN_DIR/$script_basename ${args[*]}"
-    run_script_with_type "$script_type" "$script_basename" "${args[@]}" || {
-      exit_code=$?
-      exit $exit_code
-    }
-    ;;
-esac
-
-exit_code=0
-debug "Script execution completed successfully with exit code: $exit_code"
-exit $exit_code
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

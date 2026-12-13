@@ -1,4 +1,4 @@
-"""Tests for bin/script_deploy.py: the deploy of a script that the node holds, found from forge's records of the
+"""Tests for script_deploy: the deploy of a script that the node holds, found from forge's records of the
 script's broadcasts, or from the batches a script that sends nothing saved. What the node holds is read through
 batch_execution, replaced here by what each test says the node holds, and forge's configuration by a broadcast folder
 named `broadcast`."""
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-import script_deploy
+from bao_base import script_deploy
 
 SCRIPT = "EmptyMarkets_SILVER_mainnet"
 RECORDED = datetime(2026, 12, 4, 10, 0, 30, tzinfo=timezone.utc)

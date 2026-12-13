@@ -243,11 +243,12 @@ The `yarn` scripts in `package.json` apply the right config, filters, environmen
 directly misses them. To reproduce CI, use the script CI uses.
 
 ### Scripts and run settings
-- bao-base's scripting is Python: logic in a module, run through an extensionless entry point in `bin/`.
-  A change that touches a bash script in `bin/` rewrites it in Python. Test the entry point against a
-  stub of the tool it runs, put on `PATH`.
+- bao-base's scripting is Python: each tool is a module of the package in `tool/src/bao_base/`, with an
+  entry point `bao-<name>` in `pyproject.toml`'s `[project.scripts]`, which `run <name>` starts. A change
+  that touches a bash script in `bin/` rewrites it in Python. Test the entry point against a stub of the
+  tool it runs, put on `PATH`.
 - A run setting (`--disable-block-gas-limit`, fuzz and invariant settings) lives in bao-base's wrappers
-  (`bin/forge_test_runs.py`), never in a project's `foundry.toml`, which each project copies. The
+  (`tool/src/bao_base/forge_test_runs.py`), never in a project's `foundry.toml`, which each project copies. The
   compiler cap is the exception: every forge command must share it.
 - Tee every test and build run to a log in `./tmp`, and grep the log. Never re-run to see another part.
   `./results` holds only tracked regression output that each run rewrites with the same content.

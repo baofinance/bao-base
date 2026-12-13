@@ -1,4 +1,4 @@
-"""End-to-end test for bin/storage-successor.py over REAL solc output.
+"""End-to-end test for storage_successor over REAL solc output.
 
 The harness builds the .sol fixtures exactly as validate builds src (a fresh build-info), then runs the
 production check_builds / main on them — no re-implementation of extract/inject/build, so the very code that
@@ -10,27 +10,18 @@ The fixtures are built in a project of the run's own (conftest's `forge_project`
 Skipped if forge is unavailable, or bao-base's own dependencies are not checked out.
 """
 
-import importlib.util
-import pathlib
 import shutil
 import subprocess
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]  # bao-base root
+from bao_base import storage_successor
+
 FIXTURES = "test/fixtures/BaoUpgradeFixtures.sol"
 GOOD = "test/fixtures/BaoUpgradeGood.sol"
 SOLC_0828 = "test/fixtures/BaoUpgradeFixturesSolc0828.sol"
 SOLC_0830 = "test/fixtures/BaoUpgradeFixturesSolc0830.sol"
 ACROSS_COMPILERS = "test/fixtures/BaoUpgradeFixturesAcrossCompilers.sol"
-
-
-def load_module():
-    module_path = ROOT / "bin" / "storage-successor.py"
-    spec = importlib.util.spec_from_file_location("storage_successor", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def build_info_dir(project, subdir, *fixtures):
@@ -60,7 +51,7 @@ def build_info_dir(project, subdir, *fixtures):
 def mixed(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     build_infos = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     checked, failures = mod.check_builds(build_infos, str(forge_project))
     return checked, {succ: errs for succ, pred, ns, errs in failures}
@@ -71,7 +62,7 @@ def mixed_build(forge_project):
     """The raw (module, build_info) for the mixed fixtures — for unit-testing the AST-analysis internals directly."""
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     return mod, build_info
 
@@ -218,7 +209,7 @@ def test_list_mode_prints_each_link_and_exits_0(capsys, forge_project):
     # --list (used by validate's version-reference audit) prints '<successor> <predecessor>' per link, no build
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     d = build_info_dir(forge_project, "_bao_test_good", GOOD)
     assert mod.main([str(d), "--list"]) == 0
     assert capsys.readouterr().out == "GoodSucc GoodPred\n"
@@ -227,7 +218,7 @@ def test_list_mode_prints_each_link_and_exits_0(capsys, forge_project):
 def test_build_with_no_bao_upgrade_links_is_clean():
     # the zero-pair case (most builds have none): check_builds lays nothing out and returns no failures, so main
     # exits 0. Synthetic build-info (no solc needed) — a build whose sources declare no @custom:bao-upgrades-from.
-    mod = load_module()
+    mod = storage_successor
     assert mod.check_builds([{"output": {"sources": {}}}], ".") == ([], [])
 
 
@@ -236,7 +227,7 @@ def slot_errors(forge_project):
     """slot_getter_errors over the mixed fixture build, keyed by the getter's `Contract.function` (shells to `cast`)."""
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     return {where: msg for where, msg in mod.slot_getter_errors(build_info)}
 
@@ -263,7 +254,7 @@ def test_misspelled_bao_tag_is_rejected(forge_project):
     # and the many legitimate bao tags across the fixtures must NOT be false-flagged alongside it
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     tags = {tag for _where, tag in mod.unrecognized_bao_tags(build_info)}
     assert "bao-renamd-from" in tags, "a misspelled @custom:bao-* tag was not caught"
@@ -286,7 +277,7 @@ def test_tags_that_are_not_read_as_they_stand_are_rejected(forge_project):
     # declarations on the nodes that read them, across the fixtures, are not
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     reported = sorted(where for where, _message in mod.malformed_bao_tags(build_info))
     assert reported == [
@@ -310,7 +301,7 @@ def test_links_compiled_by_two_compiler_versions_are_each_checked(forge_project)
     # forge writes one compiled build-info for each compiler version a build uses: the link in each is checked
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     build_infos = mod._compiled_build_infos(
         str(build_info_dir(forge_project, "_bao_test_two_compilers", SOLC_0828, SOLC_0830))
     )
@@ -329,7 +320,7 @@ def test_a_link_across_two_compiler_versions_stops_the_run_naming_it(forge_proje
     # its predecessor is found in the other build-info, and the two cannot be laid out in one compilation
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     build_infos = mod._compiled_build_infos(
         str(build_info_dir(forge_project, "_bao_test_across_compilers", SOLC_0828, ACROSS_COMPILERS))
     )
@@ -343,7 +334,7 @@ def test_a_link_across_two_compiler_versions_stops_the_run_naming_it(forge_proje
 def test_main_exits_1_when_any_link_is_incompatible(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     d = build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)
     assert mod.main([str(d), "--root", str(forge_project)]) == 1
 
@@ -351,6 +342,6 @@ def test_main_exits_1_when_any_link_is_incompatible(forge_project):
 def test_main_exits_0_when_all_links_are_documented_successors(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
-    mod = load_module()
+    mod = storage_successor
     d = build_info_dir(forge_project, "_bao_test_good", GOOD)
     assert mod.main([str(d), "--root", str(forge_project)]) == 0

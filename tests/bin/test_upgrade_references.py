@@ -1,4 +1,4 @@
-"""End-to-end tests for bin/upgrade-references.py over REAL OpenZeppelin output.
+"""End-to-end tests for upgrade_references over REAL OpenZeppelin output.
 
 The rule: only the latest version of each upgradeable family must name its predecessor, so an older
 version can be parked once the annotation naming it is deleted; any annotation that is present must
@@ -12,7 +12,6 @@ in isolation, and the report format the script parses is the one OpenZeppelin ac
 Skipped if forge is unavailable.
 """
 
-import importlib.util
 import os
 import pathlib
 import shutil
@@ -20,6 +19,8 @@ import subprocess
 import sys
 
 import pytest
+
+from bao_base import upgrade_references as mod
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]  # bao-base root
 FIXTURES = "test/fixtures/upgrade-references"
@@ -29,15 +30,6 @@ FIXTURES = "test/fixtures/upgrade-references"
 WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
 
 
-def load_module():
-    module_path = ROOT / "bin" / "upgrade-references.py"
-    spec = importlib.util.spec_from_file_location("upgrade_references", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-mod = load_module()
 
 
 @pytest.fixture(scope="module")
@@ -78,7 +70,7 @@ def inputs(forge_project):
         text=True,
     ).stdout
     bao_links = subprocess.run(
-        [sys.executable, str(ROOT / "bin" / "storage-successor.py"), str(build_info), "--list"],
+        [str(pathlib.Path(sys.executable).parent / "bao-storage-successor"), str(build_info), "--list"],
         cwd=ROOT,
         check=True,
         capture_output=True,

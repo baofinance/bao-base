@@ -12,28 +12,17 @@ machine-change ones. That red/green split is the whole point: it is the spec the
 to meet, and the evidence for choosing the method.
 """
 
-import importlib.util
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-BIN = Path(__file__).resolve().parents[2] / "bin"
-COMPARE_DURATION = BIN / "compare-duration.py"
+from bao_base import compare, compare_duration
+from bao_base import duration_format as _FORMAT
 
+COMPARE_DURATION = Path(sys.executable).parent / "bao-compare-duration"
 
-def _load(path):
-    spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(BIN))
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
-_FORMAT = _load(BIN / "duration_format.py")
-_COMPARE = _load(BIN / "compare.py")
-_POLICY_HEADER = _COMPARE.header_line(_load(COMPARE_DURATION).DURATION_POLICY)
+_POLICY_HEADER = compare.header_line(compare_duration.DURATION_POLICY)
 
 
 def duration_file(cpu: dict[str, float], with_header: bool) -> str:
@@ -55,7 +44,7 @@ def flagged_suites(baseline: dict[str, float], follow_up: dict[str, float]) -> s
         (base / "committed.txt").write_text(duration_file(baseline, with_header=True))
         (base / "fresh.txt").write_text(duration_file(follow_up, with_header=False))
         result = subprocess.run(
-            [sys.executable, str(COMPARE_DURATION), str(base / "committed.txt"), str(base / "fresh.txt")],
+            [str(COMPARE_DURATION), str(base / "committed.txt"), str(base / "fresh.txt")],
             capture_output=True,
             text=True,
         )

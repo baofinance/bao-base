@@ -15,9 +15,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from deployment_baselines import (  # noqa: E402
+from bao_base.deployment_baselines import (
     RECORD,
     SCHEMA_VERSION,
     Baseline,
@@ -32,7 +30,7 @@ from deployment_baselines import (  # noqa: E402
     read_baselines,
     write_baselines,
 )
-from deployment_recovery import GitFailed  # noqa: E402
+from bao_base.deployment_recovery import GitFailed
 
 SETTINGS = {
     "evmVersion": "cancun",
@@ -350,7 +348,7 @@ def test_a_tag_is_named_by_its_deploys_first_block_time():
     # Two contracts from one commit into one state file are one tag, named by the earlier block.
     from dataclasses import replace
 
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     later = replace(
         PAUSER, address="0x" + "cc" * 20, deployBlock=PAUSER.deployBlock + 5, deployTimestamp="2026-03-21T13:42:00Z"
@@ -363,7 +361,7 @@ def test_tag_names_sort_in_deploy_order():
     # Three deploys into one state file, from three commits: listed by name, they come in deploy order.
     from dataclasses import replace
 
-    from deployment_baselines import derived_tags, tag_date
+    from bao_base.deployment_baselines import derived_tags, tag_date
 
     deploys = [
         replace(deployed_at(block, when), commit=letter * 40)
@@ -387,7 +385,7 @@ def test_two_commits_deployed_in_one_second_into_one_state_file_are_told_apart()
     # Their deploys would name one tag; each name gains its commit's 10 characters instead.
     from dataclasses import replace
 
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     one = replace(PAUSER, commit="a" * 40)
     other = replace(PAUSER, address="0x" + "cc" * 20, commit="b" * 40)
@@ -404,7 +402,7 @@ def test_a_library_a_recorded_contract_links_makes_no_tag_of_its_own():
     # contract that links it makes a tag.
     from dataclasses import replace
 
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     library = replace(
         PAUSER,
@@ -426,7 +424,7 @@ def test_a_library_does_not_date_its_runs_tag():
     # Created at the start of the run, from the run's commit, a library leaves the tag named by the contract's time.
     from dataclasses import replace
 
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     library = replace(
         PAUSER,
@@ -449,7 +447,7 @@ def test_each_label_added_goes_before_the_first_entry_of_a_later_deploy(tmp_path
     # after them, ordered by time rather than by name, and every line the person wrote stays as it was.
     from dataclasses import replace
 
-    from deployment_baselines import LABELS, add_labels, derived_tags
+    from bao_base.deployment_baselines import LABELS, add_labels, derived_tags
 
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     theirs = (
@@ -478,7 +476,7 @@ def test_a_state_file_moved_under_deprecated_is_retired(tmp_path):
     # its path, though a copy is under deprecated/ too; one deleted; one under deprecated/ at another path.
     from dataclasses import replace
 
-    from deployment_baselines import retired_state_files
+    from bao_base.deployment_baselines import retired_state_files
 
     for path in (
         "deprecated/deployments/mainnet/moved.state.json",
@@ -506,7 +504,7 @@ def test_without_the_retired_files_an_entry_only_they_name_is_dropped_and_the_re
     # named by a live file alone is as it was. The retired file's deploy then derives no tag.
     from dataclasses import replace
 
-    from deployment_baselines import derived_tags, without_retired
+    from bao_base.deployment_baselines import derived_tags, without_retired
 
     retired, live = "deployments/mainnet/test.json", "deployments/mainnet/state.json"
     only = replace(PAUSER, address="0x" + "11" * 20, stateFiles=[retired])
@@ -524,7 +522,7 @@ def test_without_the_retired_files_an_entry_only_they_name_is_dropped_and_the_re
 def test_a_baseline_two_state_files_claim_is_in_a_tag_for_each():
     # 44 of the aggregators' addresses are in two manifests, and one commit serves several files - so the
     # state file, not the commit alone, is what a tag is for.
-    from deployment_baselines import derived_tags
+    from bao_base.deployment_baselines import derived_tags
 
     both = Baseline(
         **{
@@ -553,7 +551,7 @@ def clone_of(remote: Path, into: Path) -> Path:
 
 
 def fetch_tags(where: Path) -> subprocess.CompletedProcess:
-    from deployment_baselines import FETCH_TAGS
+    from bao_base.deployment_baselines import FETCH_TAGS
 
     return subprocess.run(["git", *FETCH_TAGS], cwd=where, capture_output=True, text=True)
 
@@ -629,7 +627,7 @@ def deployed_at(block: int, when: str, committed: str = PAUSER.commitTimestamp) 
 
 def test_the_message_is_the_label_then_the_tools_trailers():
     # The label leads, so it is what `git tag -n` and GitHub show; the tool's three trailers end the message.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message([PAUSER], "the pauser")
 
@@ -644,7 +642,7 @@ def test_the_message_is_the_label_then_the_tools_trailers():
 
 def test_a_label_of_several_lines_leads_the_message_whole():
     # The title, the blank line and the body are the person's, as written; the trailers follow a blank line.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message([PAUSER], "the pauser\n\nfirst line of the body\nsecond line of the body")
 
@@ -662,7 +660,7 @@ def test_a_label_of_several_lines_leads_the_message_whole():
 
 def test_blank_lines_around_a_label_are_not_in_the_message():
     # A TOML multi-line string closed on its own line ends with a line break, which is no part of the words.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message([PAUSER], "\nthe pauser\n\nits body\n")
 
@@ -671,7 +669,7 @@ def test_blank_lines_around_a_label_are_not_in_the_message():
 
 def test_the_message_names_the_first_and_last_block_of_several():
     # Given out of order: the first and last are the lowest and highest block.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message(
         [
@@ -687,7 +685,7 @@ def test_the_message_names_the_first_and_last_block_of_several():
 
 def test_the_message_says_the_commit_came_before_the_deploy():
     # The ordinary case, and the search's first pass: the commit is the tree that was checked out.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message([PAUSER], "the pauser")
 
@@ -696,7 +694,7 @@ def test_the_message_says_the_commit_came_before_the_deploy():
 
 def test_the_message_says_the_commit_came_after_the_deploy():
     # The search's second pass: the deploy ran from changes that were committed only afterwards.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message([deployed_at(100, "2026-03-21T13:00:00Z", "2026-03-22T00:00:00Z")], "late")
 
@@ -705,7 +703,7 @@ def test_the_message_says_the_commit_came_after_the_deploy():
 
 def test_the_message_says_the_commit_came_during_the_deploy():
     # Later than the first contract and no later than the last: neither before nor after the whole deploy.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message(
         [
@@ -721,7 +719,7 @@ def test_the_message_says_the_commit_came_during_the_deploy():
 def test_every_line_the_tool_adds_fits_72_characters():
     # The limit the person's lines are held to holds for the tool's own, at their longest: nine-digit blocks,
     # and a commit made after the deploy.
-    from deployment_baselines import tag_message
+    from bao_base.deployment_baselines import tag_message
 
     message = tag_message(
         [
@@ -736,7 +734,7 @@ def test_every_line_the_tool_adds_fits_72_characters():
 
 
 def test_the_tag_is_dated_by_its_first_contracts_block():
-    from deployment_baselines import tag_date
+    from bao_base.deployment_baselines import tag_date
 
     dated = tag_date([deployed_at(200, "2026-03-21T15:00:00Z"), deployed_at(100, "2026-03-21T13:00:00Z")])
 

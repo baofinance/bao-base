@@ -1,4 +1,4 @@
-"""Tests for bin/run_and_verify.py, the command run-and-verify: a script's deploy, its batches and their checks, on the
+"""Tests for run_and_verify, the command run-and-verify: a script's deploy, its batches and their checks, on the
 local node or on the network, in one command, a deploy or a batch the node holds already not run again. The four steps
 are each tested where they are defined; here they are replaced by a recorder, and these test the order, what each step
 is handed, what a failure or a wait does, and what the run says of each step. What the node holds is read through
@@ -10,9 +10,7 @@ from pathlib import Path
 
 import pytest
 
-import forge_test_runs
-import run_and_verify
-import script_deploy
+from bao_base import forge_test_runs, run_and_verify, script_deploy
 
 SCRIPT = "EmptyMarkets_SILVER_mainnet"
 FIRST, SECOND = (

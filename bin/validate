@@ -1,9 +1,0 @@
-#!/usr/bin/env python3
-"""`yarn validate`: the checks a repository's Solidity passes before it is pushed. The command is validation's, which
-says what it does."""
-
-import sys
-
-from validation import main
-
-sys.exit(main(sys.argv[1:]))

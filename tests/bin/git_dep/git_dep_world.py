@@ -35,8 +35,9 @@ from typing import NamedTuple
 
 BAO_BASE = Path(__file__).resolve().parents[3]
 SCRIPT = BAO_BASE / "bin" / "git-dep"
-# The script loads it from beside itself.
-MODULE = BAO_BASE / "bin" / "made_here.py"
+# The script imports made_here from bao-base's package, by the package's folder: the package's own files it needs.
+PACKAGE = Path("tool") / "src" / "bao_base"
+PACKAGE_FILES = ("__init__.py", "made_here.py")
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 EARLIER_COOKBOOK = "# Dependencies: a cookbook\n\nThe cookbook as an earlier bao-base had it.\n"
 
@@ -242,7 +243,9 @@ def build_world(root: Path, place: str) -> World:
     base = seeds / "base"
     (base / "bin").mkdir()
     shutil.copy(SCRIPT, base / "bin" / "git-dep")
-    shutil.copy(MODULE, base / "bin" / "made_here.py")
+    (base / PACKAGE).mkdir(parents=True)
+    for name in PACKAGE_FILES:
+        shutil.copy(BAO_BASE / PACKAGE / name, base / PACKAGE / name)
     # As bao-base's own .gitignore has it: Python writes the module's bytecode beside it when the script runs.
     (base / ".gitignore").write_text("__pycache__/\n")
     (base / "doc").mkdir()

@@ -1,4 +1,4 @@
-"""Tests for the sizes build bin/sizes makes, built by bin/forge_sizes.py: the forge command it hands forge, and
+"""Tests for the sizes build `run sizes` makes, built by forge_sizes: the forge command it hands forge, and
 which of forge's exits fail the run.
 
 The command is built by a function and tested as a value. The entry point is then run from a throwaway working
@@ -11,9 +11,9 @@ import pathlib
 import subprocess
 import sys
 
-import forge_sizes
+from bao_base import forge_sizes
 
-_BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
+_SIZES = pathlib.Path(sys.executable).parent / "bao-sizes"
 
 # The line forge 1.x prints on standard error, and its exit status 1, when a contract exceeds EIP-170's runtime limit.
 _OVER_THE_LIMIT = "Error: some contracts exceed the runtime size limit (EIP-170: 24576 bytes)"
@@ -27,7 +27,7 @@ exit "$STUB_FORGE_STATUS"
 
 
 def _sizes_run(tmp_path: pathlib.Path, status: int, stderr: str) -> dict:
-    """Run bin/sizes with a stub forge on PATH that writes `stderr` to standard error and exits with `status`; the
+    """Run bao-sizes with a stub forge on PATH that writes `stderr` to standard error and exits with `status`; the
     run's exit status, what it printed on each stream, and the arguments forge was called with."""
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
@@ -45,7 +45,7 @@ def _sizes_run(tmp_path: pathlib.Path, status: int, stderr: str) -> dict:
         "STUB_FORGE_STDERR": stderr,
     }
     result = subprocess.run(
-        [sys.executable, str(_BIN / "sizes")], cwd=work, env=environ, capture_output=True, text=True, check=False
+        [str(_SIZES)], cwd=work, env=environ, capture_output=True, text=True, check=False
     )
     return {
         "status": result.returncode,
@@ -76,7 +76,7 @@ def test_the_sizes_build_compiles_the_deployable_sources_and_the_size_fakes():
 
 
 def test_the_entry_point_hands_forge_the_command(tmp_path):
-    """bin/sizes runs forge with the command forge_sizes builds, and forge's table reaches standard output."""
+    """bao-sizes runs forge with the command forge_sizes builds, and forge's table reaches standard output."""
     seen = _sizes_run(tmp_path, status=0, stderr="")
 
     assert seen["argv"] == forge_sizes.command({}, [])[1:]

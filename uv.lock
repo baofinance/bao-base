@@ -163,7 +163,7 @@ wheels = [
 [[package]]
 name = "bao-base"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "codetiming" },
     { name = "coverage" },

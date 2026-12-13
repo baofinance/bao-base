@@ -1,4 +1,4 @@
-"""Unit tests for the RULE in bin/broadcast-scope.py (violations).
+"""Unit tests for the RULE in broadcast_scope (violations).
 
 The rule: a config object created between `vm.startBroadcast()` and `vm.stopBroadcast()` — or on the
 line following a single-shot `vm.broadcast()` — is deployed as a real transaction, and is rejected.
@@ -14,19 +14,7 @@ Two properties decide whether the check is worth having, and both fail silently 
 So both directions are pinned here on synthetic sources rather than checked by eye.
 """
 
-import importlib.util
-import pathlib
-
-
-def load_module():
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "broadcast-scope.py"
-    spec = importlib.util.spec_from_file_location("broadcast_scope", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-mod = load_module()
+from bao_base import broadcast_scope as mod
 
 
 def lines_flagged(source):

@@ -1,4 +1,4 @@
-"""Tests for bin/run_script.py, the command run-script — the forge script runner shared by every repo built on bao-base,
+"""Tests for run_script, the command run-script — the forge script runner shared by every repo built on bao-base,
 and the tooling that performs their deployments.
 
 Almost none of these need a process or a fixture directory. The runner decides what to run in pure
@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-import run_script
+from bao_base import run_script
 
 NOW = datetime(2026, 8, 25, 12, 30, 45, tzinfo=timezone.utc)
 

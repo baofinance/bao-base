@@ -1,4 +1,4 @@
-"""Tests for bin/batch_execution.py: a Safe batch's execution found in the block it ran in, and its token transfers.
+"""Tests for batch_execution: a Safe batch's execution found in the block it ran in, and its token transfers.
 
 The Safe's form is asserted on a measured execution: transaction 0xd8e34b0a…1a56 in mainnet block 26,427,184, which
 executed the 29 calls of `fixtures/safe-execution/Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-import batch_execution
+from bao_base import batch_execution
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "safe-execution"
 BATCH_FILE = FIXTURES / "Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json"

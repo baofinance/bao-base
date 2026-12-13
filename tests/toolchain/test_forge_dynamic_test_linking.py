@@ -1,4 +1,4 @@
-"""bin/test and bin/gas must still notice a change to a contract's body.
+"""bao-test and bao-gas must still notice a change to a contract's body.
 
 Forge's dynamic test linking, on by default since 1.8.0, rewrites `new Contract(...)` in a test into a
 deploy performed at run time, so the test file no longer needs recompiling when only that contract's
@@ -12,11 +12,12 @@ Forge 1.8.3 fixed this for contracts in the `src` directory
 these repos reach each other - harbor's tests deploy bao-base's contracts from `lib/` - so the project
 below puts its contract in `lib/`. Both bodies are in bug-reports/.
 
-bin/test and bin/gas pass --no-dynamic-test-linking, which avoids the defect, so these tests fail if the
+bao-test and bao-gas pass --no-dynamic-test-linking, which avoids the defect, so these tests fail if the
 flag is removed while forge still has it.
 """
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -85,9 +86,9 @@ def run(project, *command):
 
 @pytest.mark.parametrize("runner", ["test", "gas"])
 def test_runner_sees_a_body_change(project, runner):
-    # bin/gas needs its own case rather than trusting bin/test's: it compiles to a separate cache
+    # bao-gas needs its own case rather than trusting bao-test's: it compiles to a separate cache
     # (cache/_gas) and so goes stale separately, and gas is the one number that pass exists to produce.
-    script = str(BAO_BASE / "bin" / runner)
+    script = str(Path(sys.executable).parent / f"bao-{runner}")
     assert run(project, script).returncode == 0, "the project must start green"
 
     returns(project, 222)

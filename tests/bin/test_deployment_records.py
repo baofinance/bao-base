@@ -1,4 +1,4 @@
-"""bin/deployment_records.py reads two record formats written by two unrelated writers.
+"""deployment_records reads two record formats written by two unrelated writers.
 
 The fixtures reproduce the SHAPES found in the five repos on 2026-09-09, not their contents: each one
 is a real trap that a reader keyed on filenames or on a fixed depth falls into. They are built here
@@ -15,9 +15,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
-
-from deployment_records import read_records  # noqa: E402
+from bao_base.deployment_records import read_records
 
 
 def git(where: Path, *arguments: str) -> None:

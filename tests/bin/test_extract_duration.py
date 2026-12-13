@@ -1,16 +1,16 @@
 """
-Tests for bin/extract-duration.py — per-suite CPU time out of any forge test log.
+Tests for extract_duration — per-suite CPU time out of any forge test log.
 
 The extract emits one absolute figure per suite: its CPU in milliseconds. Nothing is normalised
-against the run total - the comparison (compare-duration.py) divides out a robust per-run scale at
+against the run total - the comparison (compare_duration) divides out a robust per-run scale at
 compare time, which is what keeps it machine-independent without coupling every suite to every other.
 """
 
-import importlib.util
-import pathlib
 import textwrap
 
 import pytest
+
+from bao_base import extract_duration
 
 # `147.45 * 1e-6` and the literal `147.45e-6` differ in the last bit: binary floating point holds
 # neither exactly, and the two expression orders round differently. The bound is a couple of units
@@ -18,15 +18,6 @@ import pytest
 # — the bug these assertions exist to catch — shifts the value by tens of percent, so a tolerance
 # this tight still discriminates it completely.
 FLOAT_TOLERANCE = 1e-15
-
-
-def load_module():
-    module_path = pathlib.Path(__file__).resolve().parents[2] / "bin" / "extract-duration.py"
-    spec = importlib.util.spec_from_file_location("extract_duration", module_path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[attr-defined]
-    return module
 
 
 def sample_log() -> str:
@@ -50,21 +41,21 @@ def sample_log() -> str:
 
 def test_pairs_suite_name_with_its_cpu_time():
     # The name and the timing are on different lines, so they must be paired across the gap.
-    suites = load_module().parse_suites(sample_log())
+    suites = extract_duration.parse_suites(sample_log())
     assert [name for name, _ in suites] == ["test/A.t.sol:ATest", "test/B.t.sol:BTest", "test/C.t.sol:CTest"]
 
 
 def test_uses_cpu_time_not_wall_time():
     # Each result line carries wall FIRST and CPU in parentheses; reading wall would be silent and
     # plausible, and would reintroduce exactly the parallelism noise CPU time is chosen to avoid.
-    suites = dict(load_module().parse_suites(sample_log()))
+    suites = dict(extract_duration.parse_suites(sample_log()))
     assert suites["test/C.t.sol:CTest"] == pytest.approx(10.00, rel=FLOAT_TOLERANCE)  # not the 12.00s wall
     assert suites["test/B.t.sol:BTest"] == pytest.approx(3.60e-3, rel=FLOAT_TOLERANCE)  # not the 3.93ms wall
 
 
 def test_parses_all_time_units():
     # Real logs carry all three: 74 lines in seconds, 61 in ms, 2 in microseconds.
-    suites = dict(load_module().parse_suites(sample_log()))
+    suites = dict(extract_duration.parse_suites(sample_log()))
     assert suites["test/A.t.sol:ATest"] == pytest.approx(147.45e-6, rel=FLOAT_TOLERANCE)
     assert suites["test/B.t.sol:BTest"] == pytest.approx(3.60e-3, rel=FLOAT_TOLERANCE)
     assert suites["test/C.t.sol:CTest"] == pytest.approx(10.00, rel=FLOAT_TOLERANCE)
@@ -73,13 +64,13 @@ def test_parses_all_time_units():
 def test_ignores_non_suite_timing_lines():
     # The solc compile line and the closing run summary both say "finished in"/"Ran N", and neither
     # is a suite. Three suites in the sample, not five.
-    assert len(load_module().parse_suites(sample_log())) == 3
+    assert len(extract_duration.parse_suites(sample_log())) == 3
 
 
 def test_empty_log_yields_empty_output():
-    # `bin/sizes` runs `forge build --sizes`, which has no suites at all — that must produce no rows
+    # `bao-sizes` runs `forge build --sizes`, which has no suites at all — that must produce no rows
     # rather than failing.
-    module = load_module()
+    module = extract_duration
     assert module.parse_suites("Compiling 300 files with Solc 0.8.30\n") == []
     assert module.render([]) == ""
 
@@ -87,7 +78,7 @@ def test_empty_log_yields_empty_output():
 def test_render_stores_each_suite_in_milliseconds():
     # The stored (compared) value is the suite's absolute CPU in milliseconds - seconds x 1000,
     # rounded. Milliseconds so a run of a second or so still has resolution.
-    module = load_module()
+    module = extract_duration
     milliseconds = _milliseconds(module.render(module.parse_suites(sample_log())))
     assert milliseconds["test/C.t.sol:CTest"] == 10_000  # 10.00s
     assert milliseconds["test/B.t.sol:BTest"] == 4  # 3.60ms -> 4ms
@@ -96,7 +87,7 @@ def test_render_stores_each_suite_in_milliseconds():
 
 def test_render_rows_are_sorted_by_name():
     # Forge emits suites in completion order; name order is what makes two baselines diffable.
-    module = load_module()
+    module = extract_duration
     names = list(_milliseconds(module.render(module.parse_suites(sample_log()))))
     assert names == sorted(names)
 

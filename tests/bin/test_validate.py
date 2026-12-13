@@ -1,4 +1,4 @@
-"""Tests for bin/validate, which `./run validate` runs, typed in bao-base or in a project that uses it.
+"""Tests for bao-validate, which `./run validate` runs, typed in bao-base or in a project that uses it.
 
 Typed in a project that uses bao-base, validate runs in that project's folder. So it must reach bao-base's own files
 through bao-base's folder, and never as paths read from the folder it runs in.
