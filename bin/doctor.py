@@ -278,38 +278,67 @@ def unpublished_commit_problems(repo_root: Path, here: Here | None = None) -> li
     now, the index's what it gets after the next commit. So is each commit that an unpushed commit of the branch
     points to, where that commit changed it: git's push check judges exactly those, and refuses the push of the
     whole branch for one. Returns one finding per such commit, or []. Its commands are typed where `here` says,
-    in the project when it says nothing."""
+    in the project when it says nothing.
+
+    A commit on a branch of the folder is sent by a push of the folder. One on no branch, as a commit amended after
+    the repository recorded it is, is not, and no push will send it. Its record in the index or in the last commit,
+    what a clone gets, is replaced by the folder's commit, or by a version a remote holds where the folder is at that
+    commit. Its record in an earlier commit is history: git's push check lets the branch through, and only a
+    rewrite of the branch would change it, so it is not reported."""
     here = here or Here(repo_root, repo_root)
     repository = repo_root.name
     problems: list[str] = []
     for path, directory, level in submodules_at_every_depth(repo_root):
+        folder = directory / level.path
         parent = repository if directory == repo_root else directory.relative_to(repo_root).as_posix()
         committed = git(directory, "rev-parse", "--verify", "--quiet", f"HEAD:{level.path}").stdout.strip()
+        staged = staged_gitlink(directory, level.path)
         # Keyed by commit, so one pointed to by several is judged once, named as the index names it, then as HEAD
         # does, then by the newest commit of the branch that points to it. Moving the folder mends the first two.
         pointed = {
             committed: (f"the commit {parent}'s last commit points to", True),
-            staged_gitlink(directory, level.path): (f"the commit {parent} points to", True),
+            staged: (f"the commit {parent} points to", True),
         }
-        for sent in git(directory, "rev-list", "HEAD", "--not", "--remotes").stdout.split():
+        unpushed = git(directory, "rev-list", "HEAD", "--not", "--remotes").stdout.split()
+        for sent in unpushed:
             before = git(directory, "rev-parse", "--verify", "--quiet", f"{sent}^:{level.path}").stdout.strip()
             after = git(directory, "rev-parse", "--verify", "--quiet", f"{sent}:{level.path}").stdout.strip()
             if after and after != before:
                 pointed.setdefault(after, (f"the commit {parent}'s commit {sent[:10]} points to", False))
+        at = checked_out(folder)
+        moving = f"move to a version a remote holds: {here.cookbook(COOKBOOK_UPGRADE)}"
+        # A nested path's commit is its dependency's to choose, so only pushing or recording it is offered there.
+        or_moving = f", or {moving}" if directory == repo_root else ""
         for commit, (side, movable) in pointed.items():
-            if not commit or remote_holds(directory / level.path, commit) is not False:
+            if not commit or remote_holds(folder, commit) is not False:
                 continue
-            # A nested path's commit is its dependency's to choose, so only pushing it is offered there.
-            moving = (
-                f", or move to a version a remote holds: {here.cookbook(COOKBOOK_UPGRADE)}"
-                if directory == repo_root and movable
-                else ""
-            )
-            problems.append(
-                f"{path}: no remote holds {dated(commit, directory / level.path)}, {side}\n"
-                f"  Only this computer has it, so any other clone fails to check {path} out.\n"
-                f"  Repair: push it ({here.git(directory / level.path)} push){moving}"
-            )
+            on_a_branch = git(folder, "for-each-ref", "--count=1", "--contains", commit, "refs/heads").stdout.strip()
+            if not movable and not on_a_branch:
+                continue
+            finding = [
+                f"{path}: no remote holds {dated(commit, folder)}, {side}",
+                f"  Only this computer has it, so any other clone fails to check {path} out.",
+            ]
+            if on_a_branch:
+                finding.append(f"  Repair: push it ({here.git(folder)} push){or_moving if movable else ''}")
+            elif at is not None and at != commit:
+                if commit != committed:
+                    recording = f"({here.git(directory)} add {level.path})"
+                elif unpushed:
+                    recording = f"({here.git(directory)} commit --amend --no-edit -- {level.path})"
+                else:
+                    recording = f"({here.git(directory)} add {level.path}), then {here.git(directory)} commit"
+                finding.append(
+                    f"  It is on no branch of {path}, so a push of the folder does not send it. "
+                    f"The folder is at {dated(at, folder)}."
+                )
+                finding.append(f"  Repair: record the folder's commit in its place {recording}{or_moving}")
+            else:
+                finding.append(
+                    f"  It is on no branch of {path}, and the folder is at it, so a push of the folder does not send it."
+                )
+                finding.append(f"  Repair: {moving}")
+            problems.append("\n".join(finding))
     return problems
 
 

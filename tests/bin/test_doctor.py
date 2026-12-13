@@ -985,7 +985,8 @@ def test_each_pointed_commit_no_remote_holds_is_reported_with_its_repair(tmp_pat
     # computer has that commit. This check is for that case: for every folder at every depth, judged against
     # the repository that points to it, whatever the remappings. A dependency of the repository can also be
     # moved to a version a remote holds, by the cookbook's upgrade. A nested one's commit is its
-    # dependency's to choose, so it is offered the push only.
+    # dependency's to choose, so it is offered no move while a push can send it. lib/child is on no branch, as git's
+    # update leaves it, and at its commit, so a push of the folder sends nothing and moving the folder is the repair.
     host = _nest(tmp_path)
     for checkout, parent, path in (
         (host / "lib" / "dep" / "lib" / "child", host / "lib" / "dep", "lib/child"),
@@ -1005,7 +1006,9 @@ def test_each_pointed_commit_no_remote_holds_is_reported_with_its_repair(tmp_pat
         "  Repair: push it (git -C lib/dep push), or move to a version a remote holds: "
     ), of_the_repository
     assert of_the_repository.endswith('doc/dependencies.md, "Upgrade a dependency"'), of_the_repository
-    assert problems[1].splitlines()[-1] == "  Repair: push it (git -C lib/dep/lib/child push)", problems[1]
+    of_the_dependency = problems[1].splitlines()[-1]
+    assert of_the_dependency.startswith("  Repair: move to a version a remote holds: "), problems[1]
+    assert of_the_dependency.endswith('doc/dependencies.md, "Upgrade a dependency"'), problems[1]
 
 
 def test_no_pointed_commit_is_reported_when_a_remote_holds_each(tmp_path):
@@ -3545,6 +3548,129 @@ def test_a_commit_no_remote_holds_is_pushed_typed_where_doctor_ran(tmp_path, pla
     assert pushing is not None, finding
     _typed(placed.typed, pushing.group(1))
     assert doctor.unpublished_commit_problems(host, placed.here) == []
+
+
+def _draft_in_unlocked(host: pathlib.Path) -> str:
+    """A commit of lib/unlocked's own, on its branch, for host to record before it is amended. Returns it."""
+    commit_in(host / "lib" / "unlocked", "draft")
+    return _head(host / "lib" / "unlocked")
+
+
+def _amended_and_pushed(host: pathlib.Path, remotes: pathlib.Path) -> str:
+    """lib/unlocked's last commit amended, so that the commit it was is on no branch, and the amend pushed, so that a
+    remote holds it, as a commit is amended after another repository recorded it. Returns the amend."""
+    unlocked = host / "lib" / "unlocked"
+    _accepting_pushes(remotes / "unlocked")
+    (unlocked / "a.txt").write_text("amended\n")
+    _git(unlocked, "commit", "-q", "--amend", "-am", "amended")
+    _git(unlocked, "push", "-q", "origin", "HEAD")
+    return _head(unlocked)
+
+
+_NO_BRANCH = "  It is on no branch of lib/unlocked, so a push of the folder does not send it."
+
+
+@pytest.mark.parametrize("place", _PLACES)
+def test_a_commit_amended_away_after_the_last_commit_recorded_it_is_recorded_again_typed_where_doctor_ran(
+    tmp_path, place
+):
+    # The last commit records a dependency commit that was then amended in the folder: the commit is on no branch,
+    # so a push of the folder does not send it. Amending the last commit with the folder's commit, for that path
+    # alone, mends it and leaves what else is staged as it was.
+    placed = _placed_host(tmp_path, place)
+    remotes = tmp_path / "remotes"
+    host = _nested_in(placed.host, remotes)
+    _draft_in_unlocked(host)
+    _git(host, "add", "lib/unlocked")
+    _git(host, "commit", "-qm", "points to the draft")
+    amend = _amended_and_pushed(host, remotes)
+    (host / "staged.txt").write_text("staged\n")
+    _git(host, "add", "staged.txt")
+
+    (finding,) = doctor.unpublished_commit_problems(host, placed.here)
+
+    assert finding.splitlines()[2] == f"{_NO_BRANCH} The folder is at {_shown(host / 'lib' / 'unlocked', amend)}."
+    recording = re.match(r"record the folder's commit in its place \((.+?)\)", _the_repair(finding))
+    assert recording is not None, finding
+    assert recording.group(1).endswith("commit --amend --no-edit -- lib/unlocked"), finding
+    _typed(placed.typed, recording.group(1))
+    assert doctor.unpublished_commit_problems(host, placed.here) == []
+    assert _typed(host, "git diff --cached --name-only").split() == ["staged.txt"]
+
+
+def test_a_commit_amended_away_after_the_index_recorded_it_is_staged_again(tmp_path):
+    # The index records the commit amended away, and the last commit does not: staging the folder's commit mends it.
+    host = _nest(tmp_path)
+    _draft_in_unlocked(host)
+    _git(host, "add", "lib/unlocked")
+    amend = _amended_and_pushed(host, tmp_path / "remotes")
+
+    (finding,) = doctor.unpublished_commit_problems(host)
+
+    assert finding.splitlines()[2] == f"{_NO_BRANCH} The folder is at {_shown(host / 'lib' / 'unlocked', amend)}."
+    assert _the_repair(finding).startswith("record the folder's commit in its place (git add lib/unlocked), or "), (
+        finding
+    )
+    _typed(host, "git add lib/unlocked")
+    assert doctor.unpublished_commit_problems(host) == []
+
+
+def test_an_earlier_commits_record_of_a_commit_amended_away_is_not_reported(tmp_path):
+    # An earlier commit of the branch records a commit amended away; the last commit records the amend. No push sends
+    # the commit amended away, git's push check lets the branch through, and only a rewrite of the branch would change
+    # that record: it is history, so it is not reported.
+    host = _nest(tmp_path)
+    _draft_in_unlocked(host)
+    _git(host, "add", "lib/unlocked")
+    _git(host, "commit", "-qm", "points to the draft")
+    _amended_and_pushed(host, tmp_path / "remotes")
+    _git(host, "add", "lib/unlocked")
+    _git(host, "commit", "-qm", "points to the amend")
+
+    assert doctor.unpublished_commit_problems(host) == []
+
+
+@pytest.mark.parametrize(
+    ("case", "repair"),
+    [
+        (
+            "the commit before records it too",
+            "record the folder's commit in its place (git commit --amend --no-edit -- lib/unlocked), or move to ",
+        ),
+        (
+            "the last commit is pushed",
+            "record the folder's commit in its place (git add lib/unlocked), then git commit, or move to ",
+        ),
+        ("the folder is at it", "move to "),
+    ],
+)
+def test_a_commit_amended_away_that_the_last_commit_records_is_mended_in_the_last_commit(tmp_path, case, repair):
+    # The last commit's record is what a clone of the repository gets, so it is mended there. While the last commit is
+    # unpushed, an amend records the folder's commit in its place, also where the commit before records the same: that
+    # one is history. Once the last commit is pushed, a new commit does, as an amend would replace a pushed commit.
+    # Where the folder is at the commit amended away, recording the folder's commit would record the same one, so the
+    # folder is moved to a version a remote holds.
+    placed = _placed_host(tmp_path, "top")
+    remotes = tmp_path / "remotes"
+    host = _nested_in(placed.host, remotes)
+    draft = _draft_in_unlocked(host)
+    _git(host, "add", "lib/unlocked")
+    _git(host, "commit", "-qm", "points to the draft")
+    if case == "the commit before records it too":
+        commit_in(host, "another change")
+    if case == "the last commit is pushed":
+        _git(host, "push", "-q", "origin", "HEAD")
+    _amended_and_pushed(host, remotes)
+    if case == "the folder is at it":
+        _git(host / "lib" / "unlocked", "checkout", "-q", "--detach", draft)
+
+    (finding,) = doctor.unpublished_commit_problems(host)
+
+    assert finding.splitlines()[2].startswith(_NO_BRANCH.removesuffix(", so a push of the folder does not send it.")), (
+        finding
+    )
+    assert _the_repair(finding).startswith(f"{repair}a version a remote holds: "), finding
+    assert _the_repair(finding).endswith('doc/dependencies.md, "Upgrade a dependency"'), finding
 
 
 @pytest.mark.parametrize("place", _PLACES)
