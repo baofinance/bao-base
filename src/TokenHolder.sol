@@ -5,8 +5,8 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {BaoCheckOwner} from "@bao/internal/BaoCheckOwner.sol";
-import {Token} from "./Token.sol";
-import {ITokenHolder} from "./interfaces/ITokenHolder.sol";
+import {Token} from "@bao/Token.sol";
+import {ITokenHolder} from "@bao/interfaces/ITokenHolder.sol";
 
 abstract contract TokenHolder is ReentrancyGuardTransient, BaoCheckOwner, ITokenHolder {
     using SafeERC20 for IERC20;
