@@ -11,11 +11,23 @@ keep Python's defaults. It reads three variables:
 A message is its level's name padded to five, then the text, each further line indented under the first. On a
 terminal the level's name is coloured. An error says where it was logged. `run` imports this module under the
 system's python3, so it uses only the standard library.
+
+Every tool's output shares one palette and one pair of marks, held here: a level's name shows in its style, and a
+result prints in the same styles through `bao_base.checks.THEME`, rich's form of the palette. So an error and a
+failed check look the same, and so do an info line and a passed check.
+
+A tool's main wears `entry_point`. It configures this module from the environment, and reports a `Failure`, raised
+wherever a tool finds a problem it cannot go on from, as one error naming where it was raised, with exit status 1.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
+import os
+import sys
+import traceback
+from collections.abc import Callable
 from typing import Mapping, TextIO
 
 # The levels between INFO and DEBUG, each shown from the verbosity of its number.
@@ -26,12 +38,30 @@ INFO4 = logging.INFO - 8
 for _level in (INFO1, INFO2, INFO3, INFO4):
     logging.addLevelName(_level, f"INFO{(logging.INFO - _level) // 2}")
 
+# Each style of bao-base's output, by what it means, written as rich reads a style, its attributes before its colour.
+# The levels' names first, then a result's.
+STYLES = {
+    "error": "bold red",
+    "warning": "red",
+    "info": "green",
+    "debug": "blue",
+    "passed": "green",
+    "passed.detail": "dim",
+    "failed": "bold red",
+    "failed.detail": "red",
+}
+# The mark a result carries.
+PASSED_MARK = "✓"
+FAILED_MARK = "✗"
+
+# The terminal code of each word STYLES uses, joined as rich joins them, worked out once for each level's style: a
+# word with no code fails the import.
+_CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "blue": "34"}
+_LEVEL_CODES = {
+    style: ";".join(_CODES[word] for word in STYLES[style].split()) for style in ("error", "warning", "info", "debug")
+}
 _INDENT = " " * 6
 _PLAIN = "\x1b[0m"
-_OLIVE = "\x1b[0;32m"
-_BLUE = "\x1b[0;34m"
-_RED = "\x1b[0;31m"
-_BOLD_RED = "\x1b[1m\x1b[0;31m"
 
 
 def verbosity(environ: Mapping[str, str]) -> int:
@@ -50,14 +80,14 @@ class _Formatter(logging.Formatter):
         level = f"{name:<5} "
         if self._coloured:
             if record.levelno >= logging.ERROR:
-                colour = _BOLD_RED
+                style = "error"
             elif record.levelno >= logging.WARNING:
-                colour = _RED
+                style = "warning"
             elif record.levelno > logging.DEBUG:
-                colour = _OLIVE
+                style = "info"
             else:
-                colour = _BLUE
-            level = f"{colour}{level}{_PLAIN}"
+                style = "debug"
+            level = f"\x1b[{_LEVEL_CODES[style]}m{level}{_PLAIN}"
         text = record.getMessage()
         if record.exc_info:
             text = f"{text}\n{self.formatException(record.exc_info)}"
@@ -88,3 +118,32 @@ def configure(environ: Mapping[str, str], stream: TextIO) -> None:
             bao_base.setLevel(logging.DEBUG)
         else:
             logging.getLogger(f"bao_base.{name.replace('-', '_')}").setLevel(logging.DEBUG)
+
+
+class Failure(Exception):
+    """A problem a tool cannot go on from, said as what was observed. Its further lines, such as the output of the
+    command that failed, are part of the one error its entry point reports."""
+
+
+def entry_point(main: Callable[..., int | None]) -> Callable[..., int | None]:
+    """`main`, the function a `[project.scripts]` entry names, run with bao-base's messages configured from the
+    environment onto standard error. A Failure it raises is logged as one error, under its module's logger and at
+    the line that raised it, and the exit status is 1. Any other exception passes through unchanged."""
+
+    @functools.wraps(main)
+    def started(*arguments, **keywords) -> int | None:
+        configure(os.environ, sys.stderr)
+        try:
+            return main(*arguments, **keywords)
+        except Failure as failure:
+            raised = traceback.extract_tb(failure.__traceback__)[-1]
+            logger = logging.getLogger(main.__module__)
+            logger.handle(
+                logger.makeRecord(
+                    logger.name, logging.ERROR, raised.filename, raised.lineno or 0, str(failure), None, None,
+                    raised.name,
+                )
+            )
+            return 1
+
+    return started

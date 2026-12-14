@@ -125,6 +125,24 @@ def test_uv_is_as_quiet_as_the_verbosity_asks(tmp_path, verbosity, flags):
     assert uv_flags(calls) == [flags]
 
 
+def test_run_starts_the_tool_unbuffered(tmp_path):
+    # A log that joins a tool's output and its messages holds them in the order they were written: run asks
+    # Python for unbuffered streams. The variable is emptied first, as a test runner can set it.
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    seen = tmp_path / "seen"
+    uv = stub_dir / "uv"
+    uv.write_text(f'#!/usr/bin/env bash\nprintf %s "${{PYTHONUNBUFFERED-unset}}" >"{seen}"\n')
+    uv.chmod(0o755)
+
+    result = run_script(
+        "validate", path=f"{stub_dir}{os.pathsep}{os.environ['PATH']}", env={"PYTHONUNBUFFERED": ""}
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert seen.read_text() == "1"
+
+
 def test_run_slither_runs_its_runner_in_bao_bases_root_environment(tmp_path):
     # `run slither` runs bao-base's slither runner in bao-base's one environment, so the slither it calls is
     # that environment's. Run from a folder of the test's own: the repository slither analyses is the one it

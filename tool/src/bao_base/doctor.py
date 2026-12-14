@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tomllib
 from collections import Counter
 from collections.abc import Sequence
@@ -16,7 +17,7 @@ from typing import Any, cast
 
 import json5
 
-from bao_base import BAO_BASE, check_approval, columns, made_here, workflow_copy
+from bao_base import BAO_BASE, check_approval, columns, log, made_here, workflow_copy
 from bao_base.checks import Check, report
 from bao_base.deployment_baselines import (
     RECORD,
@@ -2075,6 +2076,7 @@ def build_checks(
     return checks
 
 
+@log.entry_point
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check this repository for settings and files that are always wrong.")
     parser.add_argument(
@@ -2132,4 +2134,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

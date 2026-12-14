@@ -369,13 +369,13 @@ contract TestUpgradeRecovery is TestLeveragedTokensSetUp {
     string constant WRONG_NAME = "Wrong Name";
     string constant WRONG_SYMBOL = "WRONG";
 
-    /// @notice Test: Proxy deployed with stub (no initialize called) can be fixed via upgrade
-    /// Scenario: Factory.deploy created proxy with stub implementation, but upgradeToAndCall failed
+    /// @notice Test: a proxy left uninitialized can be fixed via upgrade
+    /// Scenario: a proxy deployed with no initialization call, then initialized with the wrong name and symbol
     function test_recoverFromUninitializedProxy() public {
         // Deploy v1 implementation
         address v1Impl = address(new MintableBurnableERC20_v2());
 
-        // Deploy proxy WITHOUT calling initialize (simulates failed upgradeToAndCall)
+        // Deploy proxy WITHOUT calling initialize
         // Use a minimal ERC1967 proxy pointing to v1 impl
         address uninitializedProxy = address(
             new ERC1967ProxyLeftUninitialized(v1Impl) // no initialize call

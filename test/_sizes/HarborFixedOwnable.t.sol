@@ -204,7 +204,7 @@ contract TestHarborFixedOwnableOnly is BaoTest {
 
     /// @notice Test deterministic addressing scenario (factory as deployer)
     /// @dev Validates that beforeOwner can setup the contract during delay period
-    ///      before final owner takes over - this is the "stub-free" deployment pattern
+    ///      before final owner takes over
     function test_factoryDeploymentSetupThenTransfer() public {
         address deployer = makeAddr("deployer"); // Script/deployer wallet
         address dao = makeAddr("dao"); // Final owner (DAO multisig)

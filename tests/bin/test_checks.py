@@ -4,22 +4,29 @@ The report is the product here - `yarn doctor` is read far more often than it is
 asserted is what reaches the terminal, captured through rich rather than reasoned about. Every case
 below is something that was wrong when it was read beside `yarn verify-audit`, whose whole advantage
 was that it had no passing half.
+
+Every tool's checks render through here, in the theme every tool's output shares.
 """
 
 from __future__ import annotations
 
-import pytest
+import io
 
-from bao_base.checks import Check, report
+import pytest
+from rich.color import ColorSystem
+from rich.console import Console
+
+from bao_base import log
+from bao_base.checks import THEME, Check, report
 
 PASSING = Check("a passing check", "why it is here", "what ignoring it costs", [])
 FAILING = Check("a failing check", "why it is here", "what ignoring it costs", ["something: is wrong"])
 
 
 def printed(checks: list[Check], capsys, verbose: bool = False) -> str:
-    """What reaches the terminal, minus the styling. `report` exits non-zero when anything fired, and
-    that is its result rather than an error, so it is caught here and the output returned."""
-    with pytest.raises(SystemExit) if any(check.problems for check in checks) else _nothing():
+    """What reaches the terminal. `report` raises a Failure when anything fired, which its tool's entry
+    point turns into exit status 1, so it is caught here and the output returned."""
+    with pytest.raises(log.Failure) if any(check.problems for check in checks) else _nothing():
         report(checks, verbose=verbose)
     return capsys.readouterr().out
 
@@ -67,13 +74,59 @@ def test_the_reason_and_the_cost_are_one_sentence(capsys):
 
 
 def test_a_run_with_nothing_wrong_does_not_exit_non_zero(capsys):
-    report([PASSING])  # no SystemExit to catch
+    report([PASSING])  # no Failure to catch
 
 
-def test_a_failing_check_exits_non_zero(capsys):
+def test_a_failing_check_raises_a_failure_naming_how_many_failed(capsys):
     # The caller is a command whose exit status IS its result, so this is raised here rather than
-    # returned as a flag a caller could forget to re-raise.
-    with pytest.raises(SystemExit) as exit_code:
+    # returned as a flag a caller could forget to re-raise; its entry point exits 1.
+    with pytest.raises(log.Failure, match="^1 of 2 checks failed$"):
         report([PASSING, FAILING])
 
-    assert exit_code.value.code == 1
+
+class Terminal(io.StringIO):
+    """A stream that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def colour_terminal(monkeypatch):
+    """The environment of a terminal that shows colour, whatever the one the tests run in."""
+    monkeypatch.setenv("TERM", "xterm")
+    for name in ("NO_COLOR", "FORCE_COLOR", "COLORTERM"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_a_check_shows_the_themes_marks_and_styles(colour_terminal, monkeypatch, capsys):
+    # Every tool's checks look alike: a pass carries the palette's passed mark in its passed style, a
+    # failure its failed ones.
+    monkeypatch.setenv("FORCE_COLOR", "1")
+
+    lines = printed([PASSING, FAILING], capsys).splitlines()
+
+    assert lines[0] == THEME.styles["passed"].render(
+        f"{log.PASSED_MARK} a passing check", color_system=ColorSystem.STANDARD
+    ), lines
+    assert lines[1] == THEME.styles["failed"].render(
+        f"{log.FAILED_MARK} a failing check", color_system=ColorSystem.STANDARD
+    ), lines
+
+
+@pytest.mark.parametrize(
+    "stream, no_colour, coloured",
+    [(Terminal, False, True), (io.StringIO, False, False), (Terminal, True, False)],
+    ids=["a terminal", "not a terminal", "NO_COLOR set"],
+)
+def test_a_result_is_coloured_only_on_a_terminal_and_never_with_NO_COLOR(
+    colour_terminal, monkeypatch, stream, no_colour, coloured
+):
+    # A result follows the rule the log formatter follows for a message.
+    if no_colour:
+        monkeypatch.setenv("NO_COLOR", "1")
+    shown = stream()
+
+    Console(file=shown, theme=THEME).print("a result", style="passed")
+
+    assert ("\x1b[" in shown.getvalue()) is coloured, shown.getvalue()

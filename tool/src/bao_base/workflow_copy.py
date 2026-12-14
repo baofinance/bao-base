@@ -26,9 +26,10 @@ from __future__ import annotations
 
 import difflib
 import subprocess
+import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, log
 from bao_base.checks import Check, report
 
 # Where bao-base's own workflows reach its actions. A consumer's copy says the same thing by its own
@@ -195,6 +196,7 @@ def check(repo_root: Path, bao_base_root: Path | None) -> Check:
     )
 
 
+@log.entry_point
 def main() -> None:
     repo_root = Path(
         subprocess.run(
@@ -205,4 +207,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -6,7 +6,8 @@ the environment first when it is missing or behind its lock. A name with a bash 
 in a bash of its own that loads bin/run/logging first.
 
 `run` writes a line before the tool and a line after it, to standard error, and exits with the tool's exit code.
-BAO_BASE_VERBOSITY sets how much uv says, and which of bao-base's messages show (bao_base.log).
+BAO_BASE_VERBOSITY sets how much uv says, and which of bao-base's messages show (bao_base.log). The tool's Python
+writes unbuffered (PYTHONUNBUFFERED), so a log that joins its output and its messages holds them in the order written.
 
 The system's python3 runs this file, before bao-base's environment exists, so it uses only the standard library and
 bao_base.log, which does too.
@@ -52,7 +53,7 @@ def main(arguments: list[str]) -> int:
         LOGGER.error("no tool named: run <name> [argument ...]")
         return 1
     name, *rest = arguments
-    environment = {**os.environ, "BAO_BASE_DIR": os.path.relpath(BAO_BASE)}
+    environment = {**os.environ, "BAO_BASE_DIR": os.path.relpath(BAO_BASE), "PYTHONUNBUFFERED": "1"}
     bash_tool = BAO_BASE / "bin" / name
     entry_point = f"bao-{name}"
     is_bash_tool = bash_tool.is_file() and "bash" in bash_tool.read_text().partition("\n")[0]

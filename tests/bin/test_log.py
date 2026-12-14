@@ -4,18 +4,21 @@ A message is its level's name, padded to five and coloured on a terminal, then t
 which levels show: INFO and above at 0, INFO1 to INFO4 as it rises to 4, only WARN and ERROR below 0. DEBUG names
 the modules whose debug messages show. An error says where it was logged, and so does every message while DEBUG is
 set. Only bao-base's own messages are shown: a library's keep Python's defaults.
+
+A level's colour is its style in the palette every tool's output shares, shown as rich shows a result in that style.
+A tool's main wears `entry_point`, which configures the logging and reports a Failure as one error, with exit status 1.
 """
 
 import io
 import logging
 
 import pytest
+from rich.color import ColorSystem
+from rich.style import Style
 
 from bao_base import log
 
 HERE = __file__
-OLIVE = "\x1b[0;32m"
-PLAIN = "\x1b[0m"
 
 
 class Terminal(io.StringIO):
@@ -88,8 +91,23 @@ def test_with_DEBUG_set_every_message_says_where_it_was_logged():
     assert second == "      hello"
 
 
-def test_the_level_is_coloured_on_a_terminal():
-    assert written({}, (logging.INFO, "hello"), stream=Terminal()) == f"{OLIVE}INFO  {PLAIN}hello\n"
+@pytest.mark.parametrize(
+    "level, name, style",
+    [
+        (logging.ERROR, "ERROR", "error"),
+        (logging.WARNING, "WARN", "warning"),
+        (logging.INFO, "INFO", "info"),
+        (log.INFO1, "INFO1", "info"),
+        (logging.DEBUG, "DEBUG", "debug"),
+    ],
+)
+def test_each_level_takes_its_colour_from_the_theme(level, name, style):
+    # On a terminal a level's name shows as rich shows a result in the same style, so a message and a result of
+    # one meaning look the same: an error and a failed check, an info line and a passed one.
+    shown = written({"BAO_BASE_VERBOSITY": "1", "DEBUG": "subject"}, (level, "hello"), stream=Terminal())
+
+    expected = Style.parse(log.STYLES[style]).render(f"{name:<5} ", color_system=ColorSystem.STANDARD)
+    assert shown.startswith(expected), shown
 
 
 def test_no_colour_off_a_terminal():
@@ -109,3 +127,63 @@ def test_configured_twice_each_message_is_written_once():
     log.configure({}, stream)
 
     assert written({}, (logging.INFO, "hello"), stream=stream) == "INFO  hello\n"
+
+
+def _fails() -> None:
+    raise log.Failure("the thing is broken\nwhat was seen")
+
+
+def _calls_what_fails() -> None:
+    _fails()
+
+
+def _tool(main):
+    """`main` as a tool's main: a function of a module of bao_base, wearing `entry_point`."""
+    main.__module__ = "bao_base.subject"
+    return log.entry_point(main)
+
+
+def test_a_failure_is_one_error_record_naming_where_it_was_raised(monkeypatch, capsys):
+    # A tool raises Failure where it finds a problem it cannot go on from, however deep; its main reports it once,
+    # at the line that raised it, and exits 1.
+    monkeypatch.delenv("DEBUG", raising=False)
+
+    def main():
+        _calls_what_fails()
+        return 0
+
+    status = _tool(main)()
+
+    raised_at = _fails.__code__.co_firstlineno + 1
+    assert status == 1
+    assert capsys.readouterr().err == f"ERROR {HERE}:{raised_at}:\n      the thing is broken\n      what was seen\n"
+
+
+def test_the_entry_point_configures_logging_from_the_environment(monkeypatch, capsys):
+    # A tool's main configures nothing itself: its messages show as the environment asks.
+    monkeypatch.setenv("BAO_BASE_VERBOSITY", "1")
+    monkeypatch.delenv("DEBUG", raising=False)
+
+    def main():
+        logging.getLogger("bao_base.subject").log(log.INFO1, "detail")
+
+    _tool(main)()
+
+    assert capsys.readouterr().err == "INFO1 detail\n"
+
+
+def test_a_main_that_ends_gives_its_own_status():
+    # Only a Failure changes the status: a main's own return is its exit status.
+    def main():
+        return 3
+
+    assert _tool(main)() == 3
+
+
+def test_any_other_exception_passes_through():
+    # Only the error a tool expects is caught: a defect surfaces with its traceback.
+    def main():
+        raise ValueError("not a failure")
+
+    with pytest.raises(ValueError, match="not a failure"):
+        _tool(main)()

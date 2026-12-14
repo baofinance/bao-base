@@ -7,6 +7,9 @@ needs no yarn, no node and no package.json script.
 Both render through here rather than each printing its own way, so a check reads identically wherever
 it fired — the same mark, the same wrapping, the same order of reasons. A second renderer would drift
 from this one the first time either was touched.
+
+`THEME` is the palette of `bao_base.log` as rich reads it. A check, and any other result a tool prints in
+colour, prints through a rich Console on it, with the palette's marks.
 """
 
 from __future__ import annotations
@@ -15,6 +18,11 @@ import textwrap
 from typing import NamedTuple
 
 from rich.console import Console
+from rich.theme import Theme
+
+from bao_base import log
+
+THEME = Theme(log.STYLES)
 
 
 class Check(NamedTuple):
@@ -59,7 +67,7 @@ def wrap(text: str, indent: str, width: int, marker: str = "") -> list[str]:
 
 
 def report(checks: list[Check], verbose: bool = False) -> None:
-    """Print every check in the order given, then exit non-zero if any of them fired.
+    """Print every check in the order given, then raise a Failure naming how many fired, if any did.
 
     A passing check is one line by default. The rationale is written for a reader who has not met the
     check before, and that reader exists on the first run; by the tenth it is eight paragraphs of
@@ -67,22 +75,22 @@ def report(checks: list[Check], verbose: bool = False) -> None:
     prints `why` for every check - which is what this did unconditionally until it was measured
     against a real run beside `verify-audit`, whose whole advantage was having no passing half.
 
-    Exiting from here rather than returning a flag is deliberate: every caller is a command whose
+    Raising from here rather than returning a flag is deliberate: every caller is a command whose
     exit status IS its result, and a caller that forgot to re-raise would report a clean run while
-    printing failures."""
-    console = Console()
+    printing failures. The command's entry point reports the Failure and exits 1."""
+    console = Console(theme=THEME)
 
-    failed = False
+    failed = 0
     for check in checks:
-        mark, style = ("✗", "red") if check.problems else ("✓", "green")
-        console.print(f"{mark} {check.name}", style=f"bold {style}" if check.problems else style, markup=False)
+        mark, style = (log.FAILED_MARK, "failed") if check.problems else (log.PASSED_MARK, "passed")
+        console.print(f"{mark} {check.name}", style=style, markup=False)
         # Semicolon, not a full stop: `cost` continues `why`'s sentence and is written to.
         prose = f"{check.why}; {check.cost}" if check.problems else check.why if verbose else ""
         for line in wrap(prose, indent="    ", width=console.width) if prose else []:
-            console.print(line, style=style if check.problems else "dim", markup=False)
+            console.print(line, style=f"{style}.detail", markup=False)
         if not check.problems:
             continue
-        failed = True
+        failed += 1
         # Bulleted rather than blank-line separated: each problem stays visibly distinct without the
         # vertical gaps, and a block's own indentation still carries its structure. `*` opens a
         # problem, `-` its details, so depth is readable at a glance rather than counted in spaces.
@@ -90,7 +98,7 @@ def report(checks: list[Check], verbose: bool = False) -> None:
             for line in block.splitlines():
                 marker = "* " if line == line.lstrip() else "- "
                 for wrapped in wrap(line, indent="    ", width=console.width, marker=marker):
-                    console.print(wrapped, style=style, markup=False)
+                    console.print(wrapped, style="failed.detail", markup=False)
 
     if failed:
-        raise SystemExit(1)
+        raise log.Failure(f"{failed} of {len(checks)} checks failed")
