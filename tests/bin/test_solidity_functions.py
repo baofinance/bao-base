@@ -16,10 +16,11 @@ by eye:
 import json
 import pathlib
 import re
+import sys
 
 import pytest
 
-from bao_base import solidity_functions
+from bao_base import log, solidity_functions
 
 
 SAMPLE_SOURCE = """contract Sample {
@@ -180,10 +181,22 @@ def test_malformed_bytecode_reports_what_was_seen(tmp_path):
     module = solidity_functions
     artifact_path = pathlib.Path("out/Sample.sol/Sample.json")
 
-    with pytest.raises(SystemExit) as excinfo:
+    with pytest.raises(log.Failure) as excinfo:
         module.resolve_link_placeholders("6000zz00", artifact_path)
 
     message = str(excinfo.value)
     assert str(artifact_path) in message
     assert "'z'" in message
     assert "4" in message
+
+
+def test_a_path_that_is_not_a_file_stops_the_command_naming_it(tmp_path, monkeypatch, capsys):
+    """The command stops at a path that names no file, with one error naming the path."""
+    missing = tmp_path / "Missing.sol"
+    monkeypatch.setattr(sys, "argv", ["solidity-functions", str(missing)])
+
+    assert solidity_functions.main() == 1
+
+    error = capsys.readouterr().err.splitlines()
+    assert error[0].startswith("ERROR "), error
+    assert error[1:] == [f"      not a file: {missing}"]

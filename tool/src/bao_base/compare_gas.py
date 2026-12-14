@@ -8,7 +8,7 @@ behaviour — tolerance, ratchet, add/remove flagging, old-format migration, the
 header — lives in compare.py; this file exists to state the policy gas is measured against.
 """
 
-from bao_base import compare
+from bao_base import compare, log
 
 # Gas is measured in units where a few hundred is noise from an unrelated code motion but a
 # fraction of a percent of a large function is not, so the absolute floor and the relative
@@ -21,6 +21,7 @@ from bao_base import compare
 # so it matters whether or not the ratchet is on.
 GAS_POLICY = {"better": "lower", "abs": 500.0, "rel": 0.001, "display": "{:.3e}", "ratchet": True}
 
+@log.entry_point
 def main() -> None:
     compare.main(GAS_POLICY, "Gas regression merge with per-row tolerance and ratchet")
 

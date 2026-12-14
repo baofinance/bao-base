@@ -81,6 +81,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from bao_base import log
 from bao_base.deployment_baselines import (
     DEPLOY_TAGS,
     LABELS,
@@ -969,6 +970,7 @@ def _unreadable(unreadable: UnreadableRecord | UnreadableLabels) -> int:
     return 1
 
 
+@log.entry_point
 def main() -> int:
     return _run(sys.argv[1:] or ["audit*", "deploy*"])
 

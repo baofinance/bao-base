@@ -11,12 +11,11 @@ createdAt, the head the script built them at (`batch_execution.block_at`).
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bao_base import batch_execution
+from bao_base import batch_execution, log
 from bao_base.forge_config import forge_config
 
 
@@ -64,11 +63,11 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
         at = f"{run:%Y-%m-%dT%H:%M:%SZ}"
         if len(set(built.values())) > 1:
             listed = ", ".join(f"{file} at {time}" for file, time in built.items())
-            sys.exit(f"❌ the batches {script} saved at {at} were built at different times: {listed}")
+            raise log.Failure(f"the batches {script} saved at {at} were built at different times: {listed}")
         time = built[saved[0]]
         block = batch_execution.block_at(node, time)
         if block is None:
-            sys.exit(f"❌ no block of {node} is stamped {time}, the time {saved[0]} was built at (its createdAt)")
+            raise log.Failure(f"no block of {node} is stamped {time}, the time {saved[0]} was built at (its createdAt)")
         return Deployed(None, [], block, saved), (
             f"{unrecorded}, so it sends nothing: its deploy is its newest save of batches in {batches}, at {at}, built "
             f"at block {block}, the block stamped with their createdAt"
@@ -114,8 +113,8 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
                 *(f"mv {state} {state.with_suffix('')}" for state in states),
                 f"rmdir {pending}",
             ]
-            sys.exit(
-                f"❌ {path}, the deploy the node holds, has the batches its run saved in {pending}, where run-script "
+            raise log.Failure(
+                f"{path}, the deploy the node holds, has the batches its run saved in {pending}, where run-script "
                 "leaves a failed run's; every transaction of the deploy is mined, so the run deployed. Once checked, "
                 "keep them as run-script keeps a run's that deployed:\n" + "\n".join(f"  {move}" for move in moves)
             )

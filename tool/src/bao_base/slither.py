@@ -3,13 +3,16 @@
 `run slither` starts this in bao-base's environment, so the `slither` it calls is that environment's.
 """
 
+import logging
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, log
+
+LOGGER = logging.getLogger("bao_base.slither")
 
 # slither builds into folders of its own, emptied first, so a slither run leaves the developer's build alone.
 # crytic_compile runs `forge clean` before building, and `forge clean` removes BOTH the out and the cache
@@ -20,6 +23,7 @@ FOUNDRY_OUT = "out/_slither"
 FOUNDRY_CACHE_PATH = "cache/_slither"
 
 
+@log.entry_point
 def main(arguments: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if arguments is None else arguments
     for folder in (FOUNDRY_OUT, FOUNDRY_CACHE_PATH):
@@ -33,7 +37,7 @@ def main(arguments: list[str] | None = None) -> int:
         "FOUNDRY_CACHE_PATH": FOUNDRY_CACHE_PATH,
     }
     version = subprocess.run(["slither", "--version"], env=environment, capture_output=True, text=True, check=True)
-    print(f"slither v{version.stdout.strip()}", flush=True)
+    LOGGER.info(f"slither v{version.stdout.strip()}")
 
     # crytic_compile's is_dependency() checks "lib" in Path(absolute_path).parts, which suppresses every finding
     # when the project root is itself under a folder named "lib", as a git submodule is. An anchored
@@ -71,12 +75,11 @@ def main(arguments: list[str] | None = None) -> int:
     # its status said.
     parse_errors = [line for line in lines if line.startswith("ERROR:")]
     if parse_errors:
-        sys.stderr.write(
-            "\033[31mERROR: slither could not parse everything it was given, so it analysed a program\n"
-            "other than the one that compiles. Its findings, finding nothing included, say nothing\n"
-            "about the contracts named above until this is resolved.\033[0m\n"
+        LOGGER.error(
+            "slither could not parse everything it was given, so it analysed a program other than the one that\n"
+            "compiles. Its findings, finding nothing included, say nothing about the contracts named below until\n"
+            "this is resolved.\n" + "".join(parse_errors).rstrip("\n")
         )
-        sys.stderr.writelines(parse_errors)
 
     # Both are reported, and the run fails with the first that failed: a repository with findings learns of
     # its parse error too.

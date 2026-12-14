@@ -18,7 +18,7 @@ import typing
 
 import pytest
 
-from bao_base import BAO_BASE, doctor
+from bao_base import BAO_BASE, doctor, log
 from bao_base.submodule_state import COOKBOOK_LEFT_BEHIND
 
 
@@ -2475,12 +2475,13 @@ def _recording_checks(monkeypatch, heres: list | None = None) -> list[tuple[path
     return checked
 
 
-def _run_doctor(monkeypatch, where: pathlib.Path, *arguments: str) -> None:
-    """doctor's command line, typed in `where` with `arguments`, as it is run when yarn does not run it."""
+def _run_doctor(monkeypatch, where: pathlib.Path, *arguments: str) -> int | None:
+    """doctor's command line, typed in `where` with `arguments`, as it is run when yarn does not run it; its exit
+    status."""
     monkeypatch.chdir(where)
     monkeypatch.delenv("INIT_CWD", raising=False)
     monkeypatch.setattr(sys, "argv", ["doctor", *arguments])
-    doctor.main()
+    return doctor.main()
 
 
 def test_doctor_root_checks_the_named_dependency(tmp_path, monkeypatch):
@@ -2540,13 +2541,13 @@ def test_doctor_root_stops_for_a_dependency_not_checked_out(tmp_path, monkeypatc
     _git(tmp_path, "clone", "-q", str(host), str(clone))
     checked = _recording_checks(monkeypatch)
 
-    with pytest.raises(SystemExit) as stopped:
-        _run_doctor(monkeypatch, clone, "-C", "dep")
+    assert _run_doctor(monkeypatch, clone, "-C", "dep") == 1
 
-    assert stopped.value.code == 1
-    assert capsys.readouterr().out == (
-        "Stopped: lib/dep is not checked out. To check it out: git submodule update --init --recursive\n"
-    )
+    error = capsys.readouterr().err.splitlines()
+    assert error[0].startswith("ERROR "), error
+    assert error[1:] == [
+        "      lib/dep is not checked out. To check it out: git submodule update --init --recursive"
+    ]
     assert checked == []
     assert not (clone / "lib" / "dep" / ".git").exists()
 
@@ -2555,12 +2556,21 @@ def test_doctor_root_stops_for_a_name_no_gitmodules_lists(tmp_path, monkeypatch,
     host = _main_folder_with_a_dependency(tmp_path)
     checked = _recording_checks(monkeypatch)
 
-    with pytest.raises(SystemExit) as stopped:
-        _run_doctor(monkeypatch, host, "-C", "src")
+    assert _run_doctor(monkeypatch, host, "-C", "src") == 1
 
-    assert stopped.value.code == 1
-    assert capsys.readouterr().out == "Stopped: no .gitmodules file lists a submodule at lib/src.\n"
+    error = capsys.readouterr().err.splitlines()
+    assert error[0].startswith("ERROR "), error
+    assert error[1:] == ["      no .gitmodules file lists a submodule at lib/src."]
     assert checked == []
+
+
+def test_doctor_stops_at_a_missing_config_file_naming_it(tmp_path):
+    # The remappings doctor compares are read from foundry.toml and wake.toml: without one, there is nothing to
+    # compare, and the run stops naming the file.
+    (tmp_path / "foundry.toml").write_text("")
+
+    with pytest.raises(log.Failure, match=r"^Missing config file\(s\): wake\.toml\.$"):
+        doctor.load_remappings(tmp_path)
 
 
 def test_doctor_root_takes_a_module_path_or_a_folder_path_from_inside_a_dependency(tmp_path, monkeypatch, capsys):

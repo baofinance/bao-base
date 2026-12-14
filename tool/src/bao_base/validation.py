@@ -54,7 +54,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, log
 
 # bao-base's bin folder, which holds the files of other languages validate runs: pinned-pragma.js and the canary.
 BIN = BAO_BASE / "bin"
@@ -248,6 +248,7 @@ def _lines_found(root: Path, file: str, pattern: re.Pattern[str]) -> list[str]:
     return [f"{number}:{line}" for number, line in enumerate(lines, start=1) if pattern.search(line)]
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
     """Run validate's steps in the repository the command is run in, and stop at the first that fails. `argv`, by
     default the command line's arguments, is passed on to upgrades-core."""

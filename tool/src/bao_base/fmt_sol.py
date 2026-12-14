@@ -8,7 +8,10 @@ typed. prettier is found on the PATH, which yarn starts with the project's node_
 import subprocess
 import sys
 
+from bao_base import log
 
+
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     command = ["prettier", "--log-level", "warn", "--ignore-path", ".gitignore", "{src,test,script}/**/*.sol", *argv]

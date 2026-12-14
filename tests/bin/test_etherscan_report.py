@@ -360,13 +360,15 @@ def test_the_command_writes_the_report_beside_the_state_file(tmp_path, monkeypat
     etherscan_report.main(["--network", "mainnet", "--salt", "test", "--all"])
 
     assert fetches == [(tmp_path, "mainnet")]
-    assert "deployments/mainnet/test.state.md" in capsys.readouterr().out
+    said = capsys.readouterr().err
+    assert said.startswith("INFO  Report written to: "), said
+    assert "deployments/mainnet/test.state.md" in said
     text = (folder / "test.state.md").read_text()
     assert ticks(text, "B::minter") == "✓✓✓✓" and ticks(text, "D::minter") == "✓✓✓✗", text
 
 
 # The command exits naming a refusal, the report's or Etherscan's, and leaves the previous report.
-def test_the_command_exits_naming_a_refusal(tmp_path, monkeypatch):
+def test_the_command_exits_naming_a_refusal(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "deployments" / "mainnet"
     folder.mkdir(parents=True)
     (folder / "test.state.json").write_text(json.dumps(STATE))
@@ -376,8 +378,9 @@ def test_the_command_exits_naming_a_refusal(tmp_path, monkeypatch):
         etherscan_report, "fetch_for", lambda root, network: Etherscan(ETHERSCAN, {f"getsourcecode {PB}": INVALID_KEY})
     )
 
-    with pytest.raises(SystemExit) as raised:
-        etherscan_report.main(["--network", "mainnet", "--salt", "test"])
+    assert etherscan_report.main(["--network", "mainnet", "--salt", "test"]) == 1
 
-    assert str(raised.value.code).startswith(f"❌ Etherscan getsourcecode {PB}: status 0: Invalid API Key"), raised
+    error = capsys.readouterr().err.splitlines()
+    assert error[0].startswith("ERROR "), error
+    assert error[1].startswith(f"      Etherscan getsourcecode {PB}: status 0: Invalid API Key"), error
     assert (folder / "test.state.md").read_text() == PREVIOUS

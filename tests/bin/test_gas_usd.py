@@ -416,6 +416,7 @@ def test_the_closing_lines_count_what_was_left_out(tmp_path):
 def test_a_contract_without_one_build_file_stops_the_run(tmp_path, builds, found):
     ran, calls = _run(tmp_path, gas={"src/A.sol:A": _GAS["src/A.sol:A"]}, builds=builds)
     assert ran.returncode == 1
+    assert ran.stderr.startswith("ERROR "), ran.stderr
     assert f"src/A.sol:A: {found} build files" in ran.stderr, ran.stderr
     assert ran.stdout == ""
     assert calls == []
@@ -443,6 +444,7 @@ def test_a_provider_that_returns_fewer_blocks_than_asked_stops_the_run(tmp_path)
     # blocks out of the day without a word
     ran, _ = _run(tmp_path, chain={"served": 500})
     assert ran.returncode == 1
+    assert ran.stderr.startswith("ERROR "), ran.stderr
     assert "500" in ran.stderr and "1024" in ran.stderr, ran.stderr
     assert ran.stdout == ""
 
@@ -480,6 +482,8 @@ def test_a_provider_error_is_retried_once_and_the_run_succeeds(tmp_path):
     requests = _fee_requests(calls)
     assert len(requests) == 9 and requests[0] == requests[1], requests
     assert ran.stdout == clean.stdout
+    # the retry is a warning, naming the command and the provider's error
+    assert ran.stderr.startswith("WARN  `cast rpc eth_feeHistory "), ran.stderr
     assert _PROVIDERS_ERROR in ran.stderr
 
 
@@ -487,6 +491,7 @@ def test_a_second_provider_error_stops_the_run_naming_the_command_and_the_error(
     ran, calls = _run(tmp_path, chain={"failures": {"eth_feeHistory": [_PROVIDERS_ERROR, _PROVIDERS_ERROR]}})
     assert ran.returncode == 1
     assert len(_fee_requests(calls)) == 2
+    assert "\nERROR " in ran.stderr, ran.stderr
     assert "cast rpc eth_feeHistory 1024 0x1312d00 '[50]' --rpc-url mainnet" in ran.stderr, ran.stderr
     assert ran.stderr.strip().endswith(_PROVIDERS_ERROR), ran.stderr
     assert ran.stdout == ""
@@ -496,6 +501,7 @@ def test_any_other_cast_failure_stops_the_run_without_a_retry(tmp_path):
     ran, calls = _run(tmp_path, chain={"failures": {"latestRoundData": [_NO_CODE]}})
     assert ran.returncode == 1
     assert len([call for call in calls if "latestRoundData()(uint80,int256,uint256,uint256,uint80)" in call]) == 1
+    assert ran.stderr.startswith("ERROR "), ran.stderr
     assert ran.stderr.strip().endswith(_NO_CODE), ran.stderr
     assert ran.stdout == ""
 
@@ -503,5 +509,6 @@ def test_any_other_cast_failure_stops_the_run_without_a_retry(tmp_path):
 def test_a_missing_gas_txt_stops_the_run_naming_the_path(tmp_path):
     ran, calls = _run(tmp_path, gas=None)
     assert ran.returncode == 1
+    assert ran.stderr.startswith("ERROR "), ran.stderr
     assert "regression/gas.txt" in ran.stderr, ran.stderr
     assert calls == []

@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bao_base import anvil_fork, bao_base_run, etherscan_report, state_findings
+from bao_base import anvil_fork, bao_base_run, etherscan_report, log, state_findings
 from bao_base.forge_config import forge_config
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
@@ -536,6 +536,7 @@ def main(argv: list[str]) -> list[Path]:
     return [Path(file) for file in files]
 
 
+@log.entry_point
 def run_command_line() -> None:
     """`run run-script`: the script the command line's arguments name. A run that fails stops the process."""
     main(sys.argv[1:])

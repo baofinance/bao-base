@@ -9,8 +9,9 @@ keep Python's defaults. It reads three variables:
 - NO_COLOR, when set to anything but nothing, turns the colour off.
 
 A message is its level's name padded to five, then the text, each further line indented under the first. On a
-terminal the level's name is coloured. An error says where it was logged. `run` imports this module under the
-system's python3, so it uses only the standard library.
+terminal the level's name is coloured. An error says where it was logged. A run that keeps a log file copies its
+messages there too, with `copy_to_file`. `run` imports this module under the system's python3, so it uses only the
+standard library.
 
 Every tool's output shares one palette and one pair of marks, held here: a level's name shows in its style, and a
 result prints in the same styles through `bao_base.checks.THEME`, rich's form of the palette. So an error and a
@@ -28,6 +29,7 @@ import os
 import sys
 import traceback
 from collections.abc import Callable
+from pathlib import Path
 from typing import Mapping, TextIO
 
 # The levels between INFO and DEBUG, each shown from the verbosity of its number.
@@ -106,6 +108,7 @@ def configure(environ: Mapping[str, str], stream: TextIO) -> None:
     bao_base = logging.getLogger("bao_base")
     for earlier in list(bao_base.handlers):
         bao_base.removeHandler(earlier)
+        earlier.close()
     bao_base.addHandler(handler)
     bao_base.propagate = False
     level = verbosity(environ)
@@ -118,6 +121,14 @@ def configure(environ: Mapping[str, str], stream: TextIO) -> None:
             bao_base.setLevel(logging.DEBUG)
         else:
             logging.getLogger(f"bao_base.{name.replace('-', '_')}").setLevel(logging.DEBUG)
+
+
+def copy_to_file(environ: Mapping[str, str], path: Path) -> None:
+    """Copy each message shown from here on to the end of the file at `path`, as `configure` shows it from `environ`,
+    without colour. Configuring again ends the copy."""
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(_Formatter(coloured=False, located="DEBUG" in environ))
+    logging.getLogger("bao_base").addHandler(handler)
 
 
 class Failure(Exception):

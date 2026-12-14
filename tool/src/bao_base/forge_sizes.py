@@ -9,13 +9,17 @@ forge exits 1 when a contract exceeds EIP-170's runtime size limit, and prints t
 contract is a row of the table, with a negative margin, so the run succeeds. Any other error fails it.
 """
 
+import logging
 import os
 import shlex
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 
+from bao_base import log
 from bao_base.forge_test_runs import verbosity
+
+LOGGER = logging.getLogger("bao_base.forge_sizes")
 
 BUILD = "out/_sizes"
 CACHE = "cache/_sizes"
@@ -46,14 +50,19 @@ def command(environ: Mapping[str, str], arguments: Sequence[str]) -> list[str]:
     ]
 
 
+@log.entry_point
 def main(arguments: Sequence[str] | None = None) -> int:
     """Make the sizes build with the caller's `arguments`, by default the command line's; 0 when forge succeeds or
-    its only error is a contract over the size limit, else forge's exit status."""
+    its only error is a contract over the size limit, else forge's exit status. What forge writes on standard error
+    is the further lines of a warning, or of an error when the run fails."""
     forge = command(os.environ, sys.argv[1:] if arguments is None else arguments)
-    print("+ " + shlex.join(forge), file=sys.stderr, flush=True)
+    LOGGER.info("+ " + shlex.join(forge))
     finished = subprocess.run(forge, stderr=subprocess.PIPE, text=True, check=False)
-    sys.stderr.write(finished.stderr)
     errors = [line for line in finished.stderr.splitlines() if line.startswith("Error")]
-    if finished.returncode != 0 and errors == [_OVER_THE_SIZE_LIMIT]:
-        return 0
-    return finished.returncode
+    failed = finished.returncode != 0 and errors != [_OVER_THE_SIZE_LIMIT]
+    if failed or finished.stderr:
+        LOGGER.log(
+            logging.ERROR if failed else logging.WARNING,
+            "\n".join([f"forge build exited {finished.returncode}", *finished.stderr.splitlines()]),
+        )
+    return finished.returncode if failed else 0

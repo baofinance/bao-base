@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 from bao_base import log
@@ -42,10 +41,8 @@ def is_replayable(command: str) -> bool:
     return command.startswith("yarn ") or RUN_INVOCATION.search(command) is not None
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    # Each line is shown before the step after it writes its own output to the same stream.
-    sys.stdout.reconfigure(line_buffering=True)
-    log.configure(os.environ, sys.stderr)
     parser = argparse.ArgumentParser(prog="CI", description=__doc__.partition("\n")[0])
     parser.add_argument(
         "action", nargs="?", help="one folder of bao-base's .github/actions; without it, each one the workflows use"
@@ -133,8 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     for action, workflows in actions.items():
         if resuming and action in completed:
             continue
-        print()
-        print(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
+        LOGGER.info(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
 
         action_yml = actions_dir / action / "action.yml"
         if not action_yml.is_file():
@@ -173,17 +169,16 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             start = stopped_step
             if arguments.skip:
-                print(f"Skipping {action} step {start + 1} of {len(steps)}: {steps[start]}")
+                LOGGER.info(f"Skipping {action} step {start + 1} of {len(steps)}: {steps[start]}")
                 start += 1
             else:
-                print(f"Retrying from {action} step {start + 1} of {len(steps)}: {steps[start]}")
+                LOGGER.info(f"Retrying from {action} step {start + 1} of {len(steps)}: {steps[start]}")
 
         for index in range(start, len(steps)):
             command = steps[index]
-            print()
-            print(f"=== {action} [{index + 1}/{len(steps)}] {command} ===")
+            LOGGER.info(f"=== {action} [{index + 1}/{len(steps)}] {command} ===")
             if arguments.debug:
-                print("[debug] skipping execution")
+                LOGGER.debug("skipping execution")
                 continue
             # The step to resume at is recorded before the step runs. A run stops in three ways, and only a failing
             # step returns here: Ctrl-C stops this process along with the step, and a machine that goes away runs
@@ -218,8 +213,5 @@ def main(argv: list[str] | None = None) -> int:
         state_file.unlink(missing_ok=True)
 
     if skipped:
-        print()
-        print(f"=== commands not executed (add '{MARKER}' above to run) ===")
-        for command in skipped:
-            print(f"  {command}")
+        LOGGER.info("\n".join([f"=== commands not executed (add '{MARKER}' above to run) ===", *skipped]))
     return 0

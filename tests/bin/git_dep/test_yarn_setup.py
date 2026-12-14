@@ -114,7 +114,8 @@ def test_setup_brings_the_repositorys_own_environment_up_to_date(world, uv):
         "VIRTUAL_ENV": None,
         "alias": "!lib/bao-base/bin/git-dep",
     }
-    assert printed(done) == [*WRITING_THE_SETTINGS, "$ uv sync --locked"]
+    assert printed(done) == WRITING_THE_SETTINGS
+    assert done.stderr.splitlines() == ["INFO  $ uv sync --locked"]
 
 
 def test_setup_runs_no_uv_where_the_repository_has_no_environment_of_its_own(world, uv):
@@ -166,10 +167,12 @@ def test_setup_says_so_where_no_uv_was_handed_to_it(world, monkeypatch):
     stopped = typed(project, str(SETUP))
 
     assert stopped.returncode == 1
-    assert stopped.stderr.strip() == (
-        "setup: UV is not set, so there is no uv to run `uv sync --locked` with. "
+    error = stopped.stderr.splitlines()
+    assert error[0].startswith("ERROR "), stopped.stderr
+    assert error[1:] == [
+        "      UV is not set, so there is no uv to run `uv sync --locked` with. "
         "`yarn setup` starts this script through `run`, which sets it."
-    )
+    ]
     assert own_setting(project, "alias.dep") == "!lib/bao-base/bin/git-dep"
 
 

@@ -33,7 +33,10 @@ def test_test_long_and_CI_share_one_new_timestamped_log(bao_base):
     log = (bao_base.work / "tmp" / log_name).read_text()
     assert log.index("output of run test --fuzz-seed 1\n") < log.index("output of run CI\n")
     assert "output of run CI" in result.stdout
-    assert log.rstrip().endswith("=== CI-long: test-long exit 0, CI exit 0 ===")
+    # the run's own messages are logged, to the console's standard error and to the log
+    assert f"INFO  === CI-long logging to tmp/{log_name} ===" in result.stderr.splitlines()
+    assert log.splitlines()[0] == f"INFO  === CI-long logging to tmp/{log_name} ==="
+    assert log.splitlines()[-1] == "INFO  === CI-long: test-long exit 0, CI exit 0 ==="
 
 
 def test_test_long_output_is_logged_once(bao_base):
@@ -54,10 +57,14 @@ def test_CI_still_runs_when_test_long_fails_and_the_run_fails(bao_base):
     result = bao_base.run_script("CI-long", fail_seeds=["random"])
     assert len(bao_base.calls("CI")) == 1
     assert result.returncode == 1
-    assert "=== CI-long: test-long exit 1, CI exit 0 ===" in result.stdout
+    # the verdict is an error, the last record on the console and in the log
+    assert result.stderr.splitlines()[-2].startswith("ERROR "), result.stderr
+    assert result.stderr.splitlines()[-1] == "      CI-long: test-long exit 1, CI exit 0"
+    (log_name,) = bao_base.logs()
+    assert (bao_base.work / "tmp" / log_name).read_text().splitlines()[-1] == "      CI-long: test-long exit 1, CI exit 0"
 
 
 def test_a_CI_failure_fails_the_run(bao_base):
     result = bao_base.run_script("CI-long", fail_commands=["CI"])
     assert result.returncode == 1
-    assert "=== CI-long: test-long exit 0, CI exit 1 ===" in result.stdout
+    assert result.stderr.splitlines()[-1] == "      CI-long: test-long exit 0, CI exit 1"

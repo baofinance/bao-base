@@ -23,14 +23,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
-import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from bao_base import state_findings
+from bao_base import log, state_findings
+
+LOGGER = logging.getLogger("bao_base.etherscan_report")
 
 # Each network's explorer, whose pages the report links
 EXPLORERS = {
@@ -194,6 +196,7 @@ def write(root: Path, network: str, salt: str, every: bool, fetch: Fetch, now: d
     return report
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="etherscan-report",
@@ -212,5 +215,5 @@ def main(argv: list[str] | None = None) -> None:
     try:
         report = write(root, arguments.network, arguments.salt, arguments.all, fetch, datetime.now(UTC))
     except (ReportRefused, state_findings.EtherscanRefused) as refused:
-        sys.exit(f"❌ {refused}")
-    print(f"📄 Report written to: {report}")
+        raise log.Failure(str(refused)) from refused
+    LOGGER.info(f"Report written to: {report}")

@@ -2,7 +2,7 @@ import re
 
 import pandas as pd
 
-from bao_base import forge_tables
+from bao_base import forge_tables, log
 
 # Paths to include in gas regression (prefix match)
 INCLUDE_PATHS = [
@@ -77,6 +77,7 @@ def toNamedDataFrame(input_data: str) -> tuple[pd.DataFrame, str] | None:
     return (df, file + ":" + contract)
 
 
+@log.entry_point
 def main() -> None:
     forge_tables.process(toNamedDataFrame, floatfmt=".3e", intfmt="")
 

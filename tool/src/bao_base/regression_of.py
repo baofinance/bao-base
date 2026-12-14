@@ -19,29 +19,27 @@ The inner command runs as a subprocess, through `run`: it can be any tool, a bas
 `exit` ends only its own process.
 """
 
+import argparse
 import importlib.util
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE, ratchet
+from bao_base import BAO_BASE, log, ratchet
+
+LOGGER = logging.getLogger("bao_base.regression_of")
 
 
-def _info1(message: str) -> None:
-    """A progress line shown only at raised verbosity, mirroring the bash `info1` (INFO level 1)."""
-    if int(os.environ.get("BAO_BASE_VERBOSITY") or "0") >= 1:
-        sys.stderr.write(message + "\n")
-
-
+@log.entry_point
 def main():
-    args = sys.argv[1:]
-    if not args:
-        sys.stderr.write(f"usage: {Path(sys.argv[0]).name} <type> [args...]\n")
-        return 2
-
-    regression_type = args[0]
-    extra_args = args[1:]
+    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser.add_argument("type", help="the run whose metric is checked: gas, coverage, sizes, ...")
+    parser.add_argument("arguments", nargs=argparse.REMAINDER, help="the run's own arguments, flags included")
+    parsed = parser.parse_args()
+    regression_type = parsed.type
+    extra_args = parsed.arguments
     regression_dir = Path("regression")
     regression_dir.mkdir(parents=True, exist_ok=True)
     regression_file = regression_dir / f"{regression_type}.txt"
@@ -53,13 +51,12 @@ def main():
     try:
         baseline = ratchet.resolve(str(regression_file))
     except ratchet.BaselineMissing as missing:
-        sys.stderr.write(f"{missing}\n")
-        return 1
+        raise log.Failure(str(missing)) from missing
 
     # Run `<type> [args...]` via the dispatcher, teeing its output to the log AND the console (the
     # developer reads it live). A subprocess, not sourced - see the module note.
-    _info1(f"generating regression for {regression_type}...")
-    with open(generated_log, "w", encoding="utf-8") as log:
+    LOGGER.log(log.INFO1, f"generating regression for {regression_type}...")
+    with open(generated_log, "w", encoding="utf-8") as copy:
         process = subprocess.Popen(
             [os.environ.get("BAO_BASE_DIR", str(BAO_BASE)) + "/run", regression_type, *extra_args],
             stdout=subprocess.PIPE,
@@ -68,13 +65,12 @@ def main():
         )
         for line in process.stdout:
             sys.stdout.write(line)
-            log.write(line)
+            copy.write(line)
         run_status = process.wait()
     if run_status != 0:
-        sys.stderr.write(
-            f"{regression_type} failed (exit code {run_status}). Fix the failing tests before running regression.\n"
+        raise log.Failure(
+            f"{regression_type} failed (exit code {run_status}). Fix the failing tests before running regression."
         )
-        return 1
 
     # Extract the type's metric. The module `bao_base.extract_<type>` reads the log on stdin and writes the
     # extracted values on stdout (one CLI contract for every type); a type with no extract module uses the
@@ -87,19 +83,17 @@ def main():
             [sys.executable, "-m", extract_module], input=log_text, capture_output=True, text=True
         )
         if extraction.returncode != 0:
-            sys.stderr.write(extraction.stderr)
-            sys.stderr.write(
+            raise log.Failure(
                 f"extract-{regression_type} failed (exit {extraction.returncode}). "
-                f"Fix the extract before running regression.\n"
+                f"Fix the extract before running regression.\n{extraction.stderr.rstrip()}"
             )
-            return extraction.returncode
         extracted = extraction.stdout
     else:
         extracted = log_text
 
     # Compare against the baseline and update the file only on a change. gas has a compare module
     # (tolerance/ratchet); coverage and sizes have none, so any difference is a change.
-    _info1(f"checking {regression_type} against {regression_file}...")
+    LOGGER.log(log.INFO1, f"checking {regression_type} against {regression_file}...")
     compare_module = f"bao_base.compare_{module_name}"
     try:
         verdict = ratchet.apply(
@@ -109,19 +103,17 @@ def main():
             compare_module if importlib.util.find_spec(compare_module) is not None else None,
         )
     except ratchet.CompareFailed as failure:
-        sys.stderr.write(failure.report)
-        sys.stderr.write(
+        raise log.Failure(
             f"compare-{regression_type} failed (exit {failure.code}). Fix the merge before running regression.\n"
-        )
-        return failure.code
+            f"{failure.report.rstrip()}"
+        ) from failure
 
     if verdict.changed:
-        sys.stderr.write(
-            f"The regression file {regression_file} changed:\n{verdict.report}\n\n"
-            f"Review and commit {regression_file} if the change is expected, or fix the cause.\n"
+        raise log.Failure(
+            f"The regression file {regression_file} changed. Review and commit it if the change is expected, or fix "
+            f"the cause.\n{verdict.report.rstrip()}"
         )
-        return 1
-    sys.stderr.write(f"No changes detected in {regression_file}\n")
+    LOGGER.info(f"No changes detected in {regression_file}")
     return 0
 
 

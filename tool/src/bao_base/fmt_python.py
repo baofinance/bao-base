@@ -14,9 +14,10 @@ returned, so an unformatted file fails a `--check` run.
 
 import sys
 
-from bao_base import ruff_runner
+from bao_base import log, ruff_runner
 
 
+@log.entry_point
 def main():
     args = sys.argv[1:]
     paths = [arg for arg in args if not arg.startswith("-")] or ruff_runner.default_paths()

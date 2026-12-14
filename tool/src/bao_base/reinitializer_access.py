@@ -27,6 +27,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from bao_base import log
 from bao_base.solidity_source import without_comments
 
 # The folder whose contracts are read.
@@ -74,6 +75,7 @@ def violations(root: Path) -> list[Violation]:
     return found
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
     """Name each reinitializer with no access check, in the repository the command is run in. `argv` is by default
     the command line's arguments."""

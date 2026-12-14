@@ -16,16 +16,20 @@ FOUNDRY_FUZZ_RUNS does not reach invariant tests, which take FOUNDRY_INVARIANT_R
 """
 
 import argparse
+import logging
 import os
 import secrets
 import sys
 from pathlib import Path
 
-from bao_base import logged_run
+from bao_base import log, logged_run
+
+LOGGER = logging.getLogger("bao_base.test_long")
 
 DEFAULT_FUZZ_RUNS = "5000"
 
 
+@log.entry_point
 def main():
     # allow_abbrev=False: forge's own flags pass through untouched, rather than being taken for an
     # abbreviation of --log-file
@@ -33,25 +37,25 @@ def main():
     parser.add_argument("--log-file", type=Path, help="append to this log instead of creating a new one")
     options, forge_args = parser.parse_known_args()
 
-    log = options.log_file or logged_run.timestamped_log("test-long")
+    log_file = options.log_file or logged_run.timestamped_log("test-long")
+    log.copy_to_file(os.environ, log_file)
     fuzz_runs = os.environ.get("FOUNDRY_FUZZ_RUNS", DEFAULT_FUZZ_RUNS)
     env = {**os.environ, "FOUNDRY_FUZZ_RUNS": fuzz_runs}
     # absolute: inside bao-base BAO_BASE_DIR is ".", and pathlib renders "./run" as a bare "run", which
     # PATH lookup hands to the `run` yarn puts there (`yarn run`)
     run = Path(os.environ["BAO_BASE_DIR"]).resolve() / "run"
 
-    logged_run.announce(f"=== test-long logging to {log} ===", log)
+    LOGGER.info(f"=== test-long logging to {log_file} ===")
     failed = []
     for seed in [1, secrets.randbits(32), secrets.randbits(32)]:
-        logged_run.announce(f"=== test-long --fuzz-seed {seed}, {fuzz_runs} fuzz runs ===", log)
-        status = logged_run.run_logged([str(run), "test", "--fuzz-seed", str(seed), *forge_args], log, env)
+        LOGGER.info(f"=== test-long --fuzz-seed {seed}, {fuzz_runs} fuzz runs ===")
+        status = logged_run.run_logged([str(run), "test", "--fuzz-seed", str(seed), *forge_args], log_file, env)
         if status != 0:
             failed.append(str(seed))
 
     if failed:
-        logged_run.announce(f"=== test-long FAILED for --fuzz-seed: {' '.join(failed)} ===", log)
-        return 1
-    logged_run.announce("=== test-long passed for every seed ===", log)
+        raise log.Failure(f"test-long failed for --fuzz-seed: {' '.join(failed)}")
+    LOGGER.info("=== test-long passed for every seed ===")
     return 0
 
 

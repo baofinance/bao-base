@@ -17,7 +17,7 @@ the same suite measured 13.51s and 15.53s CPU across two runs while its wall tim
 import re
 import sys
 
-from bao_base import duration_format
+from bao_base import duration_format, log
 
 # Both code points render as "µ" and which one appears depends on the emitter, so accept either;
 # forge itself writes U+00B5 MICRO SIGN. Spelled as escapes because the two are indistinguishable
@@ -65,6 +65,7 @@ def render(suites: list[tuple[str, float]]) -> str:
     return duration_format.suite_table(milliseconds, DISPLAY_DECIMALS) + "\n"
 
 
+@log.entry_point
 def main() -> None:
     # The logs carry "µs", so decode and encode explicitly rather than inheriting a locale that
     # might not be UTF-8.

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd  # type: ignore[reportMissingImports]
 
-from bao_base import forge_tables
+from bao_base import forge_tables, log
 from bao_base.forge_sizes import BUILD
 
 GAS_PER_BYTE = 200
@@ -111,6 +111,7 @@ def toNamedDataFrame(input_data: str) -> tuple[pd.DataFrame, str]:
     return df, ""
 
 
+@log.entry_point
 def main() -> None:
     forge_tables.process(toNamedDataFrame, floatfmt=".2f", intfmt=",")
 

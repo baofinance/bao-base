@@ -24,10 +24,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+
+from bao_base import log
 
 # a batch file's name, as run-script writes it: the script, the run's time, and a suffix naming the batch and its signer
 _BATCH_FILE = re.compile(r"(?P<script>.+?)_(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)(?:_.+)?\.json")
@@ -183,7 +184,7 @@ def _rpc(node: str, method: str, *parameters: str) -> object:
     command = ["cast", "rpc", method, *parameters, "--rpc-url", node]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ {' '.join(command)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
+        raise log.Failure(f"{' '.join(command)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return json.loads(done.stdout)
 
 
@@ -211,7 +212,7 @@ def block_transactions(node: str, block: int) -> list[dict]:
     """The transactions of block `block` on `node`, in full. A block the node does not hold stops the run."""
     found = _rpc(node, "eth_getBlockByNumber", hex(block), "true")
     if found is None:
-        sys.exit(f"❌ {node} holds no block {block}")
+        raise log.Failure(f"{node} holds no block {block}")
     return found["transactions"]  # type: ignore[index]
 
 

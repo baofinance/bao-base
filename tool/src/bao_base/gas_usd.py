@@ -51,10 +51,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import shlex
 import subprocess
-import sys
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Context, Decimal
@@ -63,9 +63,11 @@ from pathlib import Path
 
 import tabulate
 
-from bao_base import columns, compare
+from bao_base import columns, compare, log
 from bao_base.forge_test_runs import GAS_BUILD
 from bao_base.provider_failures import reads_as_the_providers
+
+LOGGER = logging.getLogger("bao_base.gas_usd")
 
 _GAS_REPORT = Path("regression/gas.txt")
 # the state mutabilities of a function a transaction pays to run
@@ -82,20 +84,16 @@ _WEI_PER_ETH = 10**18
 _FOUR_FIGURES = Context(prec=4)
 
 
-class _ChainReadFailed(Exception):
-    """A read of the chain that did not answer, in words naming the read."""
-
-
 def _cast(*arguments: str) -> str:
     """What `cast <arguments> --rpc-url mainnet` printed; run once more when its failure reads as the
-    provider's. Raises `_ChainReadFailed` naming the command and cast's words when it did not answer."""
+    provider's. Raises a Failure naming the command and cast's words when it did not answer."""
     command = ["cast", *arguments, "--rpc-url", "mainnet"]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode != 0 and reads_as_the_providers(done.stderr):
-        print(f"`{shlex.join(command)}`: {done.stderr.strip()}; running it once more", file=sys.stderr, flush=True)
+        LOGGER.warning(f"`{shlex.join(command)}`: {done.stderr.strip()}; running it once more")
         done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise _ChainReadFailed(f"`{shlex.join(command)}` failed: {done.stderr.strip()}")
+        raise log.Failure(f"`{shlex.join(command)}` failed: {done.stderr.strip()}")
     return done.stdout.strip()
 
 
@@ -131,13 +129,13 @@ def _time(timestamp: int) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
+@log.entry_point
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Print gas.txt's functions that change state in dollars; 0, or 1 when gas.txt or a contract's build file
-    is missing or a chain read did not answer. `arguments` are by default the command line's."""
+    """Print gas.txt's functions that change state in dollars; 0, or a Failure when gas.txt or a contract's build
+    file is missing or a chain read did not answer. `arguments` are by default the command line's."""
     argparse.ArgumentParser(prog="gas-usd", description=(__doc__ or "").splitlines()[0]).parse_args(arguments)
     if not _GAS_REPORT.is_file():
-        print(f"no {_GAS_REPORT} in {Path.cwd()}: `yarn gas` writes it", file=sys.stderr)
-        return 1
+        raise log.Failure(f"no {_GAS_REPORT} in {Path.cwd()}: `yarn gas` writes it")
     # each deployed contract's functions that change state, with their gas, and what is left out
     changing: dict[str, dict[str, int]] = {}
     views = 0
@@ -154,12 +152,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
             if json.loads(build.read_text())["metadata"]["settings"]["compilationTarget"] == {path: name}
         ]
         if len(builds) != 1:
-            print(
+            raise log.Failure(
                 f"{contract}: {len(builds)} build files in {GAS_BUILD} compiled from {path}, not one; `yarn gas` "
-                "builds it",
-                file=sys.stderr,
+                "builds it"
             )
-            return 1
         abi = [entry for entry in json.loads(builds[0].read_text())["abi"] if entry["type"] == "function"]
         changing[contract] = {}
         for function, gas in functions.items():
@@ -175,34 +171,30 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 changing[contract][function] = int(gas)
             else:
                 views += 1
-    try:
-        block = int(_cast("block-number"))
-        timestamp = int(_cast("block", str(block), "--field", "timestamp"))
-        decimals = int(_cast("call", _ETH_USD_FEED, "decimals()(uint8)", "--block", str(block)))
-        # roundId, answer, startedAt, updatedAt, answeredInRound; cast follows a large value with its size, as
-        # in `243759790000 [2.437e11]`
-        latest = _cast(
-            "call", _ETH_USD_FEED, "latestRoundData()(uint80,int256,uint256,uint256,uint80)", "--block", str(block)
-        )
-        _, answer, _, updated_at, _ = (int(line.split()[0]) for line in latest.splitlines())
-        now = Fraction(int(_cast("gas-price")))
-        paid = 0
-        newest = block
-        while newest > block - _DAY_BLOCKS:
-            count = min(_FEE_HISTORY_BLOCKS, newest - (block - _DAY_BLOCKS))
-            history = json.loads(_cast("rpc", "eth_feeHistory", str(count), hex(newest), "[50]"))
-            if len(history["reward"]) != count:
-                raise _ChainReadFailed(
-                    f"eth_feeHistory returned {len(history['reward'])} blocks of the {count} asked for, ending "
-                    f"at block {newest}"
-                )
-            # baseFeePerGas holds one more than asked for: the base fee of the block after `newest`
-            paid += sum(int(fee, 16) for fee in history["baseFeePerGas"][:count])
-            paid += sum(int(reward[0], 16) for reward in history["reward"])
-            newest -= count
-    except _ChainReadFailed as failed:
-        print(failed, file=sys.stderr)
-        return 1
+    block = int(_cast("block-number"))
+    timestamp = int(_cast("block", str(block), "--field", "timestamp"))
+    decimals = int(_cast("call", _ETH_USD_FEED, "decimals()(uint8)", "--block", str(block)))
+    # roundId, answer, startedAt, updatedAt, answeredInRound; cast follows a large value with its size, as
+    # in `243759790000 [2.437e11]`
+    latest = _cast(
+        "call", _ETH_USD_FEED, "latestRoundData()(uint80,int256,uint256,uint256,uint80)", "--block", str(block)
+    )
+    _, answer, _, updated_at, _ = (int(line.split()[0]) for line in latest.splitlines())
+    now = Fraction(int(_cast("gas-price")))
+    paid = 0
+    newest = block
+    while newest > block - _DAY_BLOCKS:
+        count = min(_FEE_HISTORY_BLOCKS, newest - (block - _DAY_BLOCKS))
+        history = json.loads(_cast("rpc", "eth_feeHistory", str(count), hex(newest), "[50]"))
+        if len(history["reward"]) != count:
+            raise log.Failure(
+                f"eth_feeHistory returned {len(history['reward'])} blocks of the {count} asked for, ending "
+                f"at block {newest}"
+            )
+        # baseFeePerGas holds one more than asked for: the base fee of the block after `newest`
+        paid += sum(int(fee, 16) for fee in history["baseFeePerGas"][:count])
+        paid += sum(int(reward[0], 16) for reward in history["reward"])
+        newest -= count
     day = Fraction(paid, _DAY_BLOCKS)
     eth_usd = Fraction(answer, 10**decimals)
 

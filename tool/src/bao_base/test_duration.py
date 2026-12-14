@@ -14,9 +14,14 @@ tests dominate, and their cost moves with --fuzz-runs.
 
 import argparse
 import json
+import logging
 import re
 import subprocess
 import sys
+
+from bao_base import log
+
+LOGGER = logging.getLogger("bao_base.test_duration")
 
 # forge prints a duration as a run of magnitude-ordered parts, e.g. "1s 234ms 567µs".
 _UNIT_MS = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1e3, "m": 6e4, "h": 3.6e6}
@@ -36,7 +41,7 @@ def durations(suites):
     entirely reasonable, so say what came back rather than failing on the shape.
     """
     if not isinstance(suites, dict):
-        raise SystemExit(
+        raise log.Failure(
             "forge returned a gas report, not test results: --json replaces the test output with the "
             "gas report when --gas-report is passed, so there are no durations to read. Drop "
             "--gas-report - --isolate alone still carries the per-call instrumentation cost."
@@ -58,6 +63,7 @@ def durations(suites):
     return rows, failures, skipped
 
 
+@log.entry_point
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Report test durations, slowest first.")
     parser.add_argument("--top", type=int, default=25, help="how many of the slowest tests to list (default 25)")
@@ -70,15 +76,21 @@ def main(argv=None):
 
     try:
         suites = json.loads(completed.stdout)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as no_results:
         # No JSON means forge never got as far as running tests (a build failure, a bad argument).
-        sys.stderr.write(completed.stderr or completed.stdout)
-        return completed.returncode or 1
+        raise log.Failure(
+            "\n".join(
+                [
+                    f"forge test exited {completed.returncode} and printed no test results:",
+                    *(completed.stderr or completed.stdout).splitlines(),
+                ]
+            )
+        ) from no_results
 
     rows, failures, skipped = durations(suites)
 
     if not rows:
-        print("no tests ran")
+        LOGGER.info("no tests ran")
         return completed.returncode
 
     rows.sort(reverse=True)

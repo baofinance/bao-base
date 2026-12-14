@@ -27,6 +27,8 @@ import sys
 
 from rich.console import Console
 
+from bao_base import log
+
 _START_BROADCAST = re.compile(r"vm\.startBroadcast\s*\(")
 _STOP_BROADCAST = re.compile(r"vm\.stopBroadcast\s*\(")
 _SINGLE_SHOT_BROADCAST = re.compile(r"vm\.broadcast\s*\(")
@@ -136,6 +138,7 @@ def violations(source):
     return found
 
 
+@log.entry_point
 def main(argv=None):
     parser = argparse.ArgumentParser(description="reject config objects created inside a forge broadcast")
     parser.add_argument("roots", nargs="*", default=["src", "script", "test"], help="directories to scan")

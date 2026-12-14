@@ -2,6 +2,7 @@
 
 Shared by the long runs (CI-long, test-long), which are left going overnight and read the next
 morning: the console shows the run as it happens, and the log keeps it once the terminal is gone.
+A long run's own messages reach the same log through `log.copy_to_file`.
 """
 
 import subprocess
@@ -16,27 +17,20 @@ def timestamped_log(name: str) -> Path:
     A second run started in the same second finds the file already there and raises rather than
     writing over the first run's record.
     """
-    log = Path("tmp") / f"{name}-{datetime.now():%Y%m%d-%H%M%S}.log"
-    log.parent.mkdir(exist_ok=True)
-    log.touch(exist_ok=False)
-    return log
+    log_file = Path("tmp") / f"{name}-{datetime.now():%Y%m%d-%H%M%S}.log"
+    log_file.parent.mkdir(exist_ok=True)
+    log_file.touch(exist_ok=False)
+    return log_file
 
 
-def announce(message: str, log: Path) -> None:
-    """Print a line of the run's own narration, and append it to the log."""
-    print(message, flush=True)
-    with open(log, "a", encoding="utf-8") as out:
-        out.write(message + "\n")
-
-
-def run_logged(command: list[str], log: Path, env: dict[str, str] | None = None) -> int:
-    """Run `command`, copying its stdout and stderr to the console and appending them to `log`.
+def run_logged(command: list[str], log_file: Path, env: dict[str, str] | None = None) -> int:
+    """Run `command`, copying its stdout and stderr to the console and appending them to `log_file`.
 
     Each line is flushed as it arrives, so a run that is still going - or that died part-way - can be
     read from the log. Returns the command's exit status.
     """
     with (
-        open(log, "a", encoding="utf-8") as out,
+        open(log_file, "a", encoding="utf-8") as out,
         subprocess.Popen(
             command,
             stdout=subprocess.PIPE,

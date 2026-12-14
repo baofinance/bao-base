@@ -119,16 +119,20 @@ def test_slithers_own_failure_is_the_runs_status(tmp_path):
 
 def test_a_parse_error_fails_a_run_slither_passed(tmp_path):
     # slither reports a source it cannot parse as an ERROR line, analyses what is left, and can exit 0: the run
-    # fails, and names the lines.
+    # fails, with one error whose further lines are slither's, written in the palette's colours alone.
     result, _, _ = run_slither(tmp_path, output="INFO:Slither:ok\nERROR:Slither:cannot parse A.sol\n")
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "ERROR:Slither:cannot parse A.sol" in result.stderr
+    error = result.stderr.splitlines()[1:]
+    assert error[0].startswith("ERROR "), result.stderr
+    assert error[-1] == "      ERROR:Slither:cannot parse A.sol"
+    assert "\x1b" not in result.stderr
 
 
 def test_a_clean_run_passes_and_shows_slithers_output(tmp_path):
-    # A run slither passes, with no ERROR line, passes, and slither's output is shown.
+    # A run slither passes, with no ERROR line, passes, and slither's output is shown, after its version.
     result, _, _ = run_slither(tmp_path, output="INFO:Slither:. analyzed (1 contracts), 0 result(s) found\n")
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "0 result(s) found" in result.stdout
+    assert result.stderr.splitlines() == ["INFO  slither v0.11.3"]

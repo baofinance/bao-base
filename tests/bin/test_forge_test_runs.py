@@ -1291,7 +1291,7 @@ def test_verify_batch_stops_when_the_execution_reverted(tmp_path):
         (["--network", "mainnet", "--local"], "❌ --block is required"),
         (["--local", "--block", "101"], "❌ --network is required"),
         (["--network", "mainnet", "--local", "--block", "latest"], "❌ --block takes a block number, not 'latest'"),
-        (["--network", "mainnet", "--local", "--block", "102"], "❌ local holds no block 102"),
+        (["--network", "mainnet", "--local", "--block", "102"], "local holds no block 102"),
     ],
 )
 def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_refused(tmp_path, arguments, refusal):
@@ -1305,7 +1305,8 @@ def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_ref
     )
 
     assert seen["status"] == 1
-    assert refusal in seen["stderr"].splitlines(), seen["stderr"]
+    # a refusal is a line of its own, or the text of an error record, indented under its level
+    assert refusal in [line.strip() for line in seen["stderr"].splitlines()], seen["stderr"]
     assert seen["calls"] == []
 
 

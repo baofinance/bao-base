@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import script_deploy
+from bao_base import log, script_deploy
 
 SCRIPT = "EmptyMarkets_SILVER_mainnet"
 RECORDED = datetime(2026, 12, 4, 10, 0, 30, tzinfo=timezone.utc)
@@ -188,11 +188,11 @@ def test_deployed_stops_at_a_deploy_whose_run_left_its_batches_pending(tmp_path,
     state = Path("deployments/mainnet/harbor_v1.state.json.pending")
     (tmp_path / state).write_text("{}")
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         script_deploy.deployed(SCRIPT, "mainnet", False)
 
-    lines = str(raised.value.code).splitlines()
-    assert lines[0].startswith(f"❌ {_record_path('1', RECORDED)}"), lines
+    lines = str(raised.value).splitlines()
+    assert lines[0].startswith(str(_record_path("1", RECORDED))), lines
     assert lines[1:] == [
         f"  mv {left} deployments/mainnet/batch/",
         f"  mv {state} deployments/mainnet/harbor_v1.state.json",
@@ -284,11 +284,11 @@ def test_deployed_stops_at_a_save_whose_files_differ_in_time(tmp_path, monkeypat
     (tmp_path / second).write_text(json.dumps({"createdAt": (built + 12) * 1000}))
     _stamped(monkeypatch, {built: 77, built + 12: 78})
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         script_deploy.deployed(SCRIPT, "mainnet", True)
 
     assert str(raised.value) == (
-        f"❌ the batches {SCRIPT} saved at 2026-12-04T10:00:30Z were built at different times: {first} at {built}, "
+        f"the batches {SCRIPT} saved at 2026-12-04T10:00:30Z were built at different times: {first} at {built}, "
         f"{second} at {built + 12}"
     )
 
@@ -299,9 +299,9 @@ def test_deployed_stops_at_a_save_no_block_is_stamped_with(tmp_path, monkeypatch
     (file,) = _saved(tmp_path, RECORDED, "SILVER@harbor_multisig")
     _stamped(monkeypatch, {})
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         script_deploy.deployed(SCRIPT, "mainnet", True)
 
     assert str(raised.value) == (
-        f"❌ no block of local is stamped {int(RECORDED.timestamp())}, the time {file} was built at (its createdAt)"
+        f"no block of local is stamped {int(RECORDED.timestamp())}, the time {file} was built at (its createdAt)"
     )

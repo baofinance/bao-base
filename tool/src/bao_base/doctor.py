@@ -67,15 +67,15 @@ def load_toml(path: Path) -> dict[str, Any]:
 
 def load_remappings(repo_root: Path) -> tuple[list[str], list[str]]:
     """Load and validate the remapping lists from foundry.toml (profile.default.remappings) and
-    wake.toml (compiler.solc.remappings). Exits with a clear message if a file or key is missing or a
-    list is malformed. Returns (foundry_remappings, wake_remappings)."""
+    wake.toml (compiler.solc.remappings). Raises a Failure naming the file or key that is missing or the
+    list that is malformed. Returns (foundry_remappings, wake_remappings)."""
     foundry_path = repo_root / "foundry.toml"
     wake_path = repo_root / "wake.toml"
 
     missing = [path for path in (foundry_path, wake_path) if not path.is_file()]
     if missing:
         readable = ", ".join(path.name for path in missing)
-        raise SystemExit(f"Missing config file(s): {readable}.")
+        raise log.Failure(f"Missing config file(s): {readable}.")
 
     foundry_data = load_toml(foundry_path)
     wake_data = load_toml(wake_path)
@@ -83,26 +83,26 @@ def load_remappings(repo_root: Path) -> tuple[list[str], list[str]]:
     try:
         foundry_remappings = foundry_data["profile"]["default"]["remappings"]
     except KeyError as exc:
-        raise SystemExit("foundry.toml does not define profile.default.remappings.") from exc
+        raise log.Failure("foundry.toml does not define profile.default.remappings.") from exc
 
     try:
         wake_remappings = wake_data["compiler"]["solc"]["remappings"]
     except KeyError as exc:
-        raise SystemExit("wake.toml does not define compiler.solc.remappings.") from exc
+        raise log.Failure("wake.toml does not define compiler.solc.remappings.") from exc
 
     if not isinstance(foundry_remappings, list):
-        raise SystemExit("profile.default.remappings in foundry.toml is not a list.")
+        raise log.Failure("profile.default.remappings in foundry.toml is not a list.")
     if not isinstance(wake_remappings, list):
-        raise SystemExit("compiler.solc.remappings in wake.toml is not a list.")
+        raise log.Failure("compiler.solc.remappings in wake.toml is not a list.")
 
     foundry_items = cast(list[Any], foundry_remappings)
     for item in foundry_items:
         if not isinstance(item, str):
-            raise SystemExit("profile.default.remappings in foundry.toml must contain only strings.")
+            raise log.Failure("profile.default.remappings in foundry.toml must contain only strings.")
     wake_items = cast(list[Any], wake_remappings)
     for item in wake_items:
         if not isinstance(item, str):
-            raise SystemExit("compiler.solc.remappings in wake.toml must contain only strings.")
+            raise log.Failure("compiler.solc.remappings in wake.toml must contain only strings.")
 
     return cast(list[str], foundry_items), cast(list[str], wake_items)
 
@@ -2113,11 +2113,9 @@ def main() -> None:
         # run from where doctor was typed.
         found = root_project(arguments.root, typed)
         if isinstance(found, str):
-            print(f"Stopped: {found}")
-            raise SystemExit(1)
+            raise log.Failure(found)
         if found.not_checked_out is not None:
-            print(f"Stopped: {found.not_checked_out}")
-            raise SystemExit(1)
+            raise log.Failure(found.not_checked_out)
         print(f"in {found.shown}:")
         repo_root = found.folder
     foundry_remappings, wake_remappings = load_remappings(repo_root)

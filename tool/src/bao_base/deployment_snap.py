@@ -41,12 +41,11 @@ import json
 import os
 import re
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, log
 
 # The forge script that reads, and the signature of its entry point: the fork, the block, the listing's path, the
 # prefix, the known addresses, the path it writes its readings to.
@@ -105,7 +104,7 @@ def view_lines(contract_type: str, abi: list[dict], method_identifiers: dict[str
     lines = []
     for signature, entry in listed_views(abi):
         if signature not in method_identifiers:
-            sys.exit(f"❌ forge inspect gives {contract_type} no selector for {signature}")
+            raise log.Failure(f"forge inspect gives {contract_type} no selector for {signature}")
         argument = "address" if entry["inputs"] else "none"
         selector = f"0x{method_identifiers[signature]}"
         lines.append("\t".join(["view", contract_type, signature, selector, argument, view_outputs(entry["outputs"])]))
@@ -245,14 +244,14 @@ def listing_lines(
     for state in states:
         for key, proxy in state.get("proxies", {}).items():
             if key in proxies:
-                sys.exit(f"❌ the proxy {key} is in more than one state file")
+                raise log.Failure(f"the proxy {key} is in more than one state file")
             proxies[key] = proxy["address"]
         for address, implementation in state.get("implementations", {}).items():
             contract_type = implementation["contractType"]
             _named_address, named = implementations.setdefault(address.lower(), (address, contract_type))
             if named != contract_type:
-                sys.exit(
-                    f"❌ the implementation {address} is a {named} in one state file and a {contract_type} in another"
+                raise log.Failure(
+                    f"the implementation {address} is a {named} in one state file and a {contract_type} in another"
                 )
     lines = [f"proxy\t{key}\t{address}" for key, address in proxies.items()]
     lines += [f"implementation\t{address}\t{contract_type}" for address, contract_type in implementations.values()]
@@ -261,7 +260,7 @@ def listing_lines(
     for contract_type in sorted(named | set(types)):
         inspected = inspect(contract_type)
         if inspected is None and contract_type not in named:
-            sys.exit(f"❌ --type {contract_type}: the build has no contract of that name")
+            raise log.Failure(f"--type {contract_type}: the build has no contract of that name")
         if inspected is None:
             absent.append(f"absent\t{contract_type}")
             continue
@@ -297,7 +296,7 @@ def forge_inspect(contract_type: str) -> Inspected | None:
             return None
         if done.returncode != 0:
             failure = done.stderr.strip() or f"forge exited {done.returncode}"
-            sys.exit(f"❌ forge inspect {contract_type} {field} failed: {failure}")
+            raise log.Failure(f"forge inspect {contract_type} {field} failed: {failure}")
         printed.append(json.loads(done.stdout))
     abi, method_identifiers, layout = printed
     return abi, method_identifiers, layout
@@ -307,7 +306,7 @@ def _cast(arguments: list[str], failure: str) -> str:
     """What `cast <arguments>` printed. A cast that fails stops the snap, with `failure` and cast's own error."""
     done = subprocess.run(["cast", *arguments], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ {failure}: {done.stderr.strip() or f'cast exited {done.returncode}'}")
+        raise log.Failure(f"{failure}: {done.stderr.strip() or f'cast exited {done.returncode}'}")
     return done.stdout.strip()
 
 
@@ -330,9 +329,10 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
     if not Path("foundry.toml").is_file():
-        sys.exit("❌ Run from project root")
+        raise log.Failure("Run from project root")
     arguments = _parse_arguments(argv)
     rpc = "local" if arguments.local else arguments.network
     block = arguments.block
@@ -356,9 +356,9 @@ def main(argv: list[str] | None = None) -> int:
     command += [str(listing_file), arguments.prefix, f"[{','.join(arguments.known)}]", str(unsorted)]
     done = subprocess.run(command, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ the read at block {block} failed: forge script exited {done.returncode}")
+        raise log.Failure(f"the read at block {block} failed: forge script exited {done.returncode}")
     if not unsorted.is_file():
-        sys.exit(f"❌ the read at block {block} wrote no readings to {unsorted}")
+        raise log.Failure(f"the read at block {block} wrote no readings to {unsorted}")
 
     snap = folder / f"{name}.tsv"
     snap.write_text("\n".join(sorted(line for line in unsorted.read_text().splitlines() if line)) + "\n")

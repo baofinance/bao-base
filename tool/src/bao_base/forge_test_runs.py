@@ -153,7 +153,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, script_deploy
+from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, log, script_deploy
 from bao_base.provider_failures import reads_as_the_providers
 
 # where the test run has forge write each test's result, and where the gas run builds, which gas_usd
@@ -711,26 +711,31 @@ def verify_batch(argv: Sequence[str]) -> Verified:
     return _verify(contract, environ, folder, state_files, arguments, execution)
 
 
+@log.entry_point
 def run_test() -> int:
     """`run test`: the test run, with the command line's arguments."""
     return main("test", sys.argv[1:])
 
 
+@log.entry_point
 def run_gas() -> int:
     """`run gas`: the gas run, with the command line's arguments."""
     return main("gas", sys.argv[1:])
 
 
+@log.entry_point
 def run_coverage() -> int:
     """`run coverage`: the coverage run, with the command line's arguments."""
     return main("coverage", sys.argv[1:])
 
 
+@log.entry_point
 def run_verify_script() -> int:
     """`run verify-script`: the checks of a script's deploy, with the command line's arguments."""
     return verify_script(sys.argv[1:]).status
 
 
+@log.entry_point
 def run_verify_batch() -> int:
     """`run verify-batch`: the checks of a batch, with the command line's arguments."""
     return verify_batch(sys.argv[1:]).status

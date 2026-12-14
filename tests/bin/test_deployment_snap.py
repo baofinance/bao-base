@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import deployment_snap
+from bao_base import deployment_snap, log
 
 TYPE = "Pool_v1"
 NAMESPACE_SLOT = 0x52C63247E1F47DB19D5CE0460030C497F067CA4CEBF71BA98EEADABE20BACE00
@@ -96,10 +96,10 @@ def test_outputs_are_listed_by_kind_or_raw_when_one_is_not_elementary():
 
 
 def test_a_view_forge_gives_no_selector_for_stops_the_listing():
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         deployment_snap.view_lines(TYPE, [function("totalSupply", outputs=["uint256"])], {})
 
-    assert str(raised.value) == f"❌ forge inspect gives {TYPE} no selector for totalSupply()"
+    assert str(raised.value) == f"forge inspect gives {TYPE} no selector for totalSupply()"
 
 
 # ── storage ────────────────────────────────────────────────────────────────────────────────────────
@@ -480,17 +480,17 @@ def test_a_type_named_by_the_caller_is_listed_with_no_proxy():
 
 
 def test_a_type_named_by_the_caller_the_build_lacks_stops_the_listing():
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         deployment_snap.listing_lines([HARBOR_STATE], inspected, ["Missing_v1"])
 
-    assert str(raised.value) == "❌ --type Missing_v1: the build has no contract of that name"
+    assert str(raised.value) == "--type Missing_v1: the build has no contract of that name"
 
 
 def test_a_proxy_key_in_two_state_files_stops_the_listing():
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         deployment_snap.listing_lines([HARBOR_STATE, HARBOR_STATE], inspected)
 
-    assert str(raised.value) == "❌ the proxy GOLD::pool is in more than one state file"
+    assert str(raised.value) == "the proxy GOLD::pool is in more than one state file"
 
 
 # Each address the state files name, for a check's approval to propose: a proxy by its key; an implementation by its
@@ -516,10 +516,10 @@ def test_the_state_files_name_each_proxy_by_its_key_and_each_implementation_by_i
 
 def test_an_implementation_two_state_files_name_differently_stops_the_listing():
     renamed = {"implementations": {OLD: {"contractSource": "@harbor/Other.sol", "contractType": "Other_v1"}}}
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         deployment_snap.listing_lines([HARBOR_STATE, renamed], inspected)
 
-    assert str(raised.value) == f"❌ the implementation {OLD} is a Pool_v0 in one state file and a Other_v1 in another"
+    assert str(raised.value) == f"the implementation {OLD} is a Pool_v0 in one state file and a Other_v1 in another"
 
 
 # ── main ───────────────────────────────────────────────────────────────────────────────────────────
@@ -638,26 +638,30 @@ def test_a_local_snap_reads_the_local_node(project, tmp_path, monkeypatch):
     assert (tmp_path / "tmp/snap/GOLD_mainnet_local_26476880.tsv").is_file()
 
 
-def test_a_failed_read_stops_the_snap_before_the_file_is_written(project, tmp_path, monkeypatch):
+def test_a_failed_read_stops_the_snap_before_the_file_is_written(project, tmp_path, monkeypatch, capsys):
     project.script_fails = True
-    with pytest.raises(SystemExit) as raised:
-        _snap(monkeypatch, "--network", "mainnet", "--prefix", "GOLD::", *STATES)
 
-    assert str(raised.value) == "❌ the read at block 26476880 failed: forge script exited 1"
+    assert _snap(monkeypatch, "--network", "mainnet", "--prefix", "GOLD::", *STATES) == 1
+
+    error = capsys.readouterr().err.splitlines()
+    assert error[0].startswith("ERROR "), error
+    assert error[1:] == ["      the read at block 26476880 failed: forge script exited 1"]
     assert not (tmp_path / "tmp/snap/GOLD_mainnet_26476880.tsv").exists()
 
 
-def test_a_failed_inspect_stops_the_snap_with_forge_s_error(project, monkeypatch):
+def test_a_failed_inspect_stops_the_snap_with_forge_s_error(project, monkeypatch, capsys):
     def failing(command, **kwargs):
         if command[:2] == ["forge", "inspect"]:
             return _Completed(returncode=1, stderr="Error: Compiler run failed\n")
         return project.run(command, **kwargs)
 
     monkeypatch.setattr(deployment_snap.subprocess, "run", failing)
-    with pytest.raises(SystemExit) as raised:
-        _snap(monkeypatch, "--network", "mainnet", "--prefix", "GOLD::", *STATES)
 
-    assert str(raised.value) == "❌ forge inspect Pauser_v1 abi failed: Error: Compiler run failed"
+    assert _snap(monkeypatch, "--network", "mainnet", "--prefix", "GOLD::", *STATES) == 1
+
+    error = capsys.readouterr().err.splitlines()
+    assert error[0].startswith("ERROR "), error
+    assert error[1:] == ["      forge inspect Pauser_v1 abi failed: Error: Compiler run failed"]
 
 
 def test_the_script_the_snap_runs_is_bao_base_s(project, monkeypatch):

@@ -66,6 +66,14 @@ def run_regression_of(base: pathlib.Path, regression_type: str, log: str, exit_c
     )
 
 
+def _one_error(stderr: str) -> list[str]:
+    """The lines of the one error record `stderr` holds, without their indentation; fails when it holds more."""
+    first, *further = stderr.splitlines()
+    assert first.startswith("ERROR "), stderr
+    assert all(line.startswith("      ") for line in further), stderr
+    return [line[6:] for line in further]
+
+
 # ── gas: the compare-script (tolerance/ratchet) path ─────────────────────────
 
 
@@ -96,10 +104,11 @@ def test_gas_no_change_holds_and_leaves_the_working_copy_untouched():
         result = run_regression_of(base, "gas", GAS_LOG)
         assert result.returncode == 0
         assert "# uncommitted edit" in recorded.read_text()
-        assert "No changes detected" in result.stderr
+        assert result.stderr.splitlines() == ["INFO  No changes detected in regression/gas.txt"]
 
 
 def test_gas_change_is_written_and_reported():
+    # The change is one error: what changed, then the merge's report.
     with tempfile.TemporaryDirectory() as directory:
         base = pathlib.Path(directory)
         _init_repo(base)
@@ -109,7 +118,12 @@ def test_gas_change_is_written_and_reported():
 
         result = run_regression_of(base, "gas", GAS_LOG_REGRESSED)
         assert result.returncode == 1
-        assert "changed" in result.stderr
+        error = _one_error(result.stderr)
+        assert error[0] == (
+            "The regression file regression/gas.txt changed. Review and commit it if the change is expected, or fix "
+            "the cause."
+        )
+        assert any("mintPeggedToken" in line for line in error[1:]), result.stderr
         assert "200000" in (base / "regression" / "gas.txt").read_text()
 
 
@@ -138,17 +152,47 @@ def test_run_failure_is_reported_and_stops_before_writing():
         _init_repo(base)
         result = run_regression_of(base, "gas", GAS_LOG, exit_code=3)
         assert result.returncode == 1
-        assert "gas failed (exit code 3)" in result.stderr
+        assert _one_error(result.stderr) == [
+            "gas failed (exit code 3). Fix the failing tests before running regression."
+        ]
         assert not (base / "regression" / "gas.txt").exists()
 
 
 def test_extract_failure_is_reported():
+    # One error: what failed, then the extract's own standard error.
     with tempfile.TemporaryDirectory() as directory:
         base = pathlib.Path(directory)
         _init_repo(base)
         result = run_regression_of(base, "gas", MALFORMED_GAS_LOG)
-        assert result.returncode != 0
-        assert "extract-gas failed" in result.stderr
+        assert result.returncode == 1
+        error = _one_error(result.stderr)
+        assert error[0].startswith("extract-gas failed (exit 1)"), result.stderr
+        assert any(line.startswith("Traceback") for line in error[1:]), result.stderr
+
+
+def test_a_run_naming_no_type_is_refused_with_the_usage():
+    result = subprocess.run([str(REGRESSION_OF)], capture_output=True, text=True)
+    assert result.returncode == 2
+    assert result.stderr.startswith("usage: bao-regression-of "), result.stderr
+    assert "the following arguments are required: type" in result.stderr
+
+
+def test_the_arguments_after_the_type_reach_the_run_flags_included():
+    # forge's flags follow the type, and are the run's, not regression-of's.
+    with tempfile.TemporaryDirectory() as directory:
+        base = pathlib.Path(directory)
+        _init_repo(base)
+        stub = base / "run"
+        stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$0.argv"\n')
+        stub.chmod(0o755)
+        subprocess.run(
+            [str(REGRESSION_OF), "faketype", "--no-match-contract", "X", "-vv"],
+            cwd=base,
+            env=dict(os.environ, BAO_BASE_DIR=str(base)),
+            capture_output=True,
+            text=True,
+        )
+        assert (base / "run.argv").read_text().splitlines() == ["faketype", "--no-match-contract", "X", "-vv"]
 
 
 # ── the fallback paths: no compare script (sizes), and no extract script either ──

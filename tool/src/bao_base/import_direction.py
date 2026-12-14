@@ -27,6 +27,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from bao_base import log
 from bao_base.solidity_source import without_comments
 
 # The folders whose imports are read, in the order they are reported.
@@ -104,6 +105,7 @@ def violations(root: Path, remappings: list[Remapping]) -> list[Violation]:
     return found
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
     """Name each import from `src/` or `script/` into a test folder, in the repository the command is run in.
     `argv` is by default the command line's arguments."""

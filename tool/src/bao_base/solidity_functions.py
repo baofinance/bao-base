@@ -34,6 +34,8 @@ import re
 import sys
 from pathlib import Path
 
+from bao_base import log
+
 
 def blank_comments_and_strings(src: str) -> str:
     """src with comments and string/char literals blanked (offsets + newlines preserved)."""
@@ -149,8 +151,8 @@ def resolve_link_placeholders(bytecode_hex: str, artifact_path: Path) -> tuple[s
     stray = re.search(r"[^0-9a-fA-F]", resolved)
     if stray is not None:
         context = resolved[max(0, stray.start() - 20):stray.start() + 20]
-        raise SystemExit(
-            f"solidity-functions: {artifact_path}: deployedBytecode is not hexadecimal at character "
+        raise log.Failure(
+            f"{artifact_path}: deployedBytecode is not hexadecimal at character "
             f"{stray.start()} ({stray.group()!r}), after replacing {count} library placeholder(s). "
             f"Surrounding text: {context!r}"
         )
@@ -214,6 +216,7 @@ def attribute_bytecode(funcs, artifact_path: Path):
     return func_bytes, overhead, total, links
 
 
+@log.entry_point
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
@@ -224,8 +227,7 @@ def main() -> int:
     args = ap.parse_args()
 
     if not args.file.is_file():
-        print(f"solidity-functions: not a file: {args.file}", file=sys.stderr)
-        return 1
+        raise log.Failure(f"not a file: {args.file}")
     src = args.file.read_text()
     funcs = find_functions(src)
     # --contract defaults to the file's stem (the conventional main contract, e.g. Foo.sol → Foo).
@@ -246,9 +248,7 @@ def main() -> int:
             # fall back: search out/ for the contract artifact
             matches = list(Path("out").glob(f"*/{contract}.json"))
             if not matches:
-                print(f"solidity-functions: no forge artifact for {contract}; run `forge build` first",
-                      file=sys.stderr)
-                return 1
+                raise log.Failure(f"no forge artifact for {contract}; run `forge build` first")
             artifact = matches[0]
         func_bytes, overhead, total, links = attribute_bytecode(funcs, artifact)
         rows = [(func_bytes[id(fn)], fn) for fn in funcs if keep(fn) and not fn["is_decl"]]

@@ -129,6 +129,23 @@ def test_configured_twice_each_message_is_written_once():
     assert written({}, (logging.INFO, "hello"), stream=stream) == "INFO  hello\n"
 
 
+def test_a_copy_to_a_file_holds_each_message_uncoloured_until_configured_again(tmp_path):
+    # A long run's log file holds the run's messages after what it held before, as the terminal shows them without
+    # the colour. Configuring again ends the copy.
+    copy = tmp_path / "run.log"
+    copy.write_text("written before\n")
+    stream = Terminal()
+    log.configure({}, stream)
+    log.copy_to_file({}, copy)
+
+    logging.getLogger("bao_base.subject").info("hello")
+    log.configure({}, io.StringIO())
+    logging.getLogger("bao_base.subject").info("after")
+
+    assert "\x1b" in stream.getvalue()
+    assert copy.read_text() == "written before\nINFO  hello\n"
+
+
 def _fails() -> None:
     raise log.Failure("the thing is broken\nwhat was seen")
 

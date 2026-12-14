@@ -3,7 +3,7 @@ import re
 
 import pandas as pd
 
-from bao_base import forge_tables
+from bao_base import forge_tables, log
 
 # What forge prints for a column with nothing to measure - a file with no branches, say. It is
 # neither covered nor uncovered, and forge's earlier "100.00% (0/0)" claimed full coverage of it.
@@ -113,6 +113,7 @@ def toNamedDataFrame(input_data: str) -> tuple[pd.DataFrame, str] | None:
     return df, ""
 
 
+@log.entry_point
 def main() -> None:
     forge_tables.process(toNamedDataFrame, floatfmt=".3e", intfmt=",")
 

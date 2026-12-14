@@ -46,6 +46,8 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from bao_base import log
+
 # the script printing the repo's fork-block registry, as one line of JSON in what forge's --json prints
 FORK_BLOCK_LISTING = Path("script") / "ForkBlocks.s.sol"
 DAY_BEGINS_AT = 6  # o'clock, local time
@@ -138,6 +140,7 @@ class _ArgumentParser(argparse.ArgumentParser):
         sys.exit(f"❌ {message}")
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> None:
     """Start anvil at the fork point `argv`, by default the command line's arguments, names, once the local state
     folder describes it. Returns only on a refusal, which exits."""

@@ -15,7 +15,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from bao_base import columns
+from bao_base import columns, log
 from bao_base.submodule_state import COOKBOOK_SHARED, Here, Mismatch, conflicting_dependencies
 
 # What ancestry established, always stated RELATIVE TO HERE and only ever on the other repository's
@@ -76,6 +76,7 @@ def report(found: list[Mismatch]) -> str:
     return "\n".join(lines)
 
 
+@log.entry_point
 def main() -> int:
     """Non-zero when anything disagrees. A mismatch is a defect, not a note: repositories sharing
     bao-base are meant to be on one version of each thing they share, and every finding is gone once the

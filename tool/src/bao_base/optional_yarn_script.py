@@ -15,9 +15,7 @@ It is a tool, not shell inside action.yml: shell inside a step runs only on GitH
 import argparse
 import json
 import logging
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 from bao_base import log
@@ -25,8 +23,8 @@ from bao_base import log
 LOGGER = logging.getLogger("bao_base.optional_yarn_script")
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    log.configure(os.environ, sys.stderr)
     parser = argparse.ArgumentParser(prog="optional-yarn-script", description=__doc__.partition("\n")[0])
     parser.add_argument("script_name", help="the package.json script to run, when the project defines it")
     parser.add_argument("--output-means-failure", action="store_true", help="fail when the script prints anything")
@@ -37,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     # reader looking for a key in a file that is not there.
     package_json = Path("package.json")
     if not package_json.is_file():
-        print(f"{name}: no package.json in {Path.cwd()}, so there is no optional '{name}' script to run")
+        LOGGER.info(f"{name}: no package.json in {Path.cwd()}, so there is no optional '{name}' script to run")
         return 0
     # A package.json that cannot be read is an error, never an absent script, which would report a broken project as
     # a healthy one with nothing to run.
@@ -47,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.error(f"package.json in {Path.cwd()} is not valid JSON: {error}")
         return 1
     if name not in scripts:
-        print(f"{name}: no '{name}' script in package.json, which is fine — it is an optional script")
+        LOGGER.info(f"{name}: no '{name}' script in package.json, which is fine — it is an optional script")
         return 0
 
     if not arguments.output_means_failure:
@@ -67,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.error(f"{name}: 'yarn {name}' itself failed, exiting {completed.returncode}")
         return completed.returncode
     if output:
-        print(f"{name}: issues detected by 'yarn {name}'")
+        LOGGER.error(f"{name}: issues detected by 'yarn {name}'")
         return 1
-    print(f"{name}: no issues detected by 'yarn {name}'")
+    LOGGER.info(f"{name}: no issues detected by 'yarn {name}'")
     return 0

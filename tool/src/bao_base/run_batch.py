@@ -32,7 +32,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from bao_base import anvil_fork, bao_base_run
+from bao_base import anvil_fork, bao_base_run, log
 
 RPC = "local"
 
@@ -119,6 +119,7 @@ class _ArgumentParser(argparse.ArgumentParser):
         sys.exit(f"❌ {message}")
 
 
+@log.entry_point
 def main(argv: list[str] | None = None) -> int:
     """Execute the batch file `argv`, by default the command line's arguments, names on the local node, and return
     the exit status: 0 when the batch landed whole."""

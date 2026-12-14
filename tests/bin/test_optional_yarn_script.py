@@ -66,7 +66,7 @@ def test_a_project_without_the_script_is_not_a_failure(tmp_path):
     # The whole point of "optional": most repos define neither script, and their CI must stay green.
     result = invoke(tmp_path, "debug", scripts={"test": "forge test"})
     assert result.returncode == 0
-    assert "debug" in result.stdout
+    assert result.stderr.startswith("INFO  debug: no 'debug' script in package.json"), result.stderr
 
 
 def test_a_project_without_a_package_json_is_not_a_failure(tmp_path):
@@ -75,7 +75,7 @@ def test_a_project_without_a_package_json_is_not_a_failure(tmp_path):
     # sends the reader looking for a key in a file that is not there.
     result = invoke(tmp_path, "debug", package_json=False)
     assert result.returncode == 0
-    assert "package.json" in result.stdout
+    assert result.stderr.startswith("INFO  debug: no package.json in "), result.stderr
 
 
 def test_a_defined_script_runs_and_its_output_is_shown(tmp_path):
@@ -111,11 +111,14 @@ def test_output_means_failure_treats_printing_as_the_verdict(tmp_path):
     result = invoke(tmp_path, "wtf", "--output-means-failure", scripts={"wtf": "x"}, yarn_mode="prints")
     assert result.returncode == 1
     assert "a line of output" in result.stdout
+    assert result.stderr.startswith("ERROR "), result.stderr
+    assert "      wtf: issues detected by 'yarn wtf'" in result.stderr.splitlines()
 
 
 def test_output_means_failure_passes_a_silent_script(tmp_path):
     result = invoke(tmp_path, "wtf", "--output-means-failure", scripts={"wtf": "x"}, yarn_mode="silent")
     assert result.returncode == 0
+    assert "INFO  wtf: no issues detected by 'yarn wtf'" in result.stderr.splitlines()
 
 
 def test_a_failing_script_outranks_its_output(tmp_path):

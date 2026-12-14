@@ -122,7 +122,7 @@ def test_marked_run_command_is_executed(tmp_path):
     )
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
-    assert '"$BAO_BASE_DIR"/run some-target' in result.stdout
+    assert '"$BAO_BASE_DIR"/run some-target' in result.stderr
 
 
 def test_marked_yarn_command_is_still_executed(tmp_path):
@@ -132,7 +132,7 @@ def test_marked_yarn_command_is_still_executed(tmp_path):
     )
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
-    assert "yarn test" in result.stdout
+    assert "yarn test" in result.stderr
 
 
 def test_marked_command_that_is_neither_is_rejected(tmp_path):
@@ -151,8 +151,8 @@ def test_unmarked_run_command_is_listed_as_not_executed(tmp_path):
     name = _action_with_steps(tmp_path, "runs:\n  steps:\n    - run: |\n        ./lib/bao-base/run some-target\n")
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
-    assert "not executed" in result.stdout
-    assert "./lib/bao-base/run some-target" in result.stdout
+    assert "not executed" in result.stderr
+    assert "./lib/bao-base/run some-target" in result.stderr
 
 
 def test_marked_inline_if_choosing_between_run_paths_is_executed(tmp_path):
@@ -165,7 +165,7 @@ def test_marked_inline_if_choosing_between_run_paths_is_executed(tmp_path):
     )
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
-    assert command in result.stdout
+    assert command in result.stderr
 
 
 def test_a_run_inside_a_longer_command_is_not_mistaken_for_one(tmp_path):
@@ -175,7 +175,7 @@ def test_a_run_inside_a_longer_command_is_not_mistaken_for_one(tmp_path):
     name = _action_with_steps(tmp_path, "runs:\n  steps:\n    - run: |\n        echo do not /run this\n")
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
-    assert "do not /run this" not in result.stdout
+    assert "do not /run this" not in result.stderr
 
 
 # ── how a replayed command is executed ────────────────────────────────────────────────────────────
@@ -348,8 +348,8 @@ def test_retry_after_an_interrupt_resumes_at_the_interrupted_step(tmp_path, flag
     # the same argument no longer hangs, so the retried step can finish
     result = execute_ci_against(tmp_path, name, flag, stub_bin=_stub_yarn(tmp_path / "stub", 0))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"=== {name} [2/2]" in result.stdout
-    assert f"=== {name} [1/2]" not in result.stdout, "the step that had already passed was run again"
+    assert f"=== {name} [2/2]" in result.stderr
+    assert f"=== {name} [1/2]" not in result.stderr, "the step that had already passed was run again"
 
 
 @pytest.mark.parametrize("flag", ["--skip", "-s"])
@@ -360,8 +360,8 @@ def test_skip_after_an_interrupt_moves_past_the_interrupted_step(tmp_path, flag)
 
     result = execute_ci_against(tmp_path, name, flag, stub_bin=_stub_yarn(tmp_path / "stub", 0))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"Skipping {name} step 2 of 2" in result.stdout
-    assert f"=== {name} [2/2]" not in result.stdout, "the skipped step was run"
+    assert f"Skipping {name} step 2 of 2" in result.stderr
+    assert f"=== {name} [2/2]" not in result.stderr, "the skipped step was run"
     assert not _state_file(tmp_path).exists()
 
 
@@ -487,8 +487,8 @@ def test_every_workflows_action_is_run(tmp_path):
 
     result = run_ci_against(tmp_path, "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "yarn first" in result.stdout
-    assert "yarn second" in result.stdout
+    assert "yarn first" in result.stderr
+    assert "yarn second" in result.stderr
 
 
 def test_actions_run_in_workflow_filename_order(tmp_path):
@@ -501,7 +501,7 @@ def test_actions_run_in_workflow_filename_order(tmp_path):
 
     result = run_ci_against(tmp_path, "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.index("yarn alpha") < result.stdout.index("yarn beta")
+    assert result.stderr.index("yarn alpha") < result.stderr.index("yarn beta")
 
 
 def test_a_latest_workflow_is_excluded(tmp_path):
@@ -512,8 +512,8 @@ def test_a_latest_workflow_is_excluded(tmp_path):
 
     result = run_ci_against(tmp_path, "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "yarn stable-action" in result.stdout
-    assert "yarn nightly-action" not in result.stdout
+    assert "yarn stable-action" in result.stderr
+    assert "yarn nightly-action" not in result.stderr
 
 
 def test_each_action_is_announced_with_the_workflow_that_named_it(tmp_path):
@@ -524,8 +524,8 @@ def test_each_action_is_announced_with_the_workflow_that_named_it(tmp_path):
 
     result = run_ci_against(tmp_path, "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "CI-a-workflow.yml" in result.stdout
-    assert result.stdout.index("CI-a-workflow.yml") < result.stdout.index("yarn an-action")
+    assert "CI-a-workflow.yml" in result.stderr
+    assert result.stderr.index("CI-a-workflow.yml") < result.stderr.index("yarn an-action")
 
 
 def test_an_action_named_as_the_argument_is_announced_without_a_workflow(tmp_path):
@@ -536,7 +536,7 @@ def test_an_action_named_as_the_argument_is_announced_without_a_workflow(tmp_pat
 
     result = run_ci_against(tmp_path, "an-action", "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "CI-a-workflow.yml" not in result.stdout
+    assert "CI-a-workflow.yml" not in result.stderr
 
 
 def test_two_workflows_naming_one_action_run_it_once(tmp_path):
@@ -548,7 +548,7 @@ def test_two_workflows_naming_one_action_run_it_once(tmp_path):
 
     result = run_ci_against(tmp_path, "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("yarn shared") == 1
+    assert result.stderr.count("yarn shared") == 1
 
 
 def test_a_consumer_spelling_of_the_action_path_is_recognised(tmp_path):
@@ -564,7 +564,7 @@ def test_a_consumer_spelling_of_the_action_path_is_recognised(tmp_path):
 
     result = run_ci_against(bao_base, "--debug", cwd=consumer)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "yarn an-action-under-bao-base" in result.stdout
+    assert "yarn an-action-under-bao-base" in result.stderr
 
 
 def test_a_published_action_reference_is_not_taken_for_a_local_one(tmp_path):
@@ -611,8 +611,8 @@ def test_an_action_argument_replaces_the_derived_list(tmp_path):
 
     result = run_ci_against(tmp_path, "given", "--debug")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "yarn given" in result.stdout
-    assert "yarn derived" not in result.stdout
+    assert "yarn given" in result.stderr
+    assert "yarn derived" not in result.stderr
 
 
 # ── resuming a run that covers several actions ────────────────────────────────────────────────────
@@ -623,8 +623,8 @@ def test_an_action_argument_replaces_the_derived_list(tmp_path):
 def _stub_yarn_logging(directory, failing_argument=None):
     """A `yarn` on PATH that records each invocation in ran.log and fails on one chosen argument.
 
-    The log is how a test tells which steps ran: bao-CI echoes each command before running it, so a
-    command's presence in stdout says only that it was announced.
+    The log is how a test tells which steps ran: bao-CI logs each command before running it, so a
+    command's presence in the output says only that it was announced.
     """
     directory.mkdir(exist_ok=True)
     stub = directory / "yarn"

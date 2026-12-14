@@ -31,6 +31,8 @@ from pathlib import Path
 
 from rich.console import Console
 
+from bao_base import log
+
 # a contract line of the report: a pass/fail mark, the contract, and its predecessor when it names one
 _CONTRACT_LINE = re.compile(
     r"^\s*[✔✘]\s+(?P<path>\S+\.sol):(?P<name>[A-Za-z_]\w*)"
@@ -41,6 +43,7 @@ _DETECTED = re.compile(r"\((?P<count>\d+) upgradeable contracts? detected")
 _VERSIONED = re.compile(r"^(?P<family>.+)_v(?P<version>\d+)$")
 
 
+@log.entry_point
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check versioned upgradeable contracts name their predecessor.")
     parser.add_argument("report", type=Path, help="the output of OpenZeppelin upgrades-core validate")

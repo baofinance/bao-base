@@ -71,6 +71,8 @@ import sys
 
 from rich.console import Console
 
+from bao_base import log
+
 _NAMESPACE = re.compile(r"custom:storage-location\s+erc7201:(\S+)")
 # A declaration is a tag and its arguments, alone to the end of their line. A use of a tag that is not one is
 # reported (`malformed_bao_tags`) and not passed over: read loosely it could take a mistyped argument for a right
@@ -1114,6 +1116,7 @@ def _once(items):
     return list(dict.fromkeys(items))
 
 
+@log.entry_point
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Verify @custom:bao-upgrades-from storage links are documented byte-compatible successors."

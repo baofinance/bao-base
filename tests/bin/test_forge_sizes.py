@@ -8,6 +8,7 @@ test says. Each test names the single behavior it verifies.
 
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 
@@ -76,29 +77,33 @@ def test_the_sizes_build_compiles_the_deployable_sources_and_the_size_fakes():
 
 
 def test_the_entry_point_hands_forge_the_command(tmp_path):
-    """bao-sizes runs forge with the command forge_sizes builds, and forge's table reaches standard output."""
+    """bao-sizes runs forge with the command forge_sizes builds, said first, and forge's table reaches standard
+    output."""
     seen = _sizes_run(tmp_path, status=0, stderr="")
 
     assert seen["argv"] == forge_sizes.command({}, [])[1:]
     assert "| Contract |" in seen["stdout"]
+    assert seen["stderr"].splitlines() == [f"INFO  + {shlex.join(forge_sizes.command({}, []))}"]
     assert seen["status"] == 0
 
 
 def test_a_contract_over_the_size_limit_does_not_fail_the_run(tmp_path):
     """forge exits 1 when a contract exceeds the runtime size limit. That contract is a row of the table, with a
-    negative margin, so the run succeeds and forge's error line is still shown."""
+    negative margin, so the run succeeds and forge's error line is still shown, a warning's further line."""
     seen = _sizes_run(tmp_path, status=1, stderr=_OVER_THE_LIMIT + "\n")
 
     assert seen["status"] == 0
-    assert _OVER_THE_LIMIT in seen["stderr"]
+    assert seen["stderr"].splitlines()[1:] == ["WARN  forge build exited 1", f"      {_OVER_THE_LIMIT}"]
 
 
 def test_any_other_forge_error_fails_the_run(tmp_path):
-    """A compile error fails the run with forge's exit status, its error shown."""
+    """A compile error fails the run with forge's exit status, its error shown as an error's further line."""
     seen = _sizes_run(tmp_path, status=1, stderr="Error: Compiler run failed:\n")
 
     assert seen["status"] == 1
-    assert "Error: Compiler run failed:" in seen["stderr"]
+    error = seen["stderr"].splitlines()[1:]
+    assert error[0].startswith("ERROR "), seen["stderr"]
+    assert error[1:] == ["      forge build exited 1", "      Error: Compiler run failed:"]
 
 
 def test_another_error_beside_the_size_limit_fails_the_run(tmp_path):

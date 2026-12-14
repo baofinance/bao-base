@@ -56,25 +56,30 @@ def test_fuzz_runs_follow_the_environment_when_set(bao_base):
 def test_all_seeds_passing_exits_zero_and_says_so(bao_base):
     result = bao_base.run_script("test-long")
     assert result.returncode == 0
-    assert "=== test-long passed for every seed ===" in result.stdout
+    assert "INFO  === test-long passed for every seed ===" in result.stderr.splitlines()
 
 
 def test_every_seed_runs_after_the_first_fails_and_the_failure_names_it(bao_base):
-    # the night's remaining seeds are worth having even once one has failed
+    # the night's remaining seeds are worth having even once one has failed; the verdict is an error, the last
+    # record on the console and in the log
     result = bao_base.run_script("test-long", fail_seeds=["1"])
     assert result.returncode == 1
     assert len(bao_base.seeds()) == 3
-    assert "=== test-long FAILED for --fuzz-seed: 1 ===" in result.stdout
+    assert result.stderr.splitlines()[-2].startswith("ERROR "), result.stderr
+    assert result.stderr.splitlines()[-1] == "      test-long failed for --fuzz-seed: 1"
+    (log_name,) = bao_base.logs()
+    assert (bao_base.work / "tmp" / log_name).read_text().splitlines()[-1] == "      test-long failed for --fuzz-seed: 1"
 
 
 def test_several_failing_seeds_are_all_named(bao_base):
     result = bao_base.run_script("test-long", fail_seeds=["random"])
     assert result.returncode == 1
     _, second, third = bao_base.seeds()
-    assert f"=== test-long FAILED for --fuzz-seed: {second} {third} ===" in result.stdout
+    assert result.stderr.splitlines()[-1] == f"      test-long failed for --fuzz-seed: {second} {third}"
 
 
 def test_output_goes_to_the_console_and_a_new_timestamped_log(bao_base):
+    # the run's output on standard output, its own messages logged to standard error, and both in the log
     result = bao_base.run_script("test-long")
     (log_name,) = bao_base.logs()
     assert re.fullmatch(r"test-long-\d{8}-\d{6}\.log", log_name)
@@ -85,8 +90,10 @@ def test_output_goes_to_the_console_and_a_new_timestamped_log(bao_base):
         line = f"output of run test --fuzz-seed {seed}"
         assert line in log_lines
         assert line in result.stdout.splitlines()
-        assert f"=== test-long --fuzz-seed {seed}, 5000 fuzz runs ===" in log_lines
-    assert log.rstrip().endswith("=== test-long passed for every seed ===")
+        announced = f"INFO  === test-long --fuzz-seed {seed}, 5000 fuzz runs ==="
+        assert announced in log_lines
+        assert announced in result.stderr.splitlines()
+    assert log_lines[-1] == "INFO  === test-long passed for every seed ==="
 
 
 def test_a_given_log_file_is_appended_to_and_no_new_log_is_made(bao_base):

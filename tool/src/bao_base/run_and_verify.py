@@ -43,7 +43,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from bao_base import bao_base_run, batch_execution, forge_test_runs, run_batch, run_script, script_deploy
+from bao_base import bao_base_run, batch_execution, forge_test_runs, log, run_batch, run_script, script_deploy
 
 # What a check's section says before its command runs
 ALWAYS = "Always run: a check reads the node and changes nothing."
@@ -114,6 +114,7 @@ def _summarize(script: str, where: str, lines: list[str]) -> None:
     print("", rule, heading, *(f"  {line}" for line in lines), rule, sep="\n", file=sys.stderr)
 
 
+@log.entry_point
 def main(argv: Sequence[str] | None = None) -> int:
     """`run-and-verify <Script> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] <forge
     arguments>`: the run's exit status. `argv` is by default the command line's arguments."""

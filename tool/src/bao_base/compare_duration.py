@@ -40,7 +40,7 @@ Two things this method genuinely cannot do, by construction, and does not preten
 import statistics
 import sys
 
-from bao_base import compare, duration_format
+from bao_base import compare, duration_format, log
 
 SUITE_SECTION = duration_format.SUITE_SECTION
 
@@ -129,6 +129,7 @@ def merge(committed, fresh, scale, floor_ms, noise_ms):
     return merged, changes
 
 
+@log.entry_point
 def main():
     committed_text, fresh_text = compare.read_pair("Duration regression merge: per-suite CPU by median-of-ratios")
     fresh = compare.parse_tables(fresh_text).get(SUITE_SECTION, {})

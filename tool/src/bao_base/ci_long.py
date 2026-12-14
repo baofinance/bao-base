@@ -8,28 +8,36 @@ Both write to one new tmp/CI-long-<timestamp>.log, as well as to the console. Ar
 test-long, and from there to forge.
 """
 
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import logged_run
+from bao_base import log, logged_run
+
+LOGGER = logging.getLogger("bao_base.ci_long")
 
 
+@log.entry_point
 def main():
-    log = logged_run.timestamped_log("CI-long")
+    log_file = logged_run.timestamped_log("CI-long")
+    log.copy_to_file(os.environ, log_file)
     # absolute: inside bao-base BAO_BASE_DIR is ".", and pathlib renders "./run" as a bare "run", which
     # PATH lookup hands to the `run` yarn puts there (`yarn run`)
     run = Path(os.environ["BAO_BASE_DIR"]).resolve() / "run"
 
-    logged_run.announce(f"=== CI-long logging to {log} ===", log)
+    LOGGER.info(f"=== CI-long logging to {log_file} ===")
     # test-long writes this same log itself, so its output is not captured here as well
-    long_status = subprocess.run([str(run), "test-long", "--log-file", str(log), *sys.argv[1:]], check=False).returncode
-    ci_status = logged_run.run_logged([str(run), "CI"], log)
+    long_status = subprocess.run(
+        [str(run), "test-long", "--log-file", str(log_file), *sys.argv[1:]], check=False
+    ).returncode
+    ci_status = logged_run.run_logged([str(run), "CI"], log_file)
 
-    logged_run.announce(f"=== CI-long: test-long exit {long_status}, CI exit {ci_status} ===", log)
+    verdict = f"CI-long: test-long exit {long_status}, CI exit {ci_status}"
     if long_status != 0 or ci_status != 0:
-        return 1
+        raise log.Failure(verdict)
+    LOGGER.info(f"=== {verdict} ===")
     return 0
 
 

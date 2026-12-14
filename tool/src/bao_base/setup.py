@@ -14,14 +14,18 @@ The second step waits for the first, so a download that fails does not keep `git
 ends with the status of the step that failed.
 """
 
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, log
+
+LOGGER = logging.getLogger("bao_base.setup")
 
 
+@log.entry_point
 def main(arguments: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if arguments is None else arguments
     set_up = subprocess.run([BAO_BASE / "bin" / "git-dep", "setup", *arguments]).returncode
@@ -34,12 +38,11 @@ def main(arguments: list[str] | None = None) -> int:
     # `run` starts this script through uv, and uv hands its own path to what it starts, in `UV`.
     uv = os.environ.get("UV")
     if uv is None:
-        sys.stderr.write(
-            "setup: UV is not set, so there is no uv to run `uv sync --locked` with. "
-            "`yarn setup` starts this script through `run`, which sets it.\n"
+        raise log.Failure(
+            "UV is not set, so there is no uv to run `uv sync --locked` with. "
+            "`yarn setup` starts this script through `run`, which sets it."
         )
-        return 1
-    print("$ uv sync --locked", flush=True)
+    LOGGER.info("$ uv sync --locked")
     # uv also names the environment it started this script in, which is the one of bao-base's own scripts. It
     # is taken out: uv warns about an environment that is not the project's.
     environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}

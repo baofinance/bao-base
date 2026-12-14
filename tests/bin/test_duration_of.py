@@ -73,6 +73,13 @@ def test_name_deduced_from_command():
     assert measure_name(["test", "--match-path", "test/Foo.t.sol"]) == "test"
 
 
+def test_a_run_naming_no_command_is_refused_with_the_usage():
+    result = subprocess.run([str(DURATION_OF)], capture_output=True, text=True)
+    assert result.returncode == 2
+    assert result.stderr.startswith("usage: bao-duration-of "), result.stderr
+    assert "the following arguments are required: command" in result.stderr
+
+
 def test_inner_exit_code_propagated():
     # A failing run matters more than a duration change, so its exit code is the one that survives.
     with tempfile.TemporaryDirectory() as directory:
