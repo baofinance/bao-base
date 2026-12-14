@@ -35,6 +35,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
 
+from bao_base import log
 from bao_base.deployment_recovery import (
     checkouts_by_repository,
     checkouts_of,
@@ -66,8 +67,9 @@ _LABELS_HEADER = (
 _LINE_LIMIT = 72
 
 
-class UnreadableLabels(Exception):
-    """The labels file is not valid TOML. Its message is what was found."""
+class UnreadableLabels(log.Failure):
+    """The labels file is not valid TOML. Its message is what was found. Every command that reads the labels
+    stops on it, so it is a Failure, which a tool's entry point reports as one error."""
 
 
 class UnknownSchema(Exception):
@@ -83,9 +85,10 @@ class Conflict(Exception):
     which of the two is true is a question about the chain, not about a file."""
 
 
-class UnreadableRecord(Exception):
+class UnreadableRecord(log.Failure):
     """The record is not valid JSON. Its message is what was found, and when the file holds the markers a
-    conflicting merge leaves, the repair.
+    conflicting merge leaves, the repair. Every command that reads the record stops on it, so it is a Failure,
+    which a tool's entry point reports as one error.
 
     The record is generated, so the repair is never an edit. Two clones that recorded different contracts
     conflict as whole files, and either side is a record the generator wrote: keep one, and `--write`

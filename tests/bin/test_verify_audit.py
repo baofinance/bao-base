@@ -9,21 +9,22 @@ function than inferred from a whole run - whether a signature survives a rename,
 metadata guard reads `forge config` correctly.
 """
 
+import logging
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from bao_base import BAO_BASE, verify_audit
+from bao_base import BAO_BASE, log, verify_audit
 
 RUN = BAO_BASE / "run"
 
 FOUNDRY_TOML = '[profile.default]\nsrc = "src"\nout = "out"\n'
 
 
-def run_verify_audit(cwd, *args, env=None):
-    """Run verify-audit in `cwd`; returns (exit status, stdout+stderr).
+def run_verify_audit_streams(cwd, *args, env=None):
+    """Run verify-audit in `cwd`; returns (exit status, stdout, stderr).
 
     `env` adds to the caller's environment, for the tests that check what the run does with a
     variable it was handed. The verbosity is pinned because `run` takes a `-q` anywhere in its
@@ -38,7 +39,35 @@ def run_verify_audit(cwd, *args, env=None):
         text=True,
         env={**os.environ, "BAO_BASE_VERBOSITY": "0", **(env or {})},
     )
-    return done.returncode, done.stdout + done.stderr
+    return done.returncode, done.stdout, done.stderr
+
+
+def run_verify_audit(cwd, *args, env=None):
+    """Run verify-audit in `cwd`; returns (exit status, stdout+stderr)."""
+    status, stdout, stderr = run_verify_audit_streams(cwd, *args, env=env)
+    return status, stdout + stderr
+
+
+def _records(stderr: str) -> list[str]:
+    """The messages on `stderr`, one string each: a line that starts at the margin opens one, and each line
+    indented under it is one of its further lines."""
+    records: list[str] = []
+    for line in stderr.splitlines():
+        if records and line.startswith(" "):
+            records[-1] += f"\n{line}"
+        else:
+            records.append(line)
+    return records
+
+
+def _errors(stderr: str) -> list[str]:
+    """verify-audit's error records on `stderr`. The starter `run` closes a failing run with an error of its own,
+    naming the exit status, which is left out."""
+    return [
+        record
+        for record in _records(stderr)
+        if record.startswith("ERROR ") and "verify-audit failed with exit code" not in record
+    ]
 
 
 class FoundryFixture:
@@ -327,6 +356,116 @@ def test_deleting_a_deployed_contract_is_reported_as_drift(fix):
     assert status != 0, output
     assert "CHANGED (not ignored)" in output
     assert "src/Gone.sol" in output
+
+
+# ── where each line goes: the audit's result on stdout, every message a record on stderr ────────────
+
+
+def test_an_unchanged_revisions_result_is_on_stdout_with_the_passed_mark(fix):
+    # The audit's verdict on a revision is its result, so it is on stdout, marked as every passed result is.
+    fix.write("src/Foo.sol", FOO)
+    fix.tag("deploy/test")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/test")
+    assert status == 0, stdout + stderr
+    assert f"{log.PASSED_MARK} no changes under src/" in stdout.splitlines(), stdout
+    assert "no changes under src" not in stderr, stderr
+
+
+def test_changes_under_src_are_on_stdout_with_the_failed_mark(fix):
+    # The listing of what changed, and the verdict under it, are the result: on stdout, marked as every failed
+    # result is.
+    fix.write("src/Foo.sol", FOO)
+    fix.tag("deploy/test")
+    fix.edit("src/Foo.sol", "return 1;", "return 2;")
+    fix.commit("change")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/test")
+    assert status == 1, stdout + stderr
+    lines = stdout.splitlines()
+    assert "  CHANGED (not ignored):" in lines and "    src/Foo.sol" in lines, stdout
+    assert f"{log.FAILED_MARK} changes under src/" in lines, stdout
+    assert "src/Foo.sol" not in stderr, stderr
+
+
+def test_output_off_a_terminal_carries_no_colour_code(fix):
+    # Colour is for a terminal. A run whose output is captured, git's diff in its result included, writes none.
+    fix.write("src/Foo.sol", FOO)
+    fix.tag("deploy/test")
+    fix.edit("src/Foo.sol", "return 1;", "return 2;")
+    fix.commit("change")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/test")
+    assert status == 1, stdout + stderr
+    assert "+contract Foo" in stdout, "the diff is in the result"
+    assert "\x1b[" not in stdout + stderr, stdout + stderr
+
+
+def test_an_error_and_its_remedy_are_one_error_record_on_stderr(fix):
+    # An error is a message, so it is on stderr, with what to do about it as the further lines of the same record.
+    fix.write("src/Foo.sol", FOO)
+    fix.tag("deploy/test")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/definitely-not-a-tag")
+    assert status == 1, stdout + stderr
+    errors = _errors(stderr)
+    assert len(errors) == 1, stderr
+    assert errors[0].splitlines()[1:] == [
+        '      "deploy/definitely-not-a-tag" is not a tag, branch or commit in this repository',
+        "      if it is a tag this clone has not seen, run `yarn verify-audit --pull` and try again",
+    ], stderr
+    assert "definitely-not-a-tag" not in stdout, stdout
+
+
+def test_a_childs_output_is_the_further_lines_of_its_error_record(fix):
+    # What forge said about a build that failed belongs to the error that reports it, so a reader sees it as part
+    # of that message.
+    fix.write(
+        "src/Bad.sol",
+        "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract Bad { this is not valid solidity }\n",
+    )
+    fix.tag("deploy/test")
+    fix.write("src/Bad.sol", FOO.replace("Foo", "Bad"))
+    fix.commit("fix")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/test")
+    assert status == 1, stdout + stderr
+    failed = [record for record in _errors(stderr) if "failed to compile" in record]
+    assert len(failed) == 1, stderr
+    assert "Expected identifier" in failed[0], stderr
+
+
+def test_a_note_is_an_info_record_on_stderr(fix):
+    # How many tags a pattern matched is a note about the run, not part of the audit's result.
+    fix.write("src/Foo.sol", FOO)
+    fix.tag("deploy/one")
+    fix.write("src/Bar.sol", FOO.replace("Foo", "Bar"))
+    fix.tag("deploy/two")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/*")
+    assert status == 0, stdout + stderr
+    assert "INFO  pattern 'deploy/*' matched 2 tags" in stderr.splitlines(), stderr
+    assert "matched" not in stdout, stdout
+
+
+def test_a_stale_ignore_entry_is_an_error_record_not_part_of_the_result(fix):
+    # A stale entry is a fault in the ignore file, which the run reports and goes on from: an error, on stderr.
+    fix.write("src/Foo.sol", FOO)
+    fix.tag("deploy/test")
+    fix.edit("src/Foo.sol", "return 1;", "return 2;")
+    fix.commit("change")
+    fix.write(".verify-audit-ignore", "deploy/test src/Foo.sol src/Ghost.sol\n")
+    status, stdout, stderr = run_verify_audit_streams(fix.work, "deploy/test")
+    assert status == 1, stdout + stderr
+    assert any('stale .verify-audit-ignore entry: "src/Ghost.sol"' in record for record in _errors(stderr)), stderr
+    assert "Ghost" not in stdout, stdout
+
+
+def test_an_unreadable_record_is_one_error_record(fix):
+    # A record that is not JSON stops the run: one error naming what was found, and no traceback.
+    fix.write("src/Foo.sol", FOO)
+    fix.write("deployed.json", "{")
+    fix.commit("a broken record")
+    status, stdout, stderr = run_verify_audit_streams(fix.work)
+    assert status == 1, stdout + stderr
+    errors = _errors(stderr)
+    assert len(errors) == 1, stderr
+    assert errors[0].splitlines()[1].startswith("      deployed.json is not valid JSON"), stderr
+    assert "Traceback" not in stderr, stderr
 
 
 # ── .verify-audit-ignore entries: what they suppress, and when they are stale ──────────────────────
@@ -1294,17 +1433,17 @@ def _forge_shim(directory, bytecode_hash, cbor_metadata, monkeypatch):
     monkeypatch.setenv("PATH", f"{directory}:{os.environ['PATH']}")
 
 
-def test_metadata_guard_trips_when_forge_does_not_report_the_switches_taking_effect(tmp_path, monkeypatch, capsys):
+def test_metadata_guard_stops_the_run_when_forge_does_not_report_the_switches_taking_effect(tmp_path, monkeypatch):
     """The guard exists so a future Foundry that renames or ignores the switches cannot pass silently."""
     _forge_shim(tmp_path / "shim", "ipfs", "true", monkeypatch)
-    assert verify_audit._assert_metadata_disabled() is False
-    assert "metadata not disabled" in capsys.readouterr().err
+    with pytest.raises(log.Failure, match="metadata not disabled"):
+        verify_audit._assert_metadata_disabled()
 
 
 def test_metadata_guard_passes_when_forge_reports_the_switches_taking_effect(tmp_path, monkeypatch):
     """The mirror: the guard must not fail a toolchain that does disable metadata."""
     _forge_shim(tmp_path / "shim", "none", "false", monkeypatch)
-    assert verify_audit._assert_metadata_disabled() is True
+    verify_audit._assert_metadata_disabled()
 
 
 def test_the_snapshot_holds_the_current_tree_and_leaves_ignored_files_out(fix, monkeypatch):
@@ -1381,7 +1520,7 @@ def test_file_signature_is_identical_across_a_pure_rename(fix, tmp_path, monkeyp
     try:
         built, report = verify_audit._forge_build(head_out, tmp_path / "head-cache", ["src/New.sol"])
         assert built, report
-        assert builds.ensure_tree()
+        builds.ensure_tree()
         built, report = builds.overlay_and_build_revision("deploy/test", ["src/Old.sol"], ["src/Old.sol"])
         assert built, report
         signature_old = verify_audit._file_signature(builds.tree_out, "src/Old.sol")
@@ -1411,7 +1550,7 @@ def test_the_tree_a_revision_is_built_in_holds_no_repository(fix, monkeypatch):
     assert base is not None
     builds = verify_audit._Builds(base)
     try:
-        assert builds.ensure_tree()
+        builds.ensure_tree()
         assert builds.tree is not None
         assert (builds.tree / "src" / "Thing.sol").is_file(), "the snapshot's source is there to build"
         assert list(builds.tree.rglob(".git")) == [], "and no repository came with it"
@@ -1428,7 +1567,7 @@ def test_cleanup_leaves_no_trace_of_the_build_tree(fix, monkeypatch):
     base = verify_audit._snapshot_commit()
     assert base is not None
     builds = verify_audit._Builds(base)
-    assert builds.ensure_tree()
+    builds.ensure_tree()
     root = builds.root
 
     builds.cleanup()
@@ -1436,6 +1575,41 @@ def test_cleanup_leaves_no_trace_of_the_build_tree(fix, monkeypatch):
     assert root is not None and not root.exists()
     # Idempotent: it runs from a `finally` that a failure earlier in the run may reach twice.
     builds.cleanup()
+
+
+def test_a_file_that_cannot_be_restored_to_the_snapshot_stops_the_run(fix, monkeypatch):
+    """A path the snapshot holds that cannot be read back would leave a revision's source in the tree, for the next
+    revision's build to compile in its place. So the run stops, naming the path and what git said."""
+    fix.write("src/Foo.sol", FOO)
+    fix.commit("a contract")
+
+    monkeypatch.chdir(fix.work)
+    builds = verify_audit._Builds(verify_audit._snapshot_commit())
+    try:
+        builds.ensure_tree()
+        monkeypatch.setattr(verify_audit._Builds, "_write_blob", lambda self, spec, into: "fatal: unreadable object")
+        with pytest.raises(log.Failure, match="(?s)could not restore src/Foo.sol to the snapshot.*fatal: unreadable"):
+            builds.restore_overlay(["src/Foo.sol"])
+    finally:
+        builds.cleanup()
+
+
+def test_a_toolchain_that_cannot_be_installed_is_a_warning(fix, monkeypatch, caplog):
+    """A tree with no vyper in it builds without the pinned toolchain, so the run goes on, and says why it could
+    not install it."""
+    fix.write("src/Foo.sol", FOO)
+    fix.commit("a contract")
+
+    monkeypatch.chdir(fix.work)
+    monkeypatch.setattr(verify_audit, "install_toolchain", lambda tree: "uv sync failed: no vyper")
+    builds = verify_audit._Builds(verify_audit._snapshot_commit())
+    try:
+        builds.ensure_tree()
+    finally:
+        builds.cleanup()
+
+    said = [(record.levelno, record.getMessage()) for record in caplog.records if "toolchain" in record.getMessage()]
+    assert said == [(logging.WARNING, "the pinned toolchain could not be installed:\nuv sync failed: no vyper")], said
 
 
 def test_differing_compiler_settings_do_change_the_bytecode(fix, tmp_path, monkeypatch):
@@ -1770,14 +1944,15 @@ def test_the_check_says_what_a_tag_with_an_empty_label_deployed(fix):
     status, output = fix.verify_audit()
 
     assert status == 1, output
-    lines = [line.replace("\033[31m", "").replace("\033[0m", "") for line in output.splitlines()]
-    tag_line = f"  {_DEPLOYMENT_TAG}: its label is empty"
+    # Each line is a further line of the error record, so it carries the record's indent before its own.
+    lines = output.splitlines()
+    tag_line = f"        {_DEPLOYMENT_TAG}: its label is empty"
     assert tag_line in lines, output
     at = lines.index(tag_line)
     assert lines[at + 1 : at + 4] == [
-        "    deployed in block 1",
-        "    covering 1 contract(s): 1 Foo",
-        f"    its first contract was added to deployments/mainnet/state.json by {recording[:10]}: Foo deployed",
+        "          deployed in block 1",
+        "          covering 1 contract(s): 1 Foo",
+        f"          its first contract was added to deployments/mainnet/state.json by {recording[:10]}: Foo deployed",
     ], output
 
 

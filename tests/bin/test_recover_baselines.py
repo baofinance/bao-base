@@ -449,6 +449,30 @@ def test_the_failure_line_stays_last_after_the_summary(tmp_path, monkeypatch, ca
     assert last_line(printed) == "1 deployed contract(s) have no baseline, so this run fails"
 
 
+def test_a_failing_runs_verdict_is_an_error_record(tmp_path, monkeypatch, caplog):
+    # The verdict says why the run exits 1, so it is an error, as every message of a failing run's cause is.
+    repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path)
+    recover = load_recover_baselines()
+    chain = Chain({ADDRESS_A: deployed_a, ADDRESS_B: deployed_b})
+    answered_by(recover, monkeypatch, repo, chain)
+    monkeypatch.setattr(
+        recover,
+        "_deployed_code",
+        lambda address, chain_name: (
+            (None, "`cast code` failed: Error: Max retries exceeded HTTP error 429 with body: ")
+            if address.lower() == ADDRESS_B
+            else chain.code(address, chain_name)
+        ),
+    )
+
+    assert recover.run(repo, write=True) == 1
+
+    verdicts = [record for record in caplog.records if record.getMessage().endswith("so this run fails")]
+    assert [(record.levelno, record.getMessage()) for record in verdicts] == [
+        (logging.ERROR, "1 deployed contract(s) have no baseline, so this run fails")
+    ]
+
+
 def test_each_stage_has_its_own_line_only_from_verbosity_two(tmp_path, monkeypatch, caplog):
     recover = load_recover_baselines()
     lines: dict[int, list[str]] = {}

@@ -1746,4 +1746,4 @@ def run(
             for line in table.splitlines():
                 LOGGER.log(log.INFO2, f"  {line}")
         if verdict:
-            LOGGER.info(verdict)
+            LOGGER.error(verdict)

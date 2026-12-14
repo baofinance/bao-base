@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -81,15 +82,16 @@ import sys
 import tempfile
 from pathlib import Path
 
+from rich.console import Console
+
 from bao_base import log
+from bao_base.checks import THEME
 from bao_base.deployment_baselines import (
     DEPLOY_TAGS,
     LABELS,
     RECORD,
     OriginUnanswered,
     Review,
-    UnreadableLabels,
-    UnreadableRecord,
     old_names,
     origin_tags,
     read_baselines,
@@ -99,6 +101,8 @@ from bao_base.deployment_recovery import export_commit, install_toolchain
 from bao_base.recover_baselines import publish, pull, run
 from bao_base.state_findings import incomplete
 from bao_base.submodule_state import Here
+
+LOGGER = logging.getLogger(__name__)
 
 # Where audited source may live. Rename detection pairs only among the paths that survive the
 # pathspec, so any location a source file can legitimately move TO must be listed here: otherwise
@@ -116,23 +120,6 @@ _METADATA_OFF = {"FOUNDRY_BYTECODE_HASH": "none", "FOUNDRY_CBOR_METADATA": "fals
 # Where the toolchain is installed, as opposed to how it compiles. It survives the scrub below
 # because dropping it would send forge looking for its own installation in the default location.
 _FOUNDRY_INSTALL_VARS = {"FOUNDRY_DIR"}
-
-
-def _out(text: str) -> None:
-    """Write to stdout unbuffered, so it interleaves with subprocess output in the order written."""
-    sys.stdout.write(text)
-    sys.stdout.flush()
-
-
-def _err(text: str) -> None:
-    sys.stderr.write(text)
-    sys.stderr.flush()
-
-
-def _log(message: str) -> None:
-    """The INFO line the bash `log` printed, mirrored: level 0, gated on verbosity, on stderr."""
-    if int(os.environ.get("BAO_BASE_VERBOSITY") or "0") >= 0:
-        _err(f"\033[0;32mINFO  \033[0m{message}\n")
 
 
 def _forge_env(**overrides: str) -> dict[str, str]:
@@ -170,8 +157,9 @@ _SNAPSHOT_IDENTITY = {
 }
 
 
-def _snapshot_commit() -> str | None:
-    """A commit holding the current tree - staged, unstaged and untracked - or None if it cannot be.
+def _snapshot_commit() -> str:
+    """A commit holding the current tree - staged, unstaged and untracked. A tree that cannot be snapshotted is a
+    `log.Failure`, with git's account of why.
 
     This is what both sides of every comparison are built from, so the revision is compiled under the
     configuration and dependencies the tree actually HAS rather than the last commit's. Compiling the
@@ -195,16 +183,14 @@ def _snapshot_commit() -> str | None:
         for args in (("read-tree", "HEAD"), ("add", "-A", "."), ("write-tree",)):
             done = snapshot_git(*args)
             if done.returncode != 0:
-                _err(f"\033[31mERROR: could not snapshot the current tree: `git {args[0]}` failed\033[0m\n")
-                _err(done.stderr)
-                return None
+                raise log.Failure(
+                    f"could not snapshot the current tree: `git {args[0]}` failed\n{done.stderr.rstrip()}"
+                )
             tree = done.stdout.strip()
 
         done = snapshot_git("commit-tree", tree, "-p", "HEAD", "-m", "verify-audit snapshot of the current tree")
         if done.returncode != 0:
-            _err("\033[31mERROR: could not snapshot the current tree: `git commit-tree` failed\033[0m\n")
-            _err(done.stderr)
-            return None
+            raise log.Failure(f"could not snapshot the current tree: `git commit-tree` failed\n{done.stderr.rstrip()}")
         return done.stdout.strip()
 
 
@@ -246,8 +232,8 @@ def _submodules(base: str) -> dict[str, str]:
     return found
 
 
-def _needed_submodules(tree: Path, submodules: dict[str, str]) -> dict[str, str] | None:
-    """The submodules the build can reach, from the remappings it will compile with; None on failure.
+def _needed_submodules(tree: Path, submodules: dict[str, str]) -> dict[str, str]:
+    """The submodules the build can reach, from the remappings it will compile with.
 
     With auto_detect_remappings off, a remapping target is the only way a path inside a submodule can
     be reached, so one that no target points into is never read and need not be exported at all -
@@ -260,16 +246,15 @@ def _needed_submodules(tree: Path, submodules: dict[str, str]) -> dict[str, str]
     """
     done = subprocess.run(["forge", "config", "--json"], cwd=tree, capture_output=True, text=True, env=_forge_env())
     if done.returncode != 0:
-        _err("\033[31m  `forge config --json` failed, so the submodules to export cannot be worked out:\033[0m\n")
-        _err(done.stderr)
-        return None
+        raise log.Failure(
+            f"`forge config --json` failed, so the submodules to export cannot be worked out:\n{done.stderr.rstrip()}"
+        )
     try:
         config = json.loads(done.stdout)
-    except json.JSONDecodeError:
-        _err(
-            "\033[31m  `forge config --json` did not return JSON, so the submodules to place cannot be worked out\033[0m\n"
-        )
-        return None
+    except json.JSONDecodeError as unparsed:
+        raise log.Failure(
+            "`forge config --json` did not return JSON, so the submodules to export cannot be worked out"
+        ) from unparsed
     if config.get("auto_detect_remappings"):
         return dict(submodules)
     targets = [remapping.partition("=")[2] for remapping in config.get("remappings") or []]
@@ -306,8 +291,8 @@ def _locate_moved(rev: str, path: str) -> str:
     return ""
 
 
-def _assert_metadata_disabled() -> bool:
-    """Confirm the metadata-disabling env switches actually take effect; else fail loudly.
+def _assert_metadata_disabled() -> None:
+    """Confirm the metadata-disabling env switches actually take effect; a `log.Failure` when they do not.
 
     Guards against a future Foundry renaming/ignoring these switches, which would otherwise leave
     metadata in the bytecode and produce false fails/clears.
@@ -315,13 +300,10 @@ def _assert_metadata_disabled() -> bool:
     done = subprocess.run(["forge", "config"], capture_output=True, text=True, env=_forge_env())
     cfg = done.stdout + done.stderr
     if done.returncode != 0:
-        _err(f"\033[31mERROR: `forge config` failed; cannot verify metadata disabled:\n{cfg}\033[0m\n")
-        return False
+        raise log.Failure(f"`forge config` failed; cannot verify metadata disabled:\n{cfg.rstrip()}")
     if 'bytecode_hash = "none"' not in cfg or "cbor_metadata = false" not in cfg:
         reported = "\n".join(line for line in cfg.splitlines() if "bytecode_hash" in line or "cbor_metadata" in line)
-        _err(f"\033[31mERROR: metadata not disabled; forge config reports:\n{reported}\033[0m\n")
-        return False
-    return True
+        raise log.Failure(f"metadata not disabled; forge config reports:\n{reported}")
 
 
 def _forge_build(out: Path, cache: Path, paths: list[str], cwd: Path | None = None) -> tuple[bool, str]:
@@ -463,14 +445,12 @@ class _Builds:
             self.root = Path(tempfile.mkdtemp(prefix="verify-audit-"))
         return self.root / name
 
-    def ensure_head_out(self) -> bool:
+    def ensure_head_out(self) -> None:
         if self.head_out is not None:
-            return True
-        if not _assert_metadata_disabled():
-            return False
+            return
+        _assert_metadata_disabled()
         self.head_out = self._in_root("current-out")
         self.head_cache = self._in_root("current-cache")
-        return True
 
     def _write_blob(self, spec: str, into: Path) -> str | None:
         """One object's bytes at `into`; git's message when it cannot be read.
@@ -483,15 +463,16 @@ class _Builds:
         into.write_bytes(done.stdout)
         return None
 
-    def ensure_tree(self) -> bool:
+    def ensure_tree(self) -> None:
         if self.tree is not None:
-            return True
+            return
         tree = self._in_root("tree")
         try:
             export_commit(Path.cwd(), self.base, tree)
         except subprocess.CalledProcessError as failed:
-            _err(f"\033[31m  could not export {self.base}:\033[0m\n{failed.stderr.decode(errors='replace')}")
-            return False
+            raise log.Failure(
+                f"could not export {self.base}:\n{failed.stderr.decode(errors='replace').rstrip()}"
+            ) from failed
         # Recorded before the dependencies go in, so that a failure there still leaves cleanup
         # something to remove.
         self.tree = tree
@@ -501,29 +482,27 @@ class _Builds:
         # unpushed commit - the normal state while one is being worked on - is readable, where a
         # clone would ask a remote that has never heard of it.
         needed = _needed_submodules(tree, _submodules(self.base))
-        if needed is None:
-            return False
         for path in sorted(needed, key=lambda p: p.count("/")):  # parents before their children
             repo = Path(path)
             if not (repo / ".git").exists():
-                _err(f'\033[31m  submodule "{path}" is not checked out here, so it cannot be read\033[0m\n')
-                _err(f"       run `git submodule update --init {path}` and try again\n")
-                return False
+                raise log.Failure(
+                    f'submodule "{path}" is not checked out here, so it cannot be read\n'
+                    f"run `git submodule update --init {path}` and try again"
+                )
             try:
                 export_commit(repo, needed[path], tree / path)
             except subprocess.CalledProcessError as failed:
-                message = failed.stderr.decode(errors="replace")
-                _err(f'\033[31m  could not export submodule "{path}":\033[0m\n{message}')
-                return False
+                raise log.Failure(
+                    f'could not export submodule "{path}":\n{failed.stderr.decode(errors="replace").rstrip()}'
+                ) from failed
         # The export carries the snapshot's `uv.lock` but never its `.venv`, which is untracked - and
         # forge resolves a declared vyper compiler before it compiles anything, including a solidity
-        # file that could never import vyper. Reported rather than fatal: a tree with no vyper in it
-        # builds without this, so the build's own error is the verdict if one follows.
+        # file that could never import vyper. A warning rather than a failure: a tree with no vyper in
+        # it builds without this, so the build's own error is the verdict if one follows.
         if unavailable := install_toolchain(tree):
-            _err(f"\033[31m  the pinned toolchain could not be installed:\033[0m\n{unavailable}\n")
+            LOGGER.warning(f"the pinned toolchain could not be installed:\n{unavailable}")
         self.tree_out = self._in_root("revision-out")
         self.tree_cache = self._in_root("revision-cache")
-        return True
 
     def overlay_and_build_revision(self, rev: str, overlay: list[str], build: list[str]) -> tuple[bool, str]:
         """Overlay the revision's source into the shared export and build the requested contracts.
@@ -551,9 +530,9 @@ class _Builds:
             failure = self._write_blob(f"{self.base}:{path}", self.tree / path)
             if failure is not None:
                 # The snapshot holds it - `cat-file -e` just said so - so a read that fails here is
-                # not the absent-path case and would otherwise leave the previous revision's source
+                # not the absent-path case, and going on would leave the previous revision's source
                 # in place for the next build to read.
-                _err(f"\033[31m  could not restore {path} to the snapshot:\033[0m\n{failure}")
+                raise log.Failure(f"could not restore {path} to the snapshot:\n{failure.rstrip()}")
 
     def cleanup(self) -> None:
         """Remove the exported tree and build dirs. Idempotent.
@@ -662,9 +641,9 @@ def _resolve_revisions(args: list[str]) -> tuple[list[str], dict[str, str], bool
         if any(metacharacter in arg for metacharacter in "*?["):
             matches = _git_lines("tag", "-l", arg)
             if not matches:
-                _out(f"INFO: No tags match '{arg}', here or on origin\n")
+                LOGGER.info(f"No tags match '{arg}', here or on origin")
                 continue
-            _out(f"INFO: pattern '{arg}' matched {len(matches)} tag{'' if len(matches) == 1 else 's'}\n")
+            LOGGER.info(f"pattern '{arg}' matched {len(matches)} tag{'' if len(matches) == 1 else 's'}")
             for tag in matches:
                 revisions.append(tag)
                 rev_sha[tag] = _git_value("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}") or ""
@@ -672,12 +651,14 @@ def _resolve_revisions(args: list[str]) -> tuple[list[str], dict[str, str], bool
         sha = _git_value("rev-parse", "--verify", "--quiet", f"refs/tags/{arg}^{{commit}}")
         if sha:
             if _git("show-ref", "--verify", "--quiet", f"refs/heads/{arg}").returncode == 0:
-                _out(f'NOTE: "{arg}" is both a tag and a branch; using the tag\n')
+                LOGGER.info(f'"{arg}" is both a tag and a branch; using the tag')
         else:
             sha = _git_value("rev-parse", "--verify", "--quiet", f"{arg}^{{commit}}")
             if not sha:
-                _err(f'\033[31mERROR: "{arg}" is not a tag, branch or commit in this repository\033[0m\n')
-                _err("       if it is a tag this clone has not seen, run `yarn verify-audit --pull` and try again\n")
+                LOGGER.error(
+                    f'"{arg}" is not a tag, branch or commit in this repository\n'
+                    "if it is a tag this clone has not seen, run `yarn verify-audit --pull` and try again"
+                )
                 failed = True
                 continue
         revisions.append(arg)
@@ -706,22 +687,20 @@ def _resolve_scope(revision: str, sha: str, scope: str) -> tuple[list[str], set[
             manifest_path, _, field = token.rpartition(":")
             done = _git("show", f"{sha}:{manifest_path}")
             if done.returncode != 0:
-                _out(f'\033[31m  ERROR: scope manifest "{manifest_path}" not found at revision "{revision}"\033[0m\n')
+                LOGGER.error(f'scope manifest "{manifest_path}" not found at revision "{revision}"')
                 failed = True
                 continue
             paths = [p for p in _manifest_paths(done.stdout, field) if p]
             for contract_path in paths:
                 deployed.add(contract_path.split(":", 1)[0])
             if not paths:
-                _out(
-                    f'\033[31m  ERROR: scope manifest "{manifest_path}" field "{field}"'
-                    f' for revision "{revision}" yielded no paths\033[0m\n'
+                LOGGER.error(
+                    f'scope manifest "{manifest_path}" field "{field}" for revision "{revision}" yielded no paths'
                 )
                 failed = True
         elif token.endswith(".json"):
-            _out(
-                f'\033[31m  ERROR: manifest scope "{token}" for revision "{revision}"'
-                f' needs a field, e.g. "{token}:contractPath"\033[0m\n'
+            LOGGER.error(
+                f'manifest scope "{token}" for revision "{revision}" needs a field, e.g. "{token}:contractPath"'
             )
             failed = True
         else:
@@ -757,8 +736,8 @@ def _changed_since(sha: str) -> tuple[dict[str, str], dict[str, str], list[str]]
     return rename_src, status, changed
 
 
-def _print_diff(sha: str, path: str, rename_src: dict[str, str]) -> None:
-    """The file's diff since the revision, truncated to 20 lines.
+def _print_diff(console: Console, sha: str, path: str, rename_src: dict[str, str]) -> None:
+    """The file's diff since the revision, truncated to 20 lines, in git's colours when `console` prints in colour.
 
     A renamed file needs BOTH paths in the pathspec and -M -l0: rename detection pairs only among
     the paths that survive the pathspec, so asking for the new path alone leaves the old one out,
@@ -773,7 +752,7 @@ def _print_diff(sha: str, path: str, rename_src: dict[str, str]) -> None:
             "git",
             "diff",
             "--minimal",
-            "--color=always",
+            "--color=always" if console.color_system and not console.no_color else "--color=never",
             "-M",
             "-l0",
             "--diff-filter=DMRT",
@@ -788,10 +767,10 @@ def _print_diff(sha: str, path: str, rename_src: dict[str, str]) -> None:
     changes = done.stdout.rstrip("\n")
     lines = changes.split("\n")
     if len(lines) > 20:
-        _out("\n".join(lines[:20]) + "\n")
-        _out("\033[2m    ... (truncated to 20 lines)\033[0m\n")
+        print("\n".join(lines[:20]))
+        console.print("    ... (truncated to 20 lines)", style="failed.detail")
     else:
-        _out(changes + "\n")
+        print(changes)
 
 
 def _check_baselines(found: Review) -> int:
@@ -812,31 +791,35 @@ def _check_baselines(found: Review) -> int:
     failures = 0
     if found.orphaned:
         failures = 1
-        _err(
-            f"\033[31mERROR: {len(found.orphaned)} recorded contract(s) are named by no manifest — a"
-            " deployment record was removed, and the contract is still on chain:\033[0m\n"
+        LOGGER.error(
+            "\n".join(
+                [
+                    f"{len(found.orphaned)} recorded contract(s) are named by no manifest — a deployment record was"
+                    " removed, and the contract is still on chain:",
+                    *(f"  {baseline.chain} {baseline.address} {baseline.contractType}" for baseline in found.orphaned),
+                ]
+            )
         )
-        for baseline in found.orphaned:
-            _err(f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}\033[0m\n")
 
     if found.retiring:
         failures = 1
         # A state file moved under deprecated/ retires its deployment; `--write` takes it off the record.
-        _err(
-            f"\033[31mERROR: {len(found.retiring)} recorded contract(s) name a retired state file, which the record"
-            " still lists:\033[0m\n"
-        )
-        for baseline, retired in found.retiring:
-            _err(
-                f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}: {', '.join(retired)}\033[0m\n"
+        LOGGER.error(
+            "\n".join(
+                [
+                    f"{len(found.retiring)} recorded contract(s) name a retired state file, which the record still"
+                    " lists:",
+                    *(
+                        f"  {baseline.chain} {baseline.address} {baseline.contractType}: {', '.join(retired)}"
+                        for baseline, retired in found.retiring
+                    ),
+                    "run `yarn verify-audit --write`, which takes them off the record",
+                ]
             )
-        _err("       run `yarn verify-audit --write`, which takes them off the record\n")
+        )
 
     if found.unreachable:
         failures = 1
-        _err(
-            f"\033[31mERROR: {len(found.unreachable)} baseline(s) name a commit this checkout cannot resolve:\033[0m\n"
-        )
         # The ONE remote call left, and it runs only once something is already wrong: if origin names
         # the commit, the repair is to fetch rather than to go hunting for something believed lost.
         # A check that passes must never need the network; a check that is failing may improve its
@@ -845,95 +828,97 @@ def _check_baselines(found: Review) -> int:
             on_origin = origin_tags(Path.cwd())
         except OriginUnanswered:
             on_origin = {}
+        lines = [f"{len(found.unreachable)} baseline(s) name a commit this checkout cannot resolve:"]
         for baseline, reach in found.unreachable:
             says = {
                 "none": "here, but no branch or tag reaches it — put it on one",
                 "absent": "this repository does not have this commit at all — fetch it, or the baseline is dead",
             }[reach]
-            _err(f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}\033[0m\n")
-            _err(f"\033[31m    {baseline.commit[:10]}: {says}\033[0m\n")
+            lines.append(f"  {baseline.chain} {baseline.address} {baseline.contractType}")
+            lines.append(f"    {baseline.commit[:10]}: {says}")
             if held := [tag for tag, at in on_origin.items() if at.commit == baseline.commit]:
-                _err(
-                    f"\033[31m      origin has {', '.join(sorted(held))} naming it —"
-                    " `yarn verify-audit --pull` and run again\033[0m\n"
+                lines.append(
+                    f"      origin has {', '.join(sorted(held))} naming it — `yarn verify-audit --pull` and run again"
                 )
+        LOGGER.error("\n".join(lines))
 
     if found.inputs_missing:
         failures = 1
-        _err(
-            f"\033[31mERROR: {len(found.inputs_missing)} baseline(s) name inputs this repository no"
-            " longer holds, so nothing here rebuilds what they record:\033[0m\n"
-        )
+        lines = [
+            f"{len(found.inputs_missing)} baseline(s) name inputs this repository no longer holds, so nothing here"
+            " rebuilds what they record:"
+        ]
         for baseline, paths in found.inputs_missing:
-            _err(f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}\033[0m\n")
-            for path in paths:
-                _err(f"\033[31m    {path}\033[0m\n")
-        _err(
-            "\033[31m  The record names the exact bytes each source had at its commit. Either history was"
-            " rewritten under it, or a submodule pin went away.\033[0m\n"
+            lines.append(f"  {baseline.chain} {baseline.address} {baseline.contractType}")
+            lines.extend(f"    {path}" for path in paths)
+        lines.append(
+            "The record names the exact bytes each source had at its commit. Either history was rewritten under it,"
+            " or a submodule pin went away."
         )
+        LOGGER.error("\n".join(lines))
 
     if found.inputs_unchecked:
-        # A LOG, not an error: it means no checkout of that dependency's repository is in this tree at
+        # Info, not an error: it means no checkout of that dependency's repository is in this tree at
         # all - a clone without its submodules - and a clone that cannot look cannot answer. A mount
         # since removed from the tree is not this: it is read from any checkout of the same repository.
-        _log(
+        LOGGER.info(
             f"{len(found.inputs_unchecked)} baseline(s) have inputs inside submodules this clone does not"
             " hold, so they were not checked"
         )
 
     if found.misnamed:
         failures = 1
-        _err(
-            f"\033[31mERROR: {len(found.misnamed)} deployment record(s) name a contract their own source"
-            " does not declare:\033[0m\n"
-        )
+        lines = [f"{len(found.misnamed)} deployment record(s) name a contract their own source does not declare:"]
         for baseline, declares in found.misnamed:
-            _err(f"\033[31m  {baseline.chain} {baseline.address}\033[0m\n")
-            _err(
-                f"\033[31m    the record says {baseline.contractType}, but {baseline.source} at"
-                f" {baseline.commit[:10]} declares {declares or 'no single contract'}\033[0m\n"
+            lines.append(f"  {baseline.chain} {baseline.address}")
+            lines.append(
+                f"    the record says {baseline.contractType}, but {baseline.source} at {baseline.commit[:10]} declares"
+                f" {declares or 'no single contract'}"
             )
-        _err(
-            "\033[31m  A deployment record is a record of a DEPLOYMENT, so its name is the name at deploy"
-            " time.\033[0m\n"
+        lines.append("A deployment record is a record of a DEPLOYMENT, so its name is the name at deploy time.")
+        lines.append(
+            "A disagreement means the record was rewritten afterwards — restore what it said when the deploy happened."
         )
-        _err(
-            "\033[31m  A disagreement means the record was rewritten afterwards — restore what it said"
-            " when the deploy happened.\033[0m\n"
-        )
+        LOGGER.error("\n".join(lines))
 
     if found.unrecorded_libraries:
         failures = 1
-        _err(
-            f"\033[31mERROR: {len(found.unrecorded_libraries)} library link(s) of recorded contracts are not in the"
-            " state file that records the contract, so nothing proves those libraries:\033[0m\n"
-        )
-        for baseline, state_file, library, address in found.unrecorded_libraries:
-            _err(
-                f"\033[31m  {state_file}: {baseline.contractType} {baseline.address} links {library} at {address},"
-                " which the file does not record\033[0m\n"
+        LOGGER.error(
+            "\n".join(
+                [
+                    f"{len(found.unrecorded_libraries)} library link(s) of recorded contracts are not in the state file"
+                    " that records the contract, so nothing proves those libraries:",
+                    *(
+                        f"  {state_file}: {baseline.contractType} {baseline.address} links {library} at {address},"
+                        " which the file does not record"
+                        for baseline, state_file, library, address in found.unrecorded_libraries
+                    ),
+                    "run `yarn verify-audit --write`, which records each, with the time of the block that created it",
+                ]
             )
-        _err("       run `yarn verify-audit --write`, which records each, with the time of the block that created it\n")
+        )
 
     # What a state file says of what the record proves: the source and libraries of each implementation, the
     # libraries they link, an entry for each implementation its proxies run, and the newest schema.
     behind = incomplete(Path.cwd(), read_baselines(Path.cwd()))
     if behind:
         failures = 1
-        _err(
-            f"\033[31mERROR: {len(behind)} state file(s) do not say what the record proves, have no entry for an"
-            " implementation their proxies run, or are not in the newest schema:\033[0m\n"
+        LOGGER.error(
+            "\n".join(
+                [
+                    f"{len(behind)} state file(s) do not say what the record proves, have no entry for an"
+                    " implementation their proxies run, or are not in the newest schema:",
+                    *(f"  {name}: {entries} entr(ies) to complete or add" for name, entries in behind),
+                    "run `yarn verify-audit --write` to complete them",
+                ]
+            )
         )
-        for name, entries in behind:
-            _err(f"\033[31m  {name}: {entries} entr(ies) to complete or add\033[0m\n")
-        _err("       run `yarn verify-audit --write` to complete them\n")
 
     return failures
 
 
 def _summarise_baselines(found: Review) -> None:
-    """What is left to record in a repository with no record yet — a LOG, never a warning.
+    """What is left to record in a repository with no record yet — info, never a warning.
 
     Everything here is a fact about a repository part-way through converting, not a fault: it starts
     with every contract unrecorded, and a check red until a long migration finishes is one people learn
@@ -946,28 +931,18 @@ def _summarise_baselines(found: Review) -> None:
     every one vanished, nothing would be lost but the view - so an absent tag is neither an error nor
     something to act on, and creating one is never the repair for anything."""
     for problem in found.unreadable:
-        _log(f"  {problem.entry.manifest}: {problem.entry.recorded_path} — {problem.reason}")
+        LOGGER.info(f"  {problem.entry.manifest}: {problem.entry.recorded_path} — {problem.reason}")
     for problem in found.conflicts:
         # The address here rather than in the reason: the reason is about the FIELDS in dispute, and the
         # row has to say which deployed contract they are disputing.
-        _log(f"  manifests disagree — {problem.entry.chain_id}/{problem.entry.address} {problem.reason}")
+        LOGGER.info(f"  manifests disagree — {problem.entry.chain_id}/{problem.entry.address} {problem.reason}")
     if found.unrecovered:
-        _log(
+        LOGGER.info(
             f"{len(found.recorded)} of {len(found.recorded) + len(found.unrecovered)} deployed contracts"
             " have a recorded source commit"
         )
     elif found.recorded:
-        _log(f"all {len(found.recorded)} deployed contracts have a recorded source commit")
-
-
-def _unreadable(unreadable: UnreadableRecord | UnreadableLabels) -> int:
-    """Say that the record or the labels file cannot be read, and what to do: the check, `--write` and
-    `--push` all read both first, and stop on either the same way."""
-    first, *rest = str(unreadable).splitlines()
-    _err(f"\033[31mERROR: {first}\033[0m\n")
-    for line in rest:
-        _err(f"       {line}\n")
-    return 1
+        LOGGER.info(f"all {len(found.recorded)} deployed contracts have a recorded source commit")
 
 
 @log.entry_point
@@ -981,13 +956,11 @@ def _run(args: list[str]) -> int:
     # would ignore something the caller deliberately asked for. There is no value meaning "no
     # profile", so it is refused rather than resolved either way.
     if os.environ.get("FOUNDRY_PROFILE"):
-        _err(
-            "\033[31mERROR: FOUNDRY_PROFILE is set"
-            f' ("{os.environ["FOUNDRY_PROFILE"]}"), and it would decide which foundry.toml'
-            " settings this audit compiles with\033[0m\n"
+        raise log.Failure(
+            f'FOUNDRY_PROFILE is set ("{os.environ["FOUNDRY_PROFILE"]}"), and it would decide which foundry.toml'
+            " settings this audit compiles with\n"
+            "unset it and run again; the audit compiles with the default profile"
         )
-        _err("       unset it and run again; the audit compiles with the default profile\n")
-        return 1
 
     # What this tree is built from, before anything is said about what is in it. A dependency's
     # guarantees were established against ITS pins and are spent against ours - bao-base verifies
@@ -1008,7 +981,7 @@ def _run(args: list[str]) -> int:
     conflicts = subprocess.run([sys.executable, "-m", "bao_base.dependency_conflicts"]).returncode
     if conflicts != 0:
         return conflicts
-    _log("every dependency shared with a repository this one depends on is staged at the same commit")
+    LOGGER.info("every dependency shared with a repository this one depends on is staged at the same commit")
 
     if flags := [flag for flag in ("--pull", "--write", "--push") if flag in args]:
         # Each switch changes one side, as git's fetch, commit and push do.
@@ -1047,36 +1020,31 @@ def _run(args: list[str]) -> int:
         #
         # No other argument, refused by name: an argument it ignored would read as obeyed.
         if others := [argument for argument in args if argument not in flags]:
-            _err(
-                f"\033[31mERROR: verify-audit {' '.join(flags)} takes no other argument, and was given"
-                f" {' '.join(others)}\033[0m\n"
+            raise log.Failure(
+                f"verify-audit {' '.join(flags)} takes no other argument, and was given {' '.join(others)}"
             )
-            return 1
         # A detached HEAD is refused rather than written to. The TAGS would be placed correctly - they
         # go on the commits the record names, never on HEAD - but `deployed.json` has to be committed,
         # and there is no branch to commit it onto. A detached HEAD is also nearly always a throwaway
         # checkout - a CI job, a bisect, a worktree - where taking, leaving or publishing refs is a
         # surprise rather than a repair.
         if _git("symbolic-ref", "--quiet", "HEAD").returncode != 0:
-            _err(f"\033[31mERROR: HEAD is detached, and verify-audit {' '.join(flags)} runs only on a branch\033[0m\n")
-            _err("       check out the branch the record belongs on and run this again\n")
-            return 1
+            raise log.Failure(
+                f"HEAD is detached, and verify-audit {' '.join(flags)} runs only on a branch\n"
+                "check out the branch the record belongs on and run this again"
+            )
+        # The record or the labels file that cannot be read is a Failure, which stops the check, `--write` and
+        # `--push` the same way: each reads both first.
         status = 0
-        try:
-            if "--pull" in flags:
-                status = pull(Path.cwd())
-            if "--write" in flags:
-                status = max(status, run(Path.cwd(), write=True))
-            if "--push" in flags:
-                status = max(status, publish(Path.cwd()))
-        except (UnreadableRecord, UnreadableLabels) as unreadable:
-            return _unreadable(unreadable)
+        if "--pull" in flags:
+            status = pull(Path.cwd())
+        if "--write" in flags:
+            status = max(status, run(Path.cwd(), write=True))
+        if "--push" in flags:
+            status = max(status, publish(Path.cwd()))
         return status
 
-    try:
-        found = review(Path.cwd())
-    except (UnreadableRecord, UnreadableLabels) as unreadable:
-        return _unreadable(unreadable)
+    found = review(Path.cwd())
     if _check_baselines(found) != 0:
         return 1
 
@@ -1086,28 +1054,40 @@ def _run(args: list[str]) -> int:
     # keeps the tag comparison, so this converts one repository at a time and none is left unchecked in
     # between; a repository converts by gaining the file.
     if (Path.cwd() / RECORD).is_file():
-        # Everything below is an ERROR here and a log in a repository that has not converted. Once the
+        # Everything below is an error here and info in a repository that has not converted. Once the
         # record IS the audit, a deployed contract it does not describe is a contract nothing checks,
         # and an entry it cannot read or cannot settle is a hole in the same coverage.
         gaps = 0
         if found.unrecovered:
             gaps = 1
-            _err(
-                f"\033[31mERROR: {len(found.unrecovered)} deployed contract(s) have no baseline, so the"
-                f" record does not cover what is deployed:\033[0m\n"
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{len(found.unrecovered)} deployed contract(s) have no baseline, so the record does not cover"
+                        " what is deployed:",
+                        *(
+                            f"  {entry.chain}/{entry.address}  {entry.name or '(unnamed)'}"
+                            for entry in found.unrecovered
+                        ),
+                        "run `yarn verify-audit --write` to record them",
+                    ]
+                )
             )
-            for entry in found.unrecovered:
-                _err(f"\033[31m  {entry.chain}/{entry.address}  {entry.name or '(unnamed)'}\033[0m\n")
-            _err("       run `yarn verify-audit --write` to record them\n")
 
         if found.unreadable:
             gaps = 1
-            _err(
-                f"\033[31mERROR: {len(found.unreadable)} deployment record(s) cannot be identified, so no"
-                " baseline can cover them:\033[0m\n"
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{len(found.unreadable)} deployment record(s) cannot be identified, so no baseline can cover"
+                        " them:",
+                        *(
+                            f"  {problem.entry.manifest}: {problem.entry.recorded_path} — {problem.reason}"
+                            for problem in found.unreadable
+                        ),
+                    ]
+                )
             )
-            for problem in found.unreadable:
-                _err(f"\033[31m  {problem.entry.manifest}: {problem.entry.recorded_path} — {problem.reason}\033[0m\n")
 
         if found.missing_tags:
             gaps = 1
@@ -1119,100 +1099,104 @@ def _run(args: list[str]) -> int:
             # Listed by TAG, because each one is one tag to make. The contracts a tag covers are listed
             # under it, so the count of tags and the count of contracts both show.
             covered = {baseline.address for built in found.missing_tags.values() for baseline in built}
-            _err(
-                f"\033[31mERROR: {len(found.missing_tags)} deployment tag(s) the record derives are not here."
-                f" They cover {len(covered)} deployed contract(s):\033[0m\n"
-            )
+            lines = [
+                f"{len(found.missing_tags)} deployment tag(s) the record derives are not here. They cover"
+                f" {len(covered)} deployed contract(s):"
+            ]
             for tag, built in found.missing_tags.items():
-                _err(f"\033[31m  {tag}: not here; on {built[0].commit[:10]}, covering {len(built)}:\033[0m\n")
-                for baseline in built:
-                    _err(f"\033[31m    {baseline.chain} {baseline.address} {baseline.contractType}\033[0m\n")
-            _err(
-                f"       run `yarn verify-audit --pull --write`, check the tags, commit {RECORD} and {LABELS}, then"
-                " `yarn verify-audit --push`\n"
+                lines.append(f"  {tag}: not here; on {built[0].commit[:10]}, covering {len(built)}:")
+                lines.extend(f"    {baseline.chain} {baseline.address} {baseline.contractType}" for baseline in built)
+            lines.append(
+                f"run `yarn verify-audit --pull --write`, check the tags, commit {RECORD} and {LABELS}, then"
+                " `yarn verify-audit --push`"
             )
+            LOGGER.error("\n".join(lines))
 
         if found.untagged_libraries:
             gaps = 1
             # A library makes no tag of its own, so its commit is kept only by a tag whose commit holds it in its
             # history. Facts only: no switch repairs it.
-            _err(
-                f"\033[31mERROR: {len(found.untagged_libraries)} librar(ies) are recorded at a commit no deployment"
-                " tag the record derives holds in its history:\033[0m\n"
-            )
-            for baseline in found.untagged_libraries:
-                _err(
-                    f"\033[31m  {baseline.chain} {baseline.address} {baseline.contractType}: recorded at"
-                    f" {baseline.commit[:10]}\033[0m\n"
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{len(found.untagged_libraries)} librar(ies) are recorded at a commit no deployment tag the"
+                        " record derives holds in its history:",
+                        *(
+                            f"  {baseline.chain} {baseline.address} {baseline.contractType}: recorded at"
+                            f" {baseline.commit[:10]}"
+                            for baseline in found.untagged_libraries
+                        ),
+                    ]
                 )
+            )
 
         if found.label_errors:
             gaps = 1
             # A tag the record wants has no usable label, so `--write` cannot make it, or an entry labels
             # a tag the record does not derive, so its words go nowhere.
-            _err(f"\033[31mERROR: {len(found.label_errors)} problem(s) with {LABELS}:\033[0m\n")
-            for line in found.label_error_lines:
-                _err(f"\033[31m{line}\033[0m\n")
-            _err(
-                f"       correct each entry named above in {LABELS}. For a tag with none, run `yarn verify-audit"
-                " --write`: it adds one with the words of the same deploy's entry under an earlier name, or"
-                " empty. Fill in each empty entry, then run it again\n"
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{len(found.label_errors)} problem(s) with {LABELS}:",
+                        *found.label_error_lines,
+                        f"correct each entry named above in {LABELS}. For a tag with none, run `yarn verify-audit"
+                        " --write`: it adds one with the words of the same deploy's entry under an earlier name, or"
+                        " empty. Fill in each empty entry, then run it again",
+                    ]
+                )
             )
 
         if found.wrong_tags:
             gaps = 1
             # A tag on each recorded commit is not enough: one that differs from what the record derives is
             # dated otherwise than its deploy, or says the wrong thing. In CI these are GitHub's tags.
-            _err(
-                f"\033[31mERROR: {len(found.wrong_tags)} deployment tag(s) differ from what the record"
-                " derives:\033[0m\n"
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{len(found.wrong_tags)} deployment tag(s) differ from what the record derives:",
+                        *(f"  {tag}: {faults}" for tag, faults in found.wrong_tags),
+                        "run `yarn verify-audit --pull --write`, check and commit, then `yarn verify-audit --push`",
+                    ]
+                )
             )
-            for tag, faults in found.wrong_tags:
-                _err(f"\033[31m  {tag}: {faults}\033[0m\n")
-            _err("       run `yarn verify-audit --pull --write`, check and commit, then `yarn verify-audit --push`\n")
 
         if found.stale_tags:
             gaps = 1
             # A deployment tag under a name the record no longer derives: GitHub would list its deploy twice.
             # What deletes it depends on what origin holds, which only origin can say. So origin is asked here,
             # once such a tag is found, and a check with nothing to report never reaches it.
-            _err(
-                f"\033[31mERROR: {len(found.stale_tags)} deployment tag(s) here have a name the record no longer"
-                " derives:\033[0m\n"
-            )
+            lines = [f"{len(found.stale_tags)} deployment tag(s) here have a name the record no longer derives:"]
             try:
                 origin = origin_tags(Path.cwd())
             except OriginUnanswered as unanswered:
                 origin = None
-                _err(f"       origin could not be asked for its tags:\n         {unanswered}\n")
+                lines.append(f"origin could not be asked for its tags:\n  {unanswered}")
             record = [*found.recorded, *found.orphaned]
             here = Here(Path.cwd(), Path.cwd())
             old_here = [old for old in old_names(Path.cwd(), record, origin, here) if old.tag in found.stale_tags]
             for old in old_here:
-                _err(f"\033[31m  {old.said[0]}\033[0m\n")
-                _err(f"       {' '.join(old.said[1:])} To delete it:\n")
-                for step in old.steps:
-                    _err(f"         {step}\n")
+                lines.append(f"  {old.said[0]}")
+                lines.append(f"    {' '.join(old.said[1:])} To delete it:")
+                lines.extend(f"      {step}" for step in old.steps)
             # Once the tag is deleted here, this check finds nothing to ask origin about. doctor asks on every run.
             if origin is None:
-                _err(f"       Once origin can be asked, {here.doctor()} says what to delete there\n")
+                lines.append(f"Once origin can be asked, {here.doctor()} says what to delete there")
+            LOGGER.error("\n".join(lines))
 
         if found.conflicts:
             gaps = 1
-            _err(
-                f"\033[31mERROR: {len(found.conflicts)} address(es) are described by manifests that"
-                " disagree, so what is deployed there is unsettled:\033[0m\n"
-            )
+            lines = [
+                f"{len(found.conflicts)} address(es) are described by manifests that disagree, so what is deployed"
+                " there is unsettled:"
+            ]
             for problem in found.conflicts:
-                where = f"{problem.entry.chain_id}/{problem.entry.address}"
-                _err(f"\033[31m  {where} {problem.reason}\033[0m\n")
-                _err(
-                    f"\033[31m    claimed by {', '.join(problem.entry.manifests or (problem.entry.manifest,))}\033[0m\n"
-                )
+                lines.append(f"  {problem.entry.chain_id}/{problem.entry.address} {problem.reason}")
+                lines.append(f"    claimed by {', '.join(problem.entry.manifests or (problem.entry.manifest,))}")
+            LOGGER.error("\n".join(lines))
 
         if gaps:
             return 1
-        _log(f"{RECORD} covers every deployed contract the manifests describe")
+        LOGGER.info(f"{RECORD} covers every deployed contract the manifests describe")
         return 0
 
     ignores, scopes = _parse_ignore_file()
@@ -1227,12 +1211,10 @@ def _run(args: list[str]) -> int:
         try:
             on_origin = origin_tags(Path.cwd())
         except OriginUnanswered as unanswered:
-            _err(
-                "\033[31mERROR: could not ask origin for its tags, so the audit cannot say this clone holds every"
-                " tag the patterns match\033[0m\n"
-            )
-            _err(f"       {unanswered}\n")
-            return 1
+            raise log.Failure(
+                "could not ask origin for its tags, so the audit cannot say this clone holds every tag the patterns"
+                f" match\n{unanswered}"
+            ) from unanswered
         listed = _git_lines("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/tags")
         held = dict(line.split(" ") for line in listed)
         behind = [
@@ -1241,19 +1223,17 @@ def _run(args: list[str]) -> int:
             if any(fnmatch.fnmatchcase(tag, pattern) for pattern in patterns) and held.get(tag) != there.object
         ]
         if behind:
-            _err(
-                f"\033[31mERROR: origin holds {len(behind)} tag(s) the patterns match that this clone does not"
-                " hold as origin does:\033[0m\n"
-            )
-            for tag, absent in behind:
-                _err(f"\033[31m  {tag}: {'not here' if absent else 'here as another object'}\033[0m\n")
-            _err("       run `yarn verify-audit --pull`, then run this again\n")
+            lines = [
+                f"origin holds {len(behind)} tag(s) the patterns match that this clone does not hold as origin does:",
+                *(f"  {tag}: {'not here' if absent else 'here as another object'}" for tag, absent in behind),
+                "run `yarn verify-audit --pull`, then run this again",
+            ]
             if clashing := [tag for tag, absent in behind if not absent and not tag.startswith(DEPLOY_TAGS)]:
-                _err(
-                    "       --pull takes origin's copy of a deployment tag only. To take origin's copy of the others:\n"
+                lines.append(
+                    "--pull takes origin's copy of a deployment tag only. To take origin's copy of the others:"
                 )
-                _err(f"         git fetch origin {' '.join(f'+refs/tags/{tag}:refs/tags/{tag}' for tag in clashing)}\n")
-            return 1
+                lines.append(f"  git fetch origin {' '.join(f'+refs/tags/{tag}:refs/tags/{tag}' for tag in clashing)}")
+            raise log.Failure("\n".join(lines))
 
     # A shallow repository is refused rather than audited. It holds an unknown subset of the tagged
     # commits - the tag at the cloned tip is there, older ones are not - so the patterns below would
@@ -1262,23 +1242,17 @@ def _run(args: list[str]) -> int:
     # run, and the fetch above does not repair it: fetching into a shallow clone keeps it shallow.
     shallow = _git_value("rev-parse", "--is-shallow-repository")
     if shallow is None:
-        _err("ERROR: could not determine whether this is a shallow repository\n")
-        return 1
+        raise log.Failure("could not determine whether this is a shallow repository")
     if shallow == "true":
-        _err(
-            "ERROR: this is a shallow clone, so an unknown subset of tagged commits is absent"
-            " and the audit cannot be complete\n"
+        raise log.Failure(
+            "this is a shallow clone, so an unknown subset of tagged commits is absent and the audit cannot be"
+            " complete\n"
+            "fetch the full history first (in GitHub Actions: actions/checkout with fetch-depth: 0)"
         )
-        _err("       fetch the full history first (in GitHub Actions: actions/checkout with fetch-depth: 0)\n")
-        return 1
 
     # Taken once, before any revision is looked at, so a tree that cannot be snapshotted is reported
     # on its own rather than part-way through a comparison that would then mean something else.
-    base = _snapshot_commit()
-    if base is None:
-        return 1
-
-    builds = _Builds(base)
+    builds = _Builds(_snapshot_commit())
     try:
         drift = _compare_revisions(args, builds, ignores, scopes)
     finally:
@@ -1295,10 +1269,13 @@ def _run(args: list[str]) -> int:
 
 def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str], scopes: dict[str, str]) -> int:
     revisions, rev_sha, fail = _resolve_revisions(args)
+    # The audit's result, in the styles and marks every tool's result shares. A line is never wrapped, so a path in
+    # it stays whole.
+    console = Console(theme=THEME, markup=False, highlight=False, soft_wrap=True)
 
     for revision in revisions:
         sha = rev_sha[revision]
-        _out(f"\n\033[1;36m=== {revision} ===\033[0m\n")
+        console.print(f"\n=== {revision} ===", style="bold")
 
         scope = scopes.get(revision, "src")
         scope_dirs, deployed, scope_failed = _resolve_scope(revision, sha, scope)
@@ -1324,25 +1301,22 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
                 if _in_scope(entry, scope_dirs, deployed, rename_src):
                     ignore_files.append(entry)
                 else:
-                    _out(
-                        f'\033[31m  ERROR: .verify-audit-ignore entry: "{entry}" for revision'
-                        f' "{revision}" is outside its scope {{{scope}}} — remove it\033[0m\n'
+                    LOGGER.error(
+                        f'.verify-audit-ignore entry: "{entry}" for revision "{revision}" is outside its scope'
+                        f" {{{scope}}} — remove it"
                     )
                     fail = True
 
         # Whole-revision ignore
         if revision in ignores and ignores[revision] == "":
             if not changed:
-                _out(
-                    f'\033[31m  ERROR: stale .verify-audit-ignore entry: revision "{revision}"'
-                    " has no changes — remove it\033[0m\n"
-                )
+                LOGGER.error(f'stale .verify-audit-ignore entry: revision "{revision}" has no changes — remove it')
                 fail = True
-            _out("\033[2m(ignored via .verify-audit-ignore)\033[0m\n")
+            console.print("(ignored via .verify-audit-ignore)", style="passed.detail")
             continue
 
         if not changed:
-            _out("\033[32mno changes under src/\033[0m\n")
+            console.print(f"{log.PASSED_MARK} no changes under src/", style="passed")
             continue
 
         # File-level ignore: check for stale entries, then filter.
@@ -1354,9 +1328,9 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
             # validated against the revision's scope above)
             for entry in ignore_files:
                 if not any(fnmatch.fnmatchcase(f, entry) for f in changed):
-                    _out(
-                        f'\033[31m  ERROR: stale .verify-audit-ignore entry: "{entry}" for revision'
-                        f' "{revision}" has no changes — remove it\033[0m\n'
+                    LOGGER.error(
+                        f'stale .verify-audit-ignore entry: "{entry}" for revision "{revision}" has no changes'
+                        " — remove it"
                     )
                     fail = True
             for f in changed:
@@ -1408,23 +1382,15 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
                     compare_old.append(rename_src.get(f, f))
                     compare_is_ignore.append(True)
                 else:
-                    _out(f"\033[2m  {f} (ignored via .verify-audit-ignore)\033[0m\n")
+                    console.print(f"  {f} (ignored via .verify-audit-ignore)", style="passed.detail")
 
             if compare or vanished:
-                if not builds.ensure_head_out():
-                    return 1
+                builds.ensure_head_out()
                 assert builds.head_out is not None and builds.head_cache is not None
                 built, report = _forge_build(builds.head_out, builds.head_cache, compare + added)
                 if not built:
-                    _err("\033[31m  ERROR: the current tree failed to build — cannot compare bytecode\033[0m\n")
-                    _err(report)
-                    return 1
-                if not builds.ensure_tree():
-                    _err(
-                        "\033[31m  ERROR: could not set up the worktree for the current tree"
-                        " — cannot compare bytecode\033[0m\n"
-                    )
-                    return 1
+                    raise log.Failure(f"the current tree failed to build — cannot compare bytecode\n{report.rstrip()}")
+                builds.ensure_tree()
                 # A vanished file is built at the revision too: its signature is the only handle on
                 # where it went, since its path says nothing once it no longer exists.
                 built, report = builds.overlay_and_build_revision(sha, all_old, compare_old + vanished)
@@ -1436,19 +1402,16 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
                     # longer provides. Naming the wrong one is what made this tool's own failure take
                     # an hour to place.
                     if "Unable to resolve imports" in report or "not found: File not found" in report:
-                        _err(
-                            f'\033[31m  ERROR: the sources at "{revision}" do not resolve in the'
-                            " current tree's build environment — cannot compare bytecode\033[0m\n"
+                        raise log.Failure(
+                            f'the sources at "{revision}" do not resolve in the current tree\'s build environment'
+                            " — cannot compare bytecode\n"
+                            "they import something the current configuration does not cover; forge reports:\n"
+                            f"{report.rstrip()}"
                         )
-                        _err("       they import something the current configuration does not cover; forge reports:\n")
-                    else:
-                        _err(
-                            f'\033[31m  ERROR: the sources at "{revision}" failed to compile'
-                            " — cannot compare bytecode\033[0m\n"
-                        )
-                        _err("       forge reports:\n")
-                    _err(report)
-                    return 1
+                    raise log.Failure(
+                        f'the sources at "{revision}" failed to compile — cannot compare bytecode\n'
+                        f"forge reports:\n{report.rstrip()}"
+                    )
                 assert builds.tree_out is not None
 
                 for f, old_path, is_ignore in zip(compare, compare_old, compare_is_ignore):
@@ -1470,16 +1433,16 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
                                 " became cannot be told apart"
                             )
                         elif is_ignore:
-                            _out(
-                                f'\033[31m  ERROR: stale .verify-audit-ignore entry: "{f}" for revision'
-                                f' "{revision}" would now clear (bytecode-equivalent) — remove it\033[0m\n'
+                            LOGGER.error(
+                                f'stale .verify-audit-ignore entry: "{f}" for revision "{revision}" would now clear'
+                                " (bytecode-equivalent) — remove it"
                             )
                             fail = True
                         else:
-                            _out(f"\033[2m  {f} (cleared: bytecode-equivalent)\033[0m\n")
+                            console.print(f"  {f} (cleared: bytecode-equivalent)", style="passed.detail")
                     else:
                         if is_ignore:
-                            _out(f"\033[2m  {f} (ignored via .verify-audit-ignore)\033[0m\n")
+                            console.print(f"  {f} (ignored via .verify-audit-ignore)", style="passed.detail")
                         else:
                             residue.append(f)
 
@@ -1494,7 +1457,10 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
                     if _signature_identifies(signature_old):
                         matches = _signature_matches(signature_old, builds.head_out, added)
                     if len(matches) == 1:
-                        _out(f"\033[2m  {f} -> {matches[0]} (cleared: paired by bytecode, moved or renamed)\033[0m\n")
+                        console.print(
+                            f"  {f} -> {matches[0]} (cleared: paired by bytecode, moved or renamed)",
+                            style="passed.detail",
+                        )
                     else:
                         residue.append(f)
                         if len(matches) > 1:
@@ -1506,24 +1472,24 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
             check = residue
 
         if not check:
-            _out("\033[32mno changes under src/ (ignored or cleared)\033[0m\n")
+            console.print(f"{log.PASSED_MARK} no changes under src/ (ignored or cleared)", style="passed")
             continue
 
         fail = True
-        _out("\033[31m  CHANGED (not ignored):\033[0m\n")
+        console.print("  CHANGED (not ignored):", style="failed.detail")
         for f in check:
-            _out(f"\033[31m    {f}\033[0m\n")
+            console.print(f"    {f}", style="failed.detail")
             # An unresolved pairing: reported here rather than guessed at above.
             if pair_note.get(f):
-                _out(f"\033[31m      {pair_note[f]}\033[0m\n")
+                console.print(f"      {pair_note[f]}", style="failed.detail")
             # A deletion's diff is the whole file as removals: it says nothing beyond the filename
             # and drowns the other entries. Report the fact instead.
             if status.get(f) == "D":
                 moved = _locate_moved(sha, f)
                 if moved:
-                    _out(f"\033[2m      deleted since the revision; {moved}\033[0m\n")
+                    console.print(f"      deleted since the revision; {moved}", style="failed.detail")
                 else:
-                    _out("\033[2m      deleted since the revision (no diff shown)\033[0m\n")
+                    console.print("      deleted since the revision (no diff shown)", style="failed.detail")
                 continue
             # A pairing git made by TEXTUAL SIMILARITY, whose bytecode then disagreed. Two
             # explanations fit, and no bytecode test separates them: the old file's code is absent
@@ -1534,17 +1500,18 @@ def _compare_revisions(args: list[str], builds: _Builds, ignores: dict[str, str]
             if status.get(f) == "R":
                 old_path = rename_src.get(f, "")
                 if old_path and old_path != f:
-                    _out(
-                        f"\033[31m      {old_path} is GONE from the current tree; git paired it with this file,"
-                        " but their bytecode differs\033[0m\n"
+                    console.print(
+                        f"      {old_path} is GONE from the current tree; git paired it with this file, but their"
+                        " bytecode differs",
+                        style="failed.detail",
                     )
-                    _out(
-                        f"\033[2m      so either {old_path} was renamed here AND changed, or it was"
-                        " removed and git\033[0m\n"
+                    console.print(
+                        f"      so either {old_path} was renamed here AND changed, or it was removed and git",
+                        style="failed.detail",
                     )
-                    _out(f"\033[2m      mis-paired the deletion with {f}, which is simply new\033[0m\n")
-            _print_diff(sha, f, rename_src)
-        _out("\033[31mchanges under src/\033[0m\n")
+                    console.print(f"      mis-paired the deletion with {f}, which is simply new", style="failed.detail")
+            _print_diff(console, sha, f, rename_src)
+        console.print(f"{log.FAILED_MARK} changes under src/", style="failed")
 
     return 1 if fail else 0
 
