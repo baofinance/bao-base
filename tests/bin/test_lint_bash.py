@@ -6,17 +6,23 @@ named file is checked whatever its name; no path searches the conventional sourc
 names files left unchecked. `--lint` runs shellcheck and bao-base's command-substitution check; `--check` and
 `--write` run shfmt. Both tools are the versions bao-base's environment pins.
 
-Each test runs lint-bash through `./run` on files written for it, with the real shellcheck and shfmt.
+Each test runs lint-bash through `./run` on files written for it, with the real shellcheck and shfmt. A test that puts
+a tool of its own first on PATH runs lint-bash's entry point instead: uv puts bao-base's environment, which holds the
+pinned tools, before the PATH it is given.
 """
 
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from bao_base import BAO_BASE
 
 RUN = BAO_BASE / "run"
+# lint-bash's entry point, in the folder of the environment's commands
+ENTRY_POINT = Path(sys.executable).parent / "bao-lint-bash"
 
 BASH = "#!/usr/bin/env bash\n"
 # a command substitution whose exit status nothing checks, and what the command-substitution check says of it
@@ -24,10 +30,10 @@ SUBSTITUTION = 'echo "today $(date)"\n'
 FINDING = "Command substitution used as argument without error checking"
 
 
-def run_lint_bash(cwd, *arguments, env=None):
-    """Run `./run lint-bash` with these arguments in `cwd`; return its exit status and combined output."""
+def run_lint_bash(cwd, *arguments, env=None, command=(str(RUN), "lint-bash")):
+    """Run lint-bash with these arguments in `cwd`, started by `command`; return its exit status and combined output."""
     done = subprocess.run(
-        [str(RUN), "lint-bash", *map(str, arguments)],
+        [*command, *map(str, arguments)],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -397,26 +403,38 @@ def test_the_pinned_shellcheck_runs_not_one_on_the_path(tmp_path, recording_stub
     # every computer and CI lint with the one version bao-base's environment pins
     (tmp_path / "subject.sh").write_text(BASH + "echo hello\n")
     shellcheck = recording_stub("shellcheck", exit_code=3)
-    status, output = run_lint_bash(tmp_path, "--lint", "subject.sh", env={"PATH": shellcheck.environ["PATH"]})
+    status, output = run_lint_bash(
+        tmp_path, "--lint", "subject.sh", env={"PATH": shellcheck.environ["PATH"]}, command=(str(ENTRY_POINT),)
+    )
     assert status == 0, output
     assert shellcheck.calls() == [], output
 
 
-def test_shfmt_is_neither_downloaded_nor_taken_from_the_path(tmp_path, recording_stub):
-    # the shfmt bao-base's environment pins runs: none is fetched into the home folder, and one on PATH is not used.
-    # uv runs offline too, so building the environment downloads nothing either.
+def test_the_pinned_shfmt_runs_not_one_on_the_path(tmp_path, recording_stub):
+    # every computer and CI format with the one version bao-base's environment pins
+    (tmp_path / "subject.sh").write_text(FORMATTED)
+    shfmt = recording_stub("shfmt", exit_code=3)
+    status, output = run_lint_bash(
+        tmp_path, "--check", "subject.sh", env={"PATH": shfmt.environ["PATH"]}, command=(str(ENTRY_POINT),)
+    )
+    assert status == 0, output
+    assert shfmt.calls() == [], output
+
+
+def test_shfmt_is_not_downloaded(tmp_path, recording_stub):
+    # the shfmt bao-base's environment pins runs: none is fetched into the home folder. uv runs offline too, so
+    # building the environment downloads nothing either. curl is not in the environment, so the stub is the curl a
+    # lookup by name finds.
     home = tmp_path / "home"
     home.mkdir()
     (tmp_path / "subject.sh").write_text(FORMATTED)
     curl = recording_stub("curl", exit_code=3)
-    shfmt = recording_stub("shfmt", exit_code=3)
     status, output = run_lint_bash(
         tmp_path,
         "--check",
         "subject.sh",
-        env={"HOME": str(home), "UV_OFFLINE": "1", "PATH": shfmt.environ["PATH"]},
+        env={"HOME": str(home), "UV_OFFLINE": "1", "PATH": curl.environ["PATH"]},
     )
     assert status == 0, output
     assert curl.calls() == [], output
-    assert shfmt.calls() == [], output
     assert not (home / ".local" / "bin" / "shfmt").exists()
