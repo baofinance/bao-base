@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from dataclasses import replace
@@ -234,11 +235,12 @@ def _done() -> dict:
     return {**_document(), "schemaVersion": 2}
 
 
-def test_complete_writes_each_incomplete_file_and_says_so(repo):
+def test_complete_writes_each_incomplete_file_and_says_so(repo, caplog):
     _add(repo, "done.state.json", _done())
     _add(repo, "harbor_v1.state.json", _document({MINTER: _MINTER_ENTRY}))
     record = replace(_MINTER_RECORD, libraries={"src/minter/library/Config_v1.sol:Config_v1": CONFIG})
-    said, run = [], _Run()
+    run = _Run()
+    caplog.set_level(logging.INFO)
 
     problems = state_findings.complete(
         repo,
@@ -246,13 +248,12 @@ def test_complete_writes_each_incomplete_file_and_says_so(repo):
         lambda address, network, estimate: f"on {network}",
         _no_events,
         _no_source,
-        lambda _, line: said.append(line),
         run,
     )
 
     assert problems == []
     assert [call[0][5] for call in run.calls] == [str(repo / "deployments" / "mainnet" / "harbor_v1.state.json")]
-    assert said == [
+    assert caplog.messages == [
         "  deployments/mainnet/harbor_v1.state.json: completed 1 implementation(s), 1 library, 0 proxies' implementations"
     ]
 
@@ -261,7 +262,7 @@ def test_a_schema_1_file_with_nothing_to_add_is_rewritten_in_the_newest(repo):
     _add(repo, "old.state.json", _document())
     run = _Run()
 
-    state_findings.complete(repo, _record(), _never, _no_events, _no_source, lambda *_: None, run)
+    state_findings.complete(repo, _record(), _never, _no_events, _no_source, run)
 
     assert [call[0][5] for call in run.calls] == [str(repo / "deployments" / "mainnet" / "old.state.json")]
 
@@ -317,7 +318,7 @@ def test_a_hand_edited_proxy_takes_the_implementations_its_events_name_from_its_
     run = _Run()
 
     problems = state_findings.complete(
-        repo, _record(), _never, lambda proxy, network, chain_id: _EVENTS[proxy], _no_source, lambda *_: None, run
+        repo, _record(), _never, lambda proxy, network, chain_id: _EVENTS[proxy], _no_source, run
     )
 
     assert problems == []
@@ -338,7 +339,7 @@ def test_a_file_whose_rewrite_would_drop_a_later_implementation_is_not_rewritten
 
     events = {**_EVENTS, "0x1111": [(MINTER, "2025-12-19T21:38:35Z")]}
     problems = state_findings.complete(
-        repo, _record(), _never, lambda proxy, network, chain_id: events[proxy], _no_source, lambda *_: None, run
+        repo, _record(), _never, lambda proxy, network, chain_id: events[proxy], _no_source, run
     )
 
     assert run.calls == []
@@ -511,7 +512,6 @@ def test_an_implementation_no_entry_can_be_made_for_is_a_problem_and_its_file_no
         lambda *_: creation,
         lambda proxy, network, chain_id: [(STUB, "t0")],
         lambda *_: source,
-        lambda *_: None,
         run,
     )
 

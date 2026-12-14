@@ -45,6 +45,7 @@ format, which saves the file in the newest schema."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -60,6 +61,8 @@ from bao_base import BAO_BASE
 from bao_base.deployment_baselines import Baseline, dependency_baselines, key
 from bao_base.deployment_records import _archived, _not_ignored
 from bao_base.forge_config import forge_config
+
+LOGGER = logging.getLogger(__name__)
 
 # The writer, in bao-base, wherever bao-base is checked out.
 WRITER = BAO_BASE / "script" / "deployment" / "StateFileUpdate.s.sol"
@@ -443,8 +446,7 @@ def complete(
     created: Callable[[str, str, str], str | None],
     history: Callable[[str, str, int], History],
     verified: Callable[[str, str, int], tuple[str, str] | None],
-    say: Callable[[int, str], None],
-    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    run:Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> list[str]:
     """Each state file under `root` completed with what `baselines` prove and the proxies' events, and the problems
     that stopped an entry. `created(address, network, estimate)` finds a contract's creation; `history(proxy, network,
@@ -480,8 +482,7 @@ def complete(
             )
         elif found or document.get("schemaVersion") != 2:
             write(root, state_file, found, run)
-            say(
-                0,
+            LOGGER.info(
                 f"  {name}: completed {len(found.implementations)} implementation(s), {len(found.libraries)}"
                 f" librar{'y' if len(found.libraries) == 1 else 'ies'}, {len(found.proxies)} proxies' implementations",
             )

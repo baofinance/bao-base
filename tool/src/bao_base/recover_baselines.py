@@ -10,6 +10,7 @@ not match is reported and skipped - an unrecovered baseline is a known gap, and 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from codetiming import Timer
 from Crypto.Hash import keccak
 from tabulate import tabulate
 
+from bao_base import log
 from bao_base.deployment_baselines import (
     DEPLOY_TAGS,
     FETCH_BRANCHES,
@@ -105,6 +107,8 @@ from bao_base.state_findings import (
 from bao_base.state_findings import complete as complete_state_files
 from bao_base.submodule_state import Here
 
+LOGGER = logging.getLogger(__name__)
+
 
 def _keccak256(data: bytes) -> str:
     """keccak256, because that is what this ecosystem hashes with.
@@ -143,13 +147,15 @@ def _cast(*arguments: str) -> str:
     return done.stdout.strip()
 
 
-def _stage(name: str, what: str, say: Callable[..., None]) -> Timer:
-    """A timer for one stage of a run: its line, at verbosity 2, is `what` and the seconds it took, and
+def _stage(name: str, what: str) -> Timer:
+    """A timer for one stage of a run: its line, an INFO2 record, is `what` and the seconds it took, and
     its time is added to `name`'s row in the summary `run` closes with.
 
     The NAME is the stage and the line carries the particulars - which contract, commit, source - so the
     summary adds up a stage however many things it ran for, and nothing reads a line back to do it."""
-    return Timer(name=name, text=lambda seconds: f"  {what}: {seconds:.2f}s", logger=lambda line: say(2, line))
+    return Timer(
+        name=name, text=lambda seconds: f"  {what}: {seconds:.2f}s", logger=lambda line: LOGGER.log(log.INFO2, line)
+    )
 
 
 def _json_or_none(answer: str) -> object | None:
@@ -224,7 +230,7 @@ def _created(address: str, chain: str, estimate: str) -> str | None:
     return found[1] if found is not None else None
 
 
-def _complete_state_files(root: Path, say: Printer) -> list[str]:
+def _complete_state_files(root: Path) -> list[str]:
     """Each state file completed from the record and the proxies' events, and what stopped an entry, each said."""
     fetchers: dict[str, Callable[[dict[str, str]], dict]] = {}
 
@@ -239,13 +245,13 @@ def _complete_state_files(root: Path, say: Printer) -> list[str]:
     def verified(address: str, network: str, chain_id: int) -> tuple[str, str] | None:
         return verified_source(address, chain_id, fetcher(network))
 
-    with _stage("state files", "complete the state files from the record", say):
+    with _stage("state files", "complete the state files from the record"):
         try:
-            problems = complete_state_files(root, read_baselines(root), _created, history, verified, say)
+            problems = complete_state_files(root, read_baselines(root), _created, history, verified)
         except (EtherscanRefused, UnreadableStateFile) as refused:
             problems = [str(refused)]
     for problem in problems:
-        say(0, f"  {problem}")
+        LOGGER.info(f"  {problem}")
     return problems
 
 
@@ -312,10 +318,10 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
     # `Deployed(address indexed deployed, bytes32 indexed salt, uint256 indexed value)`, as IBaoFactory declares it.
     topic = "0x" + _keccak256(b"Deployed(address,bytes32,uint256)")
     for receipt in receipts:
-        for log in receipt.get("logs") or []:
-            topics = log.get("topics") or []
+        for event in receipt.get("logs") or []:
+            topics = event.get("topics") or []
             if (
-                log.get("address", "").lower() == BAO_FACTORY.lower()
+                event.get("address", "").lower() == BAO_FACTORY.lower()
                 and len(topics) > 1
                 and topics[0] == topic
                 and "0x" + topics[1][-40:].lower() == wanted
@@ -490,7 +496,6 @@ def _try_commit(
     root: Path,
     commit: str,
     pending: dict[str, _Wanted],
-    say: Callable[..., None],
     checkouts: dict[str, list[Path]],
 ) -> tuple[dict[str, tuple], set[str]]:
     """Export ONE tree at `commit`, then build each contract that is looking there on its own.
@@ -514,7 +519,7 @@ def _try_commit(
     # ask it twenty-three times and get the same answer. Measured on harbor: 26ms a time, 1204 commits
     # by 23 contracts, twelve minutes of a thirty-three minute run. And every question shares each search.
     questions = {(w.entry.name, w.entry.recorded_path or "") for w in pending.values() if w.entry.name}
-    with _stage("locate source", f"locate {len(questions)} source(s) at {commit[:10]}", say):
+    with _stage("locate source", f"locate {len(questions)} source(s) at {commit[:10]}"):
         resolved = sources_at(root, commit, questions, checkouts)
     located = {
         k: found
@@ -533,25 +538,25 @@ def _try_commit(
         # A source inside a submodule is read at the commit the superproject records for it, like one in
         # this repository's own tree. `sources_at` found it by reading exactly there, so it is readable.
         if wanted and source not in texts:
-            with _stage("pin screen", f"pin screen {source} at {commit[:10]}", say):
+            with _stage("pin screen", f"pin screen {source} at {commit[:10]}"):
                 texts[source] = source_text(root, commit, source, submodules_along(root, commit, source, checkouts))
         pinned = pins_other_than(texts[source], wanted) if wanted else None
         if pinned is not None:
-            say(1, f"  {commit[:10]}: {source} pins {pinned}, and the deployed code names {wanted}")
+            LOGGER.log(log.INFO1, f"  {commit[:10]}: {source} pins {pinned}, and the deployed code names {wanted}")
             continue
         sources[entry_key] = (source, declared)
     if not sources:
         return {}, set()
     with tempfile.TemporaryDirectory(prefix="recover-baseline-") as scratch:
         tree = Path(scratch) / "tree"
-        with _stage("export tree", f"export tree at {commit[:10]}", say):
+        with _stage("export tree", f"export tree at {commit[:10]}"):
             missing = export_tree(root, commit, tree, checkouts)
-        with _stage("install toolchain", f"install toolchain at {commit[:10]}", say):
+        with _stage("install toolchain", f"install toolchain at {commit[:10]}"):
             unavailable = install_toolchain(tree)
         # Said once per export rather than per build: every contract at this commit would otherwise
         # repeat it, and it only explains a build failure that has not happened yet.
         if unavailable:
-            say(1, f"  {commit[:10]}: the pinned toolchain could not be installed: {unavailable}")
+            LOGGER.log(log.INFO1, f"  {commit[:10]}: the pinned toolchain could not be installed: {unavailable}")
         found = {}
         compared: set[str] = set()
         for position, (entry_key, (source, declared)) in enumerate(sorted(sources.items())):
@@ -563,9 +568,9 @@ def _try_commit(
             # would end up recorded as the one that produced the bytecode.
             wanted = compiler_in(pending[entry_key].onchain)
             if wanted is None:
-                say(0, f"  {commit[:10]}: {source} — the deployed code names no compiler, so nothing pins it")
+                LOGGER.info(f"  {commit[:10]}: {source} — the deployed code names no compiler, so nothing pins it")
                 continue
-            with _stage("build", f"build {source} at {commit[:10]}", say):
+            with _stage("build", f"build {source} at {commit[:10]}"):
                 compiled, forge_said = _build(tree, source, out, wanted)
             if not compiled:
                 # One source's failure is one source's answer. Building the whole group at once
@@ -579,27 +584,26 @@ def _try_commit(
                 # and reporting only "does not build" sends the reader nowhere.
                 if missing:
                     note += f", and these could not be exported: {' '.join(missing)}"
-                say(0, note)
+                LOGGER.info(note)
                 # What forge actually said, for the reader who has to work out WHY this commit was
                 # ruled out - a pragma pinning a compiler the deployed code does not name reads very
                 # differently from a source that genuinely does not compile.
                 for line in forge_said.splitlines():
-                    say(2, f"      {line}")
+                    LOGGER.log(log.INFO2, f"      {line}")
                 continue
             artefact, unusable = artefact_for(out, source, declared)
             if artefact is None:
                 # Reported, not skipped: the fleet has twelve contract names declared in two files
                 # at once, and a silent skip makes that read as "no candidate built what is
                 # deployed" - a search that found nothing rather than one that could not look.
-                say(1, f"  {commit[:10]}: {source}: {unusable}")
+                LOGGER.log(log.INFO1, f"  {commit[:10]}: {source}: {unusable}")
                 continue
             # solc writes into the artefact which version produced it, so the pin is CHECKED rather
             # than trusted: `--use` resolving to something else, or being ignored, would otherwise
             # leave a match that says it was built by a compiler it was not.
             built_by = (artefact.get("metadata") or {}).get("compiler", {}).get("version", "")
             if not built_by.startswith(wanted):
-                say(
-                    0,
+                LOGGER.info(
                     f"  {commit[:10]}: {source} was built by {built_by or 'an unnamed compiler'}, "
                     f"not the {wanted} the deployed code names",
                 )
@@ -626,7 +630,7 @@ def _screening(commits: list[tuple[str, str]]) -> str:
     return f"screened at {len(commits)} commit(s) ({shown}); {reasons}"
 
 
-def _listing(say: Printer, title: str, rows: list[tuple[str, str, str, str]], footer: str = "") -> None:
+def _listing(title: str, rows: list[tuple[str, str, str, str]], footer: str = "") -> None:
     """One titled block with the rows behind its count, aligned, and a footer said once if there is one.
 
     EVERY count this run prints ends up here. A count on its own is not a report: nobody can act on "5
@@ -634,12 +638,12 @@ def _listing(say: Printer, title: str, rows: list[tuple[str, str, str, str]], fo
     and in a long run those numbers sit eighty lines above the end with nothing next to them."""
     if not rows:
         return
-    say(0, f"\n{len(rows)} {title}:")
+    LOGGER.info(f"{len(rows)} {title}:")
     widths = [max(len(row[column]) for row in rows) for column in range(3)]
     for identity, name, where, reason in sorted(rows):
-        say(0, f"  {identity:<{widths[0]}}  {name:<{widths[1]}}  {where:<{widths[2]}}  {reason}")
+        LOGGER.info(f"  {identity:<{widths[0]}}  {name:<{widths[1]}}  {where:<{widths[2]}}  {reason}")
     if footer:
-        say(0, f"  {footer}")
+        LOGGER.info(f"  {footer}")
 
 
 def _problem_rows(problems: list[Problem]) -> list[tuple[str, str, str, str]]:
@@ -662,7 +666,7 @@ def _problem_rows(problems: list[Problem]) -> list[tuple[str, str, str, str]]:
     ]
 
 
-def _listings(say: Printer, account: list[Problem], found: Review, searched: str = "") -> None:
+def _listings(account: list[Problem], found: Review, searched: str = "") -> None:
     """Everything this run leaves unsettled: the contracts with no baseline, and what the record raises.
 
     An orphan IS recorded, so it does not belong among the contracts with no baseline - it is its own
@@ -671,10 +675,9 @@ def _listings(say: Printer, account: list[Problem], found: Review, searched: str
 
     Called on the early exit as well, because a repository whose keyable contracts all have baselines
     returns before the search - and that is the state a finished one sits in permanently."""
-    _listing(say, "not recorded", _problem_rows(account), searched)
-    _listing(say, "described by two manifests that disagree", _problem_rows(found.conflicts))
+    _listing("not recorded", _problem_rows(account), searched)
+    _listing("described by two manifests that disagree", _problem_rows(found.conflicts))
     _listing(
-        say,
         "recorded but no manifest claims them any more",
         [
             (
@@ -701,7 +704,7 @@ def _selected(wanted: str, chain_id: int | None, chain: str, address: str) -> bo
     return not wanted or wanted in (key(chain_id, address), f"{chain}/{address}".lower())
 
 
-def _reprove(root: Path, baselines: dict[str, Baseline], say: Callable[..., None]) -> list[tuple[str, str, str, str]]:
+def _reprove(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, str, str, str]]:
     """Rebuild each baseline from what it records and check it still produces the bytecode it claims.
 
     `creationBytecodeKeccak256` is where the chain's verdict lives on. The screen and the constructor
@@ -721,29 +724,29 @@ def _reprove(root: Path, baselines: dict[str, Baseline], say: Callable[..., None
     for baseline in baselines.values():
         at_commit.setdefault(baseline.commit, []).append(baseline)
     for position, (commit, wanted) in enumerate(sorted(at_commit.items()), start=1):
-        say(1, f"[{position:>3}/{len(at_commit)}] {commit[:10]}  {len(wanted)} baseline(s)")
+        LOGGER.log(log.INFO1, f"[{position:>3}/{len(at_commit)}] {commit[:10]}  {len(wanted)} baseline(s)")
         with tempfile.TemporaryDirectory(prefix="reprove-") as scratch:
             tree = Path(scratch) / "tree"
-            with _stage("export tree", f"export tree at {commit[:10]}", say):
+            with _stage("export tree", f"export tree at {commit[:10]}"):
                 missing = export_tree(root, commit, tree, checkouts)
-            with _stage("install toolchain", f"install toolchain at {commit[:10]}", say):
+            with _stage("install toolchain", f"install toolchain at {commit[:10]}"):
                 unavailable = install_toolchain(tree)
             if unavailable:
-                say(1, f"  {commit[:10]}: the pinned toolchain could not be installed: {unavailable}")
+                LOGGER.log(log.INFO1, f"  {commit[:10]}: the pinned toolchain could not be installed: {unavailable}")
             for index, baseline in enumerate(sorted(wanted, key=lambda b: b.address)):
                 entry_key = key(baseline.chainId, baseline.address)
                 row = (entry_key, baseline.contractType, baseline.source)
                 out = Path(scratch) / f"out-{index}"
                 # The version prefix, because that is what `--use` resolves; the record carries the
                 # full `0.8.30+commit.73712a01`, which is what the artefact is then checked against.
-                with _stage("build", f"build {baseline.source} at {commit[:10]}", say):
+                with _stage("build", f"build {baseline.source} at {commit[:10]}"):
                     compiled, forge_said = _build(tree, baseline.source, out, baseline.compiler.split("+")[0])
                 if not compiled:
                     note = f"does not rebuild at {commit[:10]}: {baseline.source} no longer compiles"
                     if missing:
                         note += f", and these could not be exported: {' '.join(missing)}"
                     failed.append((*row, note))
-                    say(2, f"      {forge_said}")
+                    LOGGER.log(log.INFO2, f"      {forge_said}")
                     continue
                 artefact, unusable = artefact_for(out, baseline.source, baseline.contractType)
                 if artefact is None:
@@ -761,28 +764,6 @@ def _reprove(root: Path, baselines: dict[str, Baseline], say: Callable[..., None
                         note += f" (built by {built_by}, recorded {baseline.compiler})"
                     failed.append((*row, note))
     return failed
-
-
-class Printer:
-    """Says what a run is doing: at the level the caller chose, into the sink the caller chose.
-
-    ONE object rather than a level and a write function, because a run needs both - the heartbeat reads
-    `level` directly, since it prints only at 0, where it exists to fill the silence that hiding the
-    per-commit lines creates.
-
-    The SINK belongs to the caller because narration and the caller's own verdict belong on ONE stream.
-    Split across two, captured output arrives out of order - stdout is block-buffered through a pipe and
-    stderr is not - and each caller then has to flush by hand to compensate. Passing the sink in is what
-    lets a command put this library's narration wherever the rest of its own output goes."""
-
-    def __init__(self, level: int, write: Callable[[str], None] | None = None) -> None:
-        self.level = level
-        # Flushed: a run is long, and a reader watches it happen rather than reading it afterwards.
-        self.write = write or (lambda message: print(message, flush=True))
-
-    def __call__(self, level: int, message: str = "") -> None:
-        if self.level >= level:
-            self.write(message)
 
 
 @dataclass
@@ -814,16 +795,12 @@ def recover(
     *,
     regenerate: bool,
     write: bool,
-    say: Printer,
 ) -> Recovery:
     """Find the commit that built each contract in `outstanding`, and prove it against the deployed code.
 
     Everything that needs the chain, the git history, or a build. It narrates progress as it goes, because
     a run is minutes long and silence reads as a hang - but the closing REPORT belongs to the caller, which
-    is what lets a second caller say something different about the same result.
-
-    EVERY line goes through `say`, so the caller decides where the narration lands and how much of it
-    there is. Nothing here writes to a stream of its own choosing."""
+    is what lets a second caller say something different about the same result."""
     # Every contract that will NOT be in the record when this run ends, and why - seeded with what
     # `review` could not even key, because those never become candidates and so no later stage is in a
     # position to report them. `drop` is the only way anything else joins them.
@@ -836,44 +813,44 @@ def recover(
     baselines = {} if regenerate else read_baselines(root)
 
     # Every contract's chain facts first, because they decide its candidate window and cost only RPC.
-    say(0, f"\nreading the chain for {len(outstanding)} contract(s)")
+    LOGGER.info(f"reading the chain for {len(outstanding)} contract(s)")
     pending: dict[str, _Wanted] = {}
     for position, entry in enumerate(outstanding, start=1):
         entry_key = key(entry.chain_id, entry.address) if entry.chain_id else f"{entry.chain}/{entry.address}"
-        say(0, f"[{position:>3}/{len(outstanding)}] {entry.chain}/{entry.address}  {entry.name}")
+        LOGGER.info(f"[{position:>3}/{len(outstanding)}] {entry.chain}/{entry.address}  {entry.name}")
         if not entry.name:
-            say(0, "  the manifest names no contract, so nothing can be located or built")
+            LOGGER.info("  the manifest names no contract, so nothing can be located or built")
             drop(pending, account, entry_key, entry, "the manifest names no contract")
             continue
         if not entry.deployed_at:
-            say(0, "  no deployment time recorded, so the window cannot be placed")
+            LOGGER.info("  no deployment time recorded, so the window cannot be placed")
             drop(pending, account, entry_key, entry, "no deployment time recorded")
             continue
-        with _stage("chain: deployed code", f"chain: deployed code of {entry.address}", say):
+        with _stage("chain: deployed code", f"chain: deployed code of {entry.address}"):
             onchain, refusal = _deployed_code(entry.address, entry.chain)
         if onchain is None:
             # The chain's own words where the chain is what stopped it, so a broken endpoint does not
             # read as a finding about the contract.
             why = refusal or f"nothing is deployed at that address on {entry.chain}"
-            say(0, f"  no deployed code to compare against: {why}")
+            LOGGER.info(f"  no deployed code to compare against: {why}")
             drop(pending, account, entry_key, entry, f"no deployed code to compare against: {why}")
             continue
-        with _stage("chain: creation block", f"chain: creation block of {entry.address}", say):
+        with _stage("chain: creation block", f"chain: creation block of {entry.address}"):
             deployment, refusal = _deployment(entry.address, entry.chain, entry.deployed_at)
         if deployment is None:
             why = refusal or f"no block on {entry.chain} is where it was created"
-            say(0, f"  could not place the deploy: {why}")
+            LOGGER.info(f"  could not place the deploy: {why}")
             drop(pending, account, entry_key, entry, f"could not place the deploy: {why}")
             continue
         block, deployed = deployment
         # The CHAIN's timestamp, not the manifest's: the manifest records the deploy script's clock,
         # which is written after the broadcast and so always sits late. It decides which commits count
         # as before the deploy and which as after, which is the whole two-pass split.
-        say(1, f"          created in block {block} at {deployed}, {len(onchain)} bytes on chain")
-        with _stage("chain: creation payload", f"chain: creation payload of {entry.address}", say):
+        LOGGER.log(log.INFO1, f"          created in block {block} at {deployed}, {len(onchain)} bytes on chain")
+        with _stage("chain: creation payload", f"chain: creation payload of {entry.address}"):
             payload, why = _creation_payload(entry.address, entry.chain, block)
         if payload is None:
-            say(0, f"  not searched: {why}")
+            LOGGER.info(f"  not searched: {why}")
             drop(pending, account, entry_key, entry, f"not searched: {why}")
             continue
         pending[key(entry.chain_id, entry.address)] = _Wanted(entry, onchain, block, deployed, payload)
@@ -887,7 +864,7 @@ def recover(
     # commit after it, which is where that source first landed.
     dated = all_commits(root)
     passes = search_passes(dated)
-    say(0, f"\ntrying every one of this repository's {len(dated)} commits for {len(pending)} contract(s)")
+    LOGGER.info(f"trying every one of this repository's {len(dated)} commits for {len(pending)} contract(s)")
     recovered = 0
     built = 0
     opened = beat = time.monotonic()
@@ -912,7 +889,7 @@ def recover(
     for label, order, admits in passes:
         if not pending:
             break
-        say(1, f"\npass: commits {label} — {len(pending)} contract(s) still looking")
+        LOGGER.log(log.INFO1, f"pass: commits {label} — {len(pending)} contract(s) still looking")
         for position, (commit, when) in enumerate(order, start=1):
             if not pending:
                 break
@@ -923,30 +900,31 @@ def recover(
             identity = build_id(root, commit)
             fresh = still_to_try(tried, identity, looking)
             if not fresh:
-                say(1, f"{place}  same build inputs as {claimed_by[identity][:10]}, already tried — skipped")
+                LOGGER.log(
+                    log.INFO1, f"{place}  same build inputs as {claimed_by[identity][:10]}, already tried — skipped"
+                )
                 continue
             claimed_by.setdefault(identity, commit)
             waiting = f"{len(fresh)} waiting"
             if len(fresh) != len(looking):
                 waiting += f" ({len(looking) - len(fresh)} already tried against these inputs)"
-            say(1, f"{place}  {waiting}, building…")
+            LOGGER.log(log.INFO1, f"{place}  {waiting}, building…")
             # No line of its own: the one below says it, with what matched, which is known only afterwards.
             with Timer(name="commit", logger=None) as this_commit:
-                outcome, compared_here = _try_commit(root, commit, {k: looking[k] for k in fresh}, say, checkouts)
+                outcome, compared_here = _try_commit(root, commit, {k: looking[k] for k in fresh}, checkouts)
             compared.setdefault(identity, set()).update(compared_here)
             built += 1
-            # At the default level the per-commit lines are hidden, so a long stretch of builds that
-            # match nothing would print nothing at all - which is the silence C3 hid behind. A line
-            # every half minute keeps the run legible without becoming the flood `-v` is for.
-            if say.level == 0 and time.monotonic() - beat > 30:
+            # While the per-commit INFO1 lines are hidden, a long stretch of builds that match nothing
+            # would show nothing at all. A line every half minute keeps the run legible without becoming
+            # the flood `-v` is for.
+            if not LOGGER.isEnabledFor(log.INFO1) and time.monotonic() - beat > 30:
                 beat = time.monotonic()
                 elapsed = int(time.monotonic() - opened)
-                say(
-                    0,
+                LOGGER.info(
                     f"  … {built} builds, {recovered} recorded, {len(pending)} still looking,"
                     f" {elapsed // 60}m{elapsed % 60:02d}s elapsed",
                 )
-            say(1, f"{' ' * len(place)}  {this_commit.last:.1f}s, {len(outcome)} matched")
+            LOGGER.log(log.INFO1, f"{' ' * len(place)}  {this_commit.last:.1f}s, {len(outcome)} matched")
             for entry_key, (built_at, source, declared, artefact, immutables) in outcome.items():
                 # NOT popped here. What follows can still refuse this commit, and a contract taken out
                 # of the search on a SCREEN is one no later commit is ever tried for.
@@ -960,18 +938,18 @@ def recover(
                 linked, libraries = link_libraries(artefact, wants.onchain)
                 creation = without_link_addresses(artefact["bytecode"])
                 made = commit_timestamp(root, built_at)
-                say(0, f"    MATCHES {entry.chain}/{entry.address}  {entry.name}")
-                say(0, f"      built from {source} at {built_at[:10]}, committed {made}")
+                LOGGER.info(f"    MATCHES {entry.chain}/{entry.address}  {entry.name}")
+                LOGGER.info(f"      built from {source} at {built_at[:10]}, committed {made}")
                 if declared != entry.name:
                     # Said out loud because it changes what the baseline means: the manifest's name is
                     # today's, and this is what the contract was called when it was deployed.
-                    say(2, f"      NOTE: declared {declared} there — renamed to {entry.name} since")
+                    LOGGER.log(log.INFO2, f"      NOTE: declared {declared} there — renamed to {entry.name} since")
                 # The screen above ignored the immutables. Run the constructor and compare what it
                 # actually produces, so they are IN the verdict rather than excluded from it.
                 immutable_regions = artefact["deployedBytecode"].get("immutableReferences") or {}
                 if linked is None:
-                    say(0, "      NOT PROVED HERE: it links a library that the deployed code never names,")
-                    say(0, "      so nothing here says what address it had — still looking at the other commits")
+                    LOGGER.info("      NOT PROVED HERE: it links a library that the deployed code never names,")
+                    LOGGER.info("      so nothing here says what address it had — still looking at the other commits")
                     screened.setdefault(entry_key, []).append(
                         (built_at, "the constructor was never run: a library address is unknown")
                     )
@@ -983,21 +961,21 @@ def recover(
                 # comparison below needs to be told where before it can judge anything.
                 metadata, unplaceable = embedded_metadata(artefact)
                 if metadata is None:
-                    say(0, f"      NOT PROVED HERE: {unplaceable}")
-                    say(0, "      so the creation payload cannot be compared — still looking at the other commits")
+                    LOGGER.info(f"      NOT PROVED HERE: {unplaceable}")
+                    LOGGER.info("      so the creation payload cannot be compared — still looking at the other commits")
                     screened.setdefault(entry_key, []).append((built_at, unplaceable))
                     continue
                 arguments, refusal = _constructor_arguments(wants.payload, bytes.fromhex(linked[2:]), [metadata])
                 if arguments is None:
-                    say(0, f"      NOT PROVED HERE: {refusal}")
-                    say(0, "      so the constructor's arguments are unknown — still looking at the other commits")
+                    LOGGER.info(f"      NOT PROVED HERE: {refusal}")
+                    LOGGER.info("      so the constructor's arguments are unknown — still looking at the other commits")
                     screened.setdefault(entry_key, []).append((built_at, refusal))
                     continue
-                with _stage("construct", f"construct {entry.address} at block {wants.block}", say):
+                with _stage("construct", f"construct {entry.address} at block {wants.block}"):
                     produced, refusal = _construct(linked + arguments, entry.chain, wants.block)
                 if produced is None:
-                    say(0, f"      NOT PROVED HERE: at block {wants.block}, {refusal}")
-                    say(0, "      so the immutables cannot be checked — still looking at the other commits")
+                    LOGGER.info(f"      NOT PROVED HERE: at block {wants.block}, {refusal}")
+                    LOGGER.info("      so the immutables cannot be checked — still looking at the other commits")
                     screened.setdefault(entry_key, []).append((built_at, refusal))
                     continue
                 explained, unexplained = differences(
@@ -1009,10 +987,10 @@ def recover(
                     ],
                 )
                 if unexplained:
-                    say(0, "      NOT PROVED HERE: the constructor does not reproduce what is deployed —")
+                    LOGGER.info("      NOT PROVED HERE: the constructor does not reproduce what is deployed —")
                     for line in unexplained:
-                        say(0, f"        {line}")
-                    say(0, "      the code outside the immutables matches — still looking at the other commits")
+                        LOGGER.info(f"        {line}")
+                    LOGGER.info("      the code outside the immutables matches — still looking at the other commits")
                     # The tree that differs only in a value that becomes an immutable screens exactly
                     # like the tree that was deployed, so the search has to go on. Both mainnet BTC
                     # aggregators screened at the commit before their deploy, where the staleness
@@ -1024,19 +1002,21 @@ def recover(
                     continue
                 # Proved. Nothing later can be a better answer, so the search for it ends here.
                 del pending[entry_key]
-                say(2, f"      constructor reproduces the deployed code; {len(immutables)} immutables:")
+                LOGGER.log(log.INFO2, f"      constructor reproduces the deployed code; {len(immutables)} immutables:")
                 for value in immutables:
-                    say(2, f"        {value}")
+                    LOGGER.log(log.INFO2, f"        {value}")
                 for line in explained:
-                    say(2, f"      {line} — differs by construction, as expected")
+                    LOGGER.log(log.INFO2, f"      {line} — differs by construction, as expected")
                 if made and made > wants.deployed:
-                    say(0, f"      NOTE: committed AFTER the {wants.deployed} deploy — it ran from an uncommitted tree")
+                    LOGGER.info(
+                        f"      NOTE: committed AFTER the {wants.deployed} deploy — it ran from an uncommitted tree"
+                    )
                 # A baseline is only as good as the commit it names, and a commit no ref reaches will
                 # never go anywhere - `git push` pushes refs. Refused here rather than left to the
                 # check, because `git stash drop` can destroy it before any check runs.
                 reach = commit_reach(root, built_at)
                 if reach == "none":
-                    say(0, f"      REFUSED: {built_at[:10]} is on no branch or tag, so nothing preserves it.")
+                    LOGGER.info(f"      REFUSED: {built_at[:10]} is on no branch or tag, so nothing preserves it.")
                     refused.append((entry_key, entry, built_at))
                     continue
                 # What the commit alone does not settle, taken from the build that just proved it.
@@ -1044,11 +1024,11 @@ def recover(
                 # the ones that produced this bytecode rather than a second reading of foundry.toml,
                 # and `sources` there is the closure it actually read.
                 metadata = artefact["metadata"]
-                with _stage("record: submodules", f"record: submodules at {built_at[:10]}", say):
+                with _stage("record: submodules", f"record: submodules at {built_at[:10]}"):
                     placed = submodules_at(root, built_at, checkouts)
                 # One walk, shared: naming the sources needs to know WHERE each submodule can be read, and
                 # the record needs the commits it names - the same answer.
-                with _stage("record: source blobs", f"record: source blobs of {entry.address}", say):
+                with _stage("record: source blobs", f"record: source blobs of {entry.address}"):
                     blobs = source_blobs(root, built_at, metadata["sources"], placed)
                 baselines = add(
                     baselines,
@@ -1083,7 +1063,7 @@ def recover(
                 # tags are made and pushed once, at the end, over the whole record: that needs origin, and
                 # a run interrupted before then leaves them to the next `--write`.
                 if write:
-                    with _stage("record: write", f"record: write {entry.address}", say):
+                    with _stage("record: write", f"record: write {entry.address}"):
                         write_baselines(root, baselines)
 
     # Read from what is STILL being looked for, not from every screen that happened: a contract proved
@@ -1184,16 +1164,16 @@ def _uncommitted(root: Path) -> list[str]:
     return sorted({line[3:] for line in status.stdout.splitlines() if line.strip()})
 
 
-def _say_old_names(found: list[OldName], say: Printer) -> None:
+def _say_old_names(found: list[OldName]) -> None:
     """Each tag under an old name: what is true of it, then the commands that delete it, in the order to type them."""
     for old in found:
-        say(0, f"  {old.said[0]}")
-        say(0, f"    {' '.join(old.said[1:])} To delete it:")
+        LOGGER.info(f"  {old.said[0]}")
+        LOGGER.info(f"    {' '.join(old.said[1:])} To delete it:")
         for step in old.steps:
-            say(0, f"      {step}")
+            LOGGER.info(f"      {step}")
 
 
-def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
+def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
     """Make and correct the tags the whole record derives, on this computer only, where they can be checked
     before anything is published, and say what was done.
 
@@ -1222,22 +1202,22 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
     that refused, because the next thing the user does is push a record whose commits nothing preserves."""
     recorded = list(baselines)
     held_stale = "deployment tag(s) the record no longer derives are held here"
-    with _stage("tags", "make the tags", say):
+    with _stage("tags", "make the tags"):
         replaced = replaced_tags(root, recorded)
         others = [tag for tag in stale_tags(root, recorded) if tag not in replaced]
         if others:
-            say(0, f"\n{len(others)} deployment tag(s) held here that the record no longer derives or replaces:")
+            LOGGER.info(f"{len(others)} deployment tag(s) held here that the record no longer derives or replaces:")
             try:
                 origin = origin_tags(root)
             except OriginUnanswered as unanswered:
                 origin = None
-                say(0, "  origin could not be asked for its tags:")
-                say(0, f"    {unanswered}")
+                LOGGER.info("  origin could not be asked for its tags:")
+                LOGGER.info(f"    {unanswered}")
             here = Here(root, root)
-            _say_old_names([old for old in old_names(root, recorded, origin, here) if old.tag in others], say)
-            say(0, "  Then run yarn verify-audit --write again")
+            _say_old_names([old for old in old_names(root, recorded, origin, here) if old.tag in others])
+            LOGGER.info("  Then run yarn verify-audit --write again")
             if origin is None:
-                say(0, f"  Once origin can be asked, {here.doctor()} says what to delete there")
+                LOGGER.info(f"  Once origin can be asked, {here.doctor()} says what to delete there")
         labels = read_labels(root)
         derived = derived_tags(recorded)
         missing = [tag for tag in derived if tag not in labels]
@@ -1256,45 +1236,45 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
         deleted = delete_replaced_tags(root, recorded, {tag for tag in sound if tag not in unmade})
 
     if carried:
-        say(0, f"\n{len(carried)} renamed tag(s) labelled with the words of their entry under an earlier name:")
+        LOGGER.info(f"{len(carried)} renamed tag(s) labelled with the words of their entry under an earlier name:")
         for tag, text in carried.items():
             # The title alone: it names the words, and a body would print unindented under the list.
             title = text.strip().split("\n")[0]
-            say(0, f"  {tag}: {title}")
+            LOGGER.info(f"  {tag}: {title}")
     if dropped:
-        say(0, f"\nremoved {len(dropped)} earlier entry(s) from {LABELS}, their words now under the new name:")
+        LOGGER.info(f"removed {len(dropped)} earlier entry(s) from {LABELS}, their words now under the new name:")
         for entry in dropped:
-            say(0, f"  {entry}")
+            LOGGER.info(f"  {entry}")
     if errors:
-        say(0, f"\n{len(errors)} problem(s) with {LABELS}; a tag whose label is in error is not made:")
+        LOGGER.info(f"{len(errors)} problem(s) with {LABELS}; a tag whose label is in error is not made:")
         for line in label_error_lines(root, errors, labels, derived):
-            say(0, line)
+            LOGGER.info(line)
         if any(tag not in carried for tag in missing):
-            say(0, "  This run added an empty entry for each tag that had none.")
-            say(0, "  Write each label there, then run yarn verify-audit --write again")
+            LOGGER.info("  This run added an empty entry for each tag that had none.")
+            LOGGER.info("  Write each label there, then run yarn verify-audit --write again")
         else:
-            say(0, f"  Correct them in {LABELS}, then run yarn verify-audit --write again")
+            LOGGER.info(f"  Correct them in {LABELS}, then run yarn verify-audit --write again")
     if made.created:
-        say(0, f"\ncreated {len(made.created)} tag(s):")
+        LOGGER.info(f"created {len(made.created)} tag(s):")
         for tag in made.created:
-            say(0, f"  {tag}")
+            LOGGER.info(f"  {tag}")
     if made.corrected:
-        say(0, f"\ncorrected {len(made.corrected)} tag(s):")
+        LOGGER.info(f"corrected {len(made.corrected)} tag(s):")
         for tag, faults in made.corrected:
-            say(0, f"  {tag}: {faults}")
+            LOGGER.info(f"  {tag}: {faults}")
     if made.unmade:
-        say(0, f"\n{len(made.unmade)} tag(s) could not be made:")
+        LOGGER.info(f"{len(made.unmade)} tag(s) could not be made:")
         for tag, why in made.unmade:
-            say(0, f"  {tag}: {why}")
+            LOGGER.info(f"  {tag}: {why}")
     if deleted.deleted:
-        say(0, f"\ndeleted {len(deleted.deleted)} replaced tag(s):")
+        LOGGER.info(f"deleted {len(deleted.deleted)} replaced tag(s):")
         for tag, replacement in deleted.deleted:
-            say(0, f"  {tag}: replaced by {replacement}, deleted here")
-        say(0, "  yarn verify-audit --push deletes them on origin, where it holds them")
+            LOGGER.info(f"  {tag}: replaced by {replacement}, deleted here")
+        LOGGER.info("  yarn verify-audit --push deletes them on origin, where it holds them")
     if deleted.kept:
-        say(0, f"\n{len(deleted.kept)} replaced tag(s) kept until the tag replacing each is in place:")
+        LOGGER.info(f"{len(deleted.kept)} replaced tag(s) kept until the tag replacing each is in place:")
         for tag in deleted.kept:
-            say(0, f"  {tag}")
+            LOGGER.info(f"  {tag}")
     still_held = others + deleted.kept
     # What is left is the developer's: check, commit, publish. `--write` cannot know what origin holds, so
     # it names `--push` whenever it changed a file or a tag, and leaves the branch to it: `--push` sends the
@@ -1302,9 +1282,9 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
     changed = [] if errors or still_held else _uncommitted(root)
     if changed:
         files = " and ".join(changed)
-        say(0, f"\nnext: check the tags and {files}, commit {files}, then run yarn verify-audit --push")
+        LOGGER.info(f"next: check the tags and {files}, commit {files}, then run yarn verify-audit --push")
     elif not errors and not still_held and (made.created or made.corrected or deleted.deleted):
-        say(0, "\nnext: check the tags, then run yarn verify-audit --push")
+        LOGGER.info("next: check the tags, then run yarn verify-audit --push")
     left = [f"{len(still_held)} {held_stale}"] if still_held else []
     # A label error names either a tag the record derives, which is then not made, or an entry naming no tag.
     left += [
@@ -1319,7 +1299,7 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], say: Printer) -> str:
     return _failing(left)
 
 
-def publish(root: Path, *, say: Printer) -> int:
+def publish(root: Path) -> int:
     """`--push`: this clone's current branch and its deployment tags to origin, in one atomic push, or
     nothing. It fetches nothing, and makes, corrects and deletes no tag here - `--pull` and `--write` do
     those. It changes here what `git push -u` changes: `origin/<branch>`, which moves to where origin's branch
@@ -1349,27 +1329,27 @@ def publish(root: Path, *, say: Printer) -> int:
     Timer.timers.clear()
     # Ignored files are not listed, and a submodule's `ignore` setting in `.gitmodules` is git's to apply.
     if changed := run_git(root, "status", "--porcelain").splitlines():
-        say(0, f"{len(changed)} path(s) have changes not committed, so nothing was pushed:")
+        LOGGER.info(f"{len(changed)} path(s) have changes not committed, so nothing was pushed:")
         for line in changed:
-            say(0, f"  {line[3:]}")
-        say(0, "`git status` shows each change. Commit or stash them, then run yarn verify-audit --push again.")
+            LOGGER.info(f"  {line[3:]}")
+        LOGGER.info("`git status` shows each change. Commit or stash them, then run yarn verify-audit --push again.")
         return 1
     found = review(root)
     if found.unrecovered:
-        say(0, f"{len(found.unrecovered)} deployed contract(s) have no baseline, so no tag was pushed:")
+        LOGGER.info(f"{len(found.unrecovered)} deployed contract(s) have no baseline, so no tag was pushed:")
         for entry in found.unrecovered:
-            say(0, f"  {key(entry.chain_id, entry.address)}  {entry.name}")
-        say(0, "Run yarn verify-audit --write to record them, commit, then run yarn verify-audit --push again.")
+            LOGGER.info(f"  {key(entry.chain_id, entry.address)}  {entry.name}")
+        LOGGER.info("Run yarn verify-audit --write to record them, commit, then run yarn verify-audit --push again.")
         return 1
     recorded = [*found.recorded, *found.orphaned]
-    with _stage("tags", "push the tags", say):
+    with _stage("tags", "push the tags"):
         try:
             origin = origin_tags(root)
             heads = origin_heads(root)
         except OriginUnanswered as unanswered:
-            say(0, "\ncould not ask origin for its tags and branches, so no tag was pushed:")
-            say(0, f"  {unanswered}")
-            say(0, f"\n{_failing(['origin could not be asked'])}")
+            LOGGER.info("could not ask origin for its tags and branches, so no tag was pushed:")
+            LOGGER.info(f"  {unanswered}")
+            LOGGER.info(_failing(["origin could not be asked"]))
             return 1
         # A deployment tag origin holds as an object never fetched here cannot be read, so whether it is the
         # tool's own, or what the record derives, cannot be said: `--pull` first, as git's push refuses when
@@ -1377,37 +1357,37 @@ def publish(root: Path, *, say: Printer) -> int:
         held = held_objects(root, [tag.object for tag in origin.values()])
         unheld = sorted(name for name, tag in origin.items() if name.startswith(DEPLOY_TAGS) and tag.object not in held)
         if unheld:
-            say(0, f"\norigin holds {len(unheld)} deployment tag(s) this clone cannot read, so no tag was pushed:")
+            LOGGER.info(f"origin holds {len(unheld)} deployment tag(s) this clone cannot read, so no tag was pushed:")
             for tag in unheld:
-                say(0, f"  {tag}: origin's copy is an object this clone has never held")
-            say(0, "  Run yarn verify-audit --pull, then yarn verify-audit --push again")
-            say(
-                0, f"\n{_failing([f'{len(unheld)} deployment tag(s) on origin are objects this clone has never held'])}"
-            )
+                LOGGER.info(f"  {tag}: origin's copy is an object this clone has never held")
+            LOGGER.info("  Run yarn verify-audit --pull, then yarn verify-audit --push again")
+            LOGGER.info(_failing([f"{len(unheld)} deployment tag(s) on origin are objects this clone has never held"]))
             return 1
         # A tag under an old name that the tool does not delete is the person's, here or on origin. Publishing
         # beside it would leave GitHub, or the next fetch, with the deploy under two names.
         held_here = held_tags(root)
         theirs = [old for old in old_names(root, recorded, origin, Here(root, root)) if old.replacement is None]
         if theirs:
-            say(0, f"\n{len(theirs)} deployment tag(s) the record no longer derives or replaces, so no tag was pushed:")
-            _say_old_names(theirs, say)
-            say(0, "  Then run yarn verify-audit --push again")
+            LOGGER.info(
+                f"{len(theirs)} deployment tag(s) the record no longer derives or replaces, so no tag was pushed:"
+            )
+            _say_old_names(theirs)
+            LOGGER.info("  Then run yarn verify-audit --push again")
             here = sum(old.tag in held_here for old in theirs)
             left = [f"{here} deployment tag(s) the record no longer derives are held here"] if here else []
             if there := len(theirs) - here:
                 left.append(f"{there} deployment tag(s) the record no longer derives are held on origin")
-            say(0, f"\n{_failing(left)}")
+            LOGGER.info(_failing(left))
             return 1
         labels = read_labels(root)
         derived = derived_tags(recorded)
         if errors := label_errors(labels, derived):
-            say(0, f"\n{len(errors)} problem(s) with {LABELS}, so nothing was pushed:")
+            LOGGER.info(f"{len(errors)} problem(s) with {LABELS}, so nothing was pushed:")
             for line in label_error_lines(root, errors, labels, derived):
-                say(0, line)
-            say(
-                0,
-                f"  Correct them in {LABELS}, run yarn verify-audit --write, commit, then yarn verify-audit --push again",
+                LOGGER.info(line)
+            LOGGER.info(
+                f"  Correct them in {LABELS}, run yarn verify-audit --write, commit,"
+                " then yarn verify-audit --push again"
             )
             left = [
                 f"{count} {what}"
@@ -1420,58 +1400,62 @@ def publish(root: Path, *, say: Printer) -> int:
                 )
                 if count
             ]
-            say(0, f"\n{_failing(left)}")
+            LOGGER.info(_failing(left))
             return 1
         # `verify-audit` refuses a detached HEAD before it gets here, so git names a branch.
         branch = run_git(root, "symbolic-ref", "--short", "HEAD").strip()
         try:
             sent = push_to_origin(root, recorded, origin, heads, {tag: str(labels[tag]) for tag in derived}, branch)
         except PushStopped as stopped:
-            say(0, "\ngit stopped the push before it reached origin, so nothing changed there:")
+            LOGGER.info("git stopped the push before it reached origin, so nothing changed there:")
             for line in str(stopped).splitlines():
                 # git's blank lines stay blank, rather than carrying the indent alone.
-                say(0, f"  {line}".rstrip())
-            say(0, f"\n{_failing(['git stopped the push'])}")
+                LOGGER.info(f"  {line}".rstrip())
+            LOGGER.info(_failing(["git stopped the push"]))
             return 1
 
     if sent.to_pull:
-        say(0, f"\norigin holds what this clone has not taken, for {len(sent.to_pull)} tag(s), so nothing was pushed:")
+        LOGGER.info(
+            f"origin holds what this clone has not taken, for {len(sent.to_pull)} tag(s), so nothing was pushed:"
+        )
         for tag, why in sent.to_pull:
-            say(0, f"  {tag}: {why}")
-        say(0, "  Run yarn verify-audit --pull, then yarn verify-audit --push again")
+            LOGGER.info(f"  {tag}: {why}")
+        LOGGER.info("  Run yarn verify-audit --pull, then yarn verify-audit --push again")
     if sent.to_write:
-        say(0, f"\n{len(sent.to_write)} tag(s) here are not what the record derives, so nothing was pushed:")
+        LOGGER.info(f"{len(sent.to_write)} tag(s) here are not what the record derives, so nothing was pushed:")
         for tag, faults in sent.to_write:
-            say(0, f"  {tag}: {faults}")
-        say(0, "  Run yarn verify-audit --write, then yarn verify-audit --push again")
+            LOGGER.info(f"  {tag}: {faults}")
+        LOGGER.info("  Run yarn verify-audit --write, then yarn verify-audit --push again")
     if sent.waiting:
-        say(0, f"\n{len(sent.waiting)} tag(s) name a commit neither origin nor {branch} holds, so nothing was pushed:")
+        LOGGER.info(
+            f"{len(sent.waiting)} tag(s) name a commit neither origin nor {branch} holds, so nothing was pushed:"
+        )
         for tag, commit, branches in sent.waiting:
             where = f"on {', '.join(branches)}" if branches else "on no branch"
-            say(0, f"  {tag}: {commit[:10]} is {where}. Push it, then run yarn verify-audit --push again")
+            LOGGER.info(f"  {tag}: {commit[:10]} is {where}. Push it, then run yarn verify-audit --push again")
     if sent.behind:
-        say(0, f"\norigin's {branch} is at {sent.behind[:10]}, which this clone's {branch} does not contain,")
-        say(0, "so nothing was pushed. Run git pull, then yarn verify-audit --push again")
+        LOGGER.info(f"origin's {branch} is at {sent.behind[:10]}, which this clone's {branch} does not contain,")
+        LOGGER.info("so nothing was pushed. Run git pull, then yarn verify-audit --push again")
     if sent.refused:
-        say(0, "\norigin refused the push, so nothing changed there:")
+        LOGGER.info("origin refused the push, so nothing changed there:")
         for name, why in sent.refused:
-            say(0, f"  {name}: {why}")
+            LOGGER.info(f"  {name}: {why}")
     if sent.branch_moved:
-        say(0, f"\npushed {branch} to origin")
+        LOGGER.info(f"pushed {branch} to origin")
     if sent.upstream_set:
-        say(0, f"\n{branch} now tracks origin/{branch}")
+        LOGGER.info(f"{branch} now tracks origin/{branch}")
     if sent.pushed:
-        say(0, f"\npushed {len(sent.pushed)} tag(s) to origin:")
+        LOGGER.info(f"pushed {len(sent.pushed)} tag(s) to origin:")
         for tag in sent.pushed:
-            say(0, f"  {tag}")
+            LOGGER.info(f"  {tag}")
     if sent.replaced:
-        say(0, f"\nreplaced {len(sent.replaced)} tag(s) on origin, each not what the record derives:")
+        LOGGER.info(f"replaced {len(sent.replaced)} tag(s) on origin, each not what the record derives:")
         for tag, faults in sent.replaced:
-            say(0, f"  {tag}: {faults}")
+            LOGGER.info(f"  {tag}: {faults}")
     if sent.deleted:
-        say(0, f"\ndeleted {len(sent.deleted)} replaced tag(s) on origin:")
+        LOGGER.info(f"deleted {len(sent.deleted)} replaced tag(s) on origin:")
         for tag, replacement in sent.deleted:
-            say(0, f"  {tag}: replaced by {replacement}, deleted on origin")
+            LOGGER.info(f"  {tag}: replaced by {replacement}, deleted on origin")
     left = ["origin holds what this clone has not taken"] if sent.to_pull else []
     left += [
         f"{count} {what}"
@@ -1484,14 +1468,14 @@ def publish(root: Path, *, say: Printer) -> int:
     left += [f"this clone's {branch} does not contain origin's"] if sent.behind else []
     left += ["origin refused the push"] if sent.refused else []
     if left:
-        say(0, f"\n{_failing(left)}")
+        LOGGER.info(_failing(left))
         return 1
     if not (sent.branch_moved or sent.upstream_set or sent.pushed or sent.replaced or sent.deleted):
-        say(0, f"\nnothing to push: origin holds {branch} and every tag the record derives, as this clone does")
+        LOGGER.info(f"nothing to push: origin holds {branch} and every tag the record derives, as this clone does")
     return 0
 
 
-def pull(root: Path, *, say: Printer) -> int:
+def pull(root: Path) -> int:
     """`--pull`: origin to this clone - origin's branches, and its copy of every deployment tag it holds,
     which replaces this clone's (`FETCH_TAGS`). The first of the three, as git's fetch is: `--pull` takes,
     `--write` makes and corrects here, and `--push` publishes.
@@ -1503,23 +1487,22 @@ def pull(root: Path, *, say: Printer) -> int:
     for fetching in (FETCH_BRANCHES, FETCH_TAGS):
         fetched = subprocess.run(["git", *fetching], cwd=root, capture_output=True, text=True)
         if fetched.returncode != 0:
-            say(0, "could not fetch from origin:")
+            LOGGER.info("could not fetch from origin:")
             for line in (fetched.stderr or fetched.stdout).strip().splitlines():
-                say(0, f"  {line}")
-            say(0, f"\n{_failing(['origin could not be fetched'])}")
+                LOGGER.info(f"  {line}")
+            LOGGER.info(_failing(["origin could not be fetched"]))
             return 1
     after = held_tags(root)
     if taken := [tag for tag in after if before.get(tag) != after[tag]]:
-        say(0, f"took origin's copy of {len(taken)} deployment tag(s):")
+        LOGGER.info(f"took origin's copy of {len(taken)} deployment tag(s):")
         for tag in taken:
-            say(0, f"  {tag}: " + ("new here" if tag not in before else "it replaced this clone's"))
+            LOGGER.info(f"  {tag}: " + ("new here" if tag not in before else "it replaced this clone's"))
     return 0
 
 
 def run(
     root: Path,
     *,
-    say: Printer,
     only: str = "",
     write: bool = False,
     regenerate: bool = False,
@@ -1527,8 +1510,8 @@ def run(
 ) -> int:
     """Everything the command does apart from parsing its arguments. The exit status is the answer.
 
-    Values and a sink, not an argument list: a second caller reaches this by saying what it wants, and
-    never by assembling flags for somebody else's parser and reading a transcript back.
+    Values, not an argument list: a second caller reaches this by saying what it wants, and never by
+    assembling flags for somebody else's parser and reading a transcript back.
 
     EVERY ending closes the same way: at verbosity 2 the run's timings, stage by stage, and then - when it
     failed, at every verbosity - the verdict. The table says where the time went; the verdict is what a
@@ -1547,15 +1530,14 @@ def run(
             if retired:
                 kept = without_retired(recorded_now, retired)
                 write_baselines(root, kept)
-                say(
-                    0,
+                LOGGER.info(
                     f"retired {len(retired)} state file(s), {', '.join(sorted(retired))}: dropped"
                     f" {len(recorded_now) - len(kept)} recorded contract(s) only they named",
                 )
         # Before the review, so a library a state file now records is one the recovery proves; and again after it,
         # for the links of each library it proved. Not before a regeneration, which never reads the existing record.
-        state_problems = _complete_state_files(root, say) if write and not regenerate else []
-        with _stage("review", "review the manifests and the record", say):
+        state_problems = _complete_state_files(root) if write and not regenerate else []
+        with _stage("review", "review the manifests and the record"):
             found = review(root, ignoring_the_record=regenerate)
         # A deployed contract is a chain AND an address: `0xA8643E35…` is `Aggregator_stETH_AAPL_arbitrum`
         # on 42161 and `Aggregator_hsfxUSD_ETH_USD_mainnet` on 1, and an address alone selected both. The
@@ -1572,9 +1554,8 @@ def run(
 
         # Said out loud because this run is long, occasional, and otherwise silent for minutes at a time -
         # and because every number here is one a reader would otherwise have to infer from what is missing.
-        say(0, f"{root}")
-        say(
-            0,
+        LOGGER.info(f"{root}")
+        LOGGER.info(
             f"  manifests describe {described} deployed contracts: "
             f"{already} already recorded, {len(found.unrecovered)} without a baseline"
             # INSIDE the total rather than beside it. An entry that cannot be keyed used to sit outside the
@@ -1594,37 +1575,37 @@ def run(
                 # The message names the set it looked in. "No contract without a baseline" would be true of
                 # every recorded contract, which is exactly the set this mode is about.
                 if only:
-                    say(0, f"no recorded baseline is {only!r}; the form is 42161/0x… or arbitrum/0x…")
+                    LOGGER.info(f"no recorded baseline is {only!r}; the form is 42161/0x… or arbitrum/0x…")
                     return 1
-                say(0, "nothing recorded to re-prove")
+                LOGGER.info("nothing recorded to re-prove")
                 return 0
-            say(0, f"\nrebuilding {len(recorded)} recorded baseline(s) from what each one records")
-            failed = _reprove(root, recorded, say)
-            _listing(say, "not reproduced by a rebuild", failed)
+            LOGGER.info(f"rebuilding {len(recorded)} recorded baseline(s) from what each one records")
+            failed = _reprove(root, recorded)
+            _listing("not reproduced by a rebuild", failed)
             if failed:
-                say(0, "  The inputs still resolve, and what they build is not what was deployed.")
+                LOGGER.info("  The inputs still resolve, and what they build is not what was deployed.")
                 return 1
-            say(0, f"\n{len(recorded)} rebuilt and matched the creation bytecode each one records")
+            LOGGER.info(f"{len(recorded)} rebuilt and matched the creation bytecode each one records")
             return 0
 
         if only:
-            say(0, f"  --only {only}: {len(outstanding)} of them")
+            LOGGER.info(f"  --only {only}: {len(outstanding)} of them")
         if not outstanding:
             if only:
                 # Distinguished from "nothing to recover", because a selector that names nothing is a
                 # mistyped argument and reads exactly like a finished job otherwise.
-                say(0, f"no contract without a baseline is {only!r}; the form is 42161/0x… or arbitrum/0x…")
+                LOGGER.info(f"no contract without a baseline is {only!r}; the form is 42161/0x… or arbitrum/0x…")
                 # Said even here. A selector narrows what is SEARCHED for, never what is reported: the
                 # head-line counts the entries that cannot be identified either way, and returning before
                 # this made a focused run say less about the repository than a plain one.
-                _listings(say, list(found.unreadable), found)
+                _listings(list(found.unreadable), found)
                 return 1
-            say(0, "nothing to recover")
+            LOGGER.info("nothing to recover")
             # Nothing to RECORD is not nothing to do: the tags are the other half of the repair, and this
             # is the ending a converted repository reaches every time. Over the whole record, orphans too:
             # an orphan's contract is still on chain, and a tag that is not correct is corrected.
-            tags_left = _tag_step(root, [*found.recorded, *found.orphaned], say) if write else ""
-            _listings(say, list(found.unreadable), found)
+            tags_left = _tag_step(root, [*found.recorded, *found.orphaned]) if write else ""
+            _listings(list(found.unreadable), found)
             if found.unreadable:
                 verdict = f"{len(found.unreadable)} deployed contract(s) have no baseline, so this run fails"
             elif tags_left:
@@ -1633,50 +1614,42 @@ def run(
                 verdict = f"{len(state_problems)} state file entr(ies) could not be completed, so this run fails"
             return 1 if found.unreadable or tags_left or state_problems else 0
 
-        done = recover(
-            root,
-            found,
-            outstanding,
-            regenerate=regenerate,
-            write=write,
-            say=say,
-        )
+        done = recover(root, found, outstanding, regenerate=regenerate, write=write)
         if write:
-            state_problems += _complete_state_files(root, say)
+            state_problems += _complete_state_files(root)
         # Named locally because everything below is the report ON this one result, and `done.` in the middle
         # of a dozen f-strings buys no clarity where nothing else is in scope.
         account, refused, unproven = done.account, done.refused, done.unproven
         baselines, recovered, built, dated = done.baselines, done.recovered, done.built, done.dated
 
         if refused:
-            say(0, f"\n{len(refused)} proved but NOT recorded — the commit is on no branch, so no remote can have it:")
+            LOGGER.info(
+                f"{len(refused)} proved but NOT recorded — the commit is on no branch, so no remote can have it:"
+            )
             for entry_key, entry, proved_at in refused:
-                say(0, f"  {entry_key}  {entry.name}  at {proved_at[:10]}")
+                LOGGER.info(f"  {entry_key}  {entry.name}  at {proved_at[:10]}")
             # Once per commit: it is the commit that needs keeping, and contracts share commits and names.
-            say(0, "  Put each commit on a branch and push it, then run again:")
+            LOGGER.info("  Put each commit on a branch and push it, then run again:")
             for commit in dict.fromkeys(proved_at for _, _, proved_at in refused):
-                say(0, f"    git branch deployed/{commit[:10]} {commit}")
-                say(0, f"    git push origin deployed/{commit[:10]}")
-            say(0, "  Until then nothing preserves these commits: `git stash drop` destroys a stash entry,")
-            say(0, "  and `git gc` can remove a dangling commit.")
+                LOGGER.info(f"    git branch deployed/{commit[:10]} {commit}")
+                LOGGER.info(f"    git push origin deployed/{commit[:10]}")
+            LOGGER.info("  Until then nothing preserves these commits: `git stash drop` destroys a stash entry,")
+            LOGGER.info("  and `git gc` can remove a dangling commit.")
 
         if unproven:
-            say(0, f"\n{len(unproven)} screened but NOT recorded:")
+            LOGGER.info(f"{len(unproven)} screened but NOT recorded:")
             for entry_key, entry, commits in unproven:
-                say(0, f"  {entry_key}  {entry.name}  {_screening(commits)}")
-            say(0, "  A screen says the source is close: the code matches outside what the source does not")
-            say(0, "  decide. What stopped each of them is on its own row — they do not share a remedy.")
+                LOGGER.info(f"  {entry_key}  {entry.name}  {_screening(commits)}")
+            LOGGER.info("  A screen says the source is close: the code matches outside what the source does not")
+            LOGGER.info("  decide. What stopped each of them is on its own row — they do not share a remedy.")
 
         # What was searched, said once rather than per row: `all_commits` is `git log --all`, so an unmerged
         # branch and a stash are both in it, and "nothing built it" means nothing in ANY of them did - which
         # is a different statement from "nothing on this branch did".
-        _listings(
-            say, account, found, f"searched {len(dated)} commit(s) from every ref, {dated[-1][1]} to {dated[0][1]}"
-        )
+        _listings(account, found, f"searched {len(dated)} commit(s) from every ref, {dated[-1][1]} to {dated[0][1]}")
 
-        say(
-            0,
-            f"\n{recovered} of {len(outstanding)} recovered, from {built} build(s) over {len(dated)} candidate commits",
+        LOGGER.info(
+            f"{recovered} of {len(outstanding)} recovered, from {built} build(s) over {len(dated)} candidate commits"
         )
         # described = already recorded + recovered here + accounted for + never selected, and nothing is
         # still being looked for by now. Said as arithmetic so a removal that skipped the account can only
@@ -1684,8 +1657,8 @@ def run(
         # of them out silently.
         settled = already + recovered + len(account) + (searching - len(outstanding))
         if settled != described:
-            say(0, f"  ACCOUNTING ERROR: {described} described but {settled} accounted for;")
-            say(0, f"  {abs(described - settled)} contract(s) left this run without a row above.")
+            LOGGER.info(f"  ACCOUNTING ERROR: {described} described but {settled} accounted for;")
+            LOGGER.info(f"  {abs(described - settled)} contract(s) left this run without a row above.")
         if regenerate and not write:
             # The check half: what regeneration produces, against what is committed, writing nothing. It
             # proves CORRECTNESS where the currency checks prove freshness - a hand-edited record that is
@@ -1694,38 +1667,39 @@ def run(
             if difference.unreadable:
                 # Not a crash: an unreadable record is the case regeneration exists to repair, and saying so
                 # is the answer to "would regeneration change this" - it would replace it entirely.
-                say(
-                    0,
-                    f"\nthe committed record cannot be read ({difference.unreadable}), so regeneration would replace it",
+                LOGGER.info(
+                    f"the committed record cannot be read ({difference.unreadable}), so regeneration would replace it"
                 )
                 return 1
             changes = difference.changes
             if changes:
-                say(0, f"\n{len(changes)} baseline(s) regeneration would change:")
+                LOGGER.info(f"{len(changes)} baseline(s) regeneration would change:")
                 for entry_key, was, now in changes:
                     if was is None:
-                        say(0, f"  {entry_key}  {now.contractType}  would be ADDED, at {now.commit[:10]}")
+                        LOGGER.info(f"  {entry_key}  {now.contractType}  would be ADDED, at {now.commit[:10]}")
                     elif now is None:
                         # The hazard E16 measured: a from-scratch run took a record from 85 to 80, and six
                         # of those were contracts it could no longer recover rather than entries it fixed.
-                        say(0, f"  {entry_key}  {was.contractType}  would be REMOVED, recorded at {was.commit[:10]}")
+                        LOGGER.info(
+                            f"  {entry_key}  {was.contractType}  would be REMOVED, recorded at {was.commit[:10]}"
+                        )
                     else:
-                        say(
-                            0,
-                            f"  {entry_key}  {now.contractType}  recorded at {was.commit[:10]}, regenerates at {now.commit[:10]}",
+                        LOGGER.info(
+                            f"  {entry_key}  {now.contractType}  recorded at {was.commit[:10]},"
+                            f" regenerates at {now.commit[:10]}"
                         )
                 return 1
-            say(0, f"\nthe record is exactly what regeneration produces: {len(baselines)} baseline(s)")
+            LOGGER.info(f"the record is exactly what regeneration produces: {len(baselines)} baseline(s)")
             return 0
 
         # Over the WHOLE record, not just what this run proved: a repository converting to the record
         # arrives with every one of its commits untagged, and none of those is something this run recovered.
-        tags_left = _tag_step(root, baselines.values(), say) if write else ""
+        tags_left = _tag_step(root, baselines.values()) if write else ""
 
         if recovered and write:
-            say(0, f"deployed.json holds {len(baselines)} baseline(s)")
+            LOGGER.info(f"deployed.json holds {len(baselines)} baseline(s)")
         elif recovered:
-            say(0, "not written; pass --write to record them")
+            LOGGER.info("not written; pass --write to record them")
         # Every contract under "not recorded" is one the record still does not cover, and the check fails on
         # each of them - so the status says so, however much else was recorded, and the verdict closes the
         # run, because the listing that explains it sits under a long transcript. A reconciliation that does
@@ -1743,7 +1717,7 @@ def run(
         # and `commit` is the whole of one commit's work, so the stages timed inside it are inside it the
         # same way. Said even when the run raised, since where the time went is part of explaining that.
         wall = time.monotonic() - opened
-        say(2, f"\ntimings, {wall:.1f}s in all:")
+        LOGGER.log(log.INFO2, f"timings, {wall:.1f}s in all:")
         for group, names in (
             ("stage", [name for name in Timer.timers.data if not name.startswith("cast ")]),
             ("chain call", [name for name in Timer.timers.data if name.startswith("cast ")]),
@@ -1770,6 +1744,6 @@ def run(
                 floatfmt=("", "", ".1f", ".3f", ".3f", ".0f"),
             )
             for line in table.splitlines():
-                say(2, f"  {line}")
+                LOGGER.log(log.INFO2, f"  {line}")
         if verdict:
-            say(0, f"\n{verdict}")
+            LOGGER.info(verdict)

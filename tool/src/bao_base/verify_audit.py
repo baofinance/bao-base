@@ -96,7 +96,7 @@ from bao_base.deployment_baselines import (
     review,
 )
 from bao_base.deployment_recovery import export_commit, install_toolchain
-from bao_base.recover_baselines import Printer, publish, pull, run
+from bao_base.recover_baselines import publish, pull, run
 from bao_base.state_findings import incomplete
 from bao_base.submodule_state import Here
 
@@ -1061,15 +1061,14 @@ def _run(args: list[str]) -> int:
             _err(f"\033[31mERROR: HEAD is detached, and verify-audit {' '.join(flags)} runs only on a branch\033[0m\n")
             _err("       check out the branch the record belongs on and run this again\n")
             return 1
-        say = Printer(int(os.environ.get("BAO_BASE_VERBOSITY") or "0"), write=lambda line: _err(f"{line}\n"))
         status = 0
         try:
             if "--pull" in flags:
-                status = pull(Path.cwd(), say=say)
+                status = pull(Path.cwd())
             if "--write" in flags:
-                status = max(status, run(Path.cwd(), say=say, write=True))
+                status = max(status, run(Path.cwd(), write=True))
             if "--push" in flags:
-                status = max(status, publish(Path.cwd(), say=say))
+                status = max(status, publish(Path.cwd()))
         except (UnreadableRecord, UnreadableLabels) as unreadable:
             return _unreadable(unreadable)
         return status

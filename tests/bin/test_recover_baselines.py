@@ -14,17 +14,20 @@ contract was created in, and what running a constructor returns.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from codetiming import Timer
 from Crypto.Hash import keccak
 
+from bao_base import log
 from bao_base.deployment_baselines import key, read_baselines
 from bao_base.deployment_recovery import (
     Explanation,
@@ -47,6 +50,41 @@ def load_recover_baselines():
     from bao_base import recover_baselines
 
     return recover_baselines
+
+
+@pytest.fixture(autouse=True)
+def _default_verbosity(caplog):
+    """A run's messages, as a run at the default verbosity shows them: each at INFO and above. A test that reads a
+    higher verbosity's sets it."""
+    caplog.set_level(logging.INFO)
+
+
+class _Logged(Sequence[str]):
+    """The messages logged in the test since it started or last cleared them, a message an item, read afresh at
+    each use: pytest's caplog gives each phase of a test a handler of its own."""
+
+    def __init__(self, caplog: pytest.LogCaptureFixture) -> None:
+        self._caplog = caplog
+
+    def __getitem__(self, index):
+        return self._caplog.messages[index]
+
+    def __len__(self) -> int:
+        return len(self._caplog.messages)
+
+    def __repr__(self) -> str:
+        return repr(self._caplog.messages)
+
+    def clear(self) -> None:
+        """Forget the messages logged so far, so what follows is the next call's alone."""
+        self._caplog.clear()
+
+
+@pytest.fixture
+def printed(caplog) -> _Logged:
+    """What the test's run says, a message an item. A test that sets up through the tool clears it before the call
+    whose words it reads."""
+    return _Logged(caplog)
 
 
 def contract_source(name: str, value: int) -> str:
@@ -212,7 +250,7 @@ def test_one_uncompilable_source_does_not_hide_the_others_at_that_commit(tmp_pat
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     record = read_baselines(repo)
     assert key(1, ADDRESS_B) in record, "B compiles at the earlier commit, which built what was deployed"
@@ -272,7 +310,7 @@ def answered_by(recover, monkeypatch, repo: Path, chain: Chain) -> None:
     monkeypatch.chdir(repo)
 
 
-def test_a_write_that_leaves_a_contract_unrecorded_fails_after_recording_the_rest(tmp_path, monkeypatch, capsys):
+def test_a_write_that_leaves_a_contract_unrecorded_fails_after_recording_the_rest(tmp_path, monkeypatch, caplog):
     # B's node refuses - a rate limit, the case that made this matter - and A is proved regardless.
     repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path)
     recover = load_recover_baselines()
@@ -287,12 +325,12 @@ def test_a_write_that_leaves_a_contract_unrecorded_fails_after_recording_the_res
         ),
     )
 
-    status = recover.run(repo, say=recover.Printer(0), write=True)
+    status = recover.run(repo, write=True)
 
     assert status == 1, "one deployed contract is still not recorded"
     assert key(1, ADDRESS_A) in read_baselines(repo), "the run went on and recorded everything it could"
     assert key(1, ADDRESS_B) not in read_baselines(repo)
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 deployed contract(s) have no baseline, so this run fails" in printed[printed.rindex("not recorded:") :], (
         "said last, under the listing, so the reason for the status is where the transcript ends"
     )
@@ -303,7 +341,7 @@ def test_a_write_that_records_every_contract_succeeds(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({ADDRESS_A: deployed_a, ADDRESS_B: deployed_b}))
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     assert {key(1, ADDRESS_A), key(1, ADDRESS_B)} <= set(read_baselines(repo))
 
 
@@ -319,10 +357,10 @@ def test_a_write_fails_on_an_entry_that_cannot_be_identified_when_there_is_nothi
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({}))
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
 
-def test_a_contract_that_leaves_the_run_without_a_row_fails_it(tmp_path, monkeypatch, capsys):
+def test_a_contract_that_leaves_the_run_without_a_row_fails_it(tmp_path, monkeypatch, caplog):
     # The reconciliation exists because two contracts once left a run silently. A mismatch is a defect in
     # the run itself, so it fails the run rather than being a line a reader may scroll past.
     repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path)
@@ -332,9 +370,9 @@ def test_a_contract_that_leaves_the_run_without_a_row_fails_it(tmp_path, monkeyp
         recover, "drop", lambda pending, account, entry_key, entry, reason: pending.pop(entry_key, None)
     )
 
-    status = recover.run(repo, say=recover.Printer(0), write=True)
+    status = recover.run(repo, write=True)
 
-    assert "ACCOUNTING ERROR" in capsys.readouterr().out
+    assert "ACCOUNTING ERROR" in "\n".join(caplog.messages)
     assert status == 1
 
 
@@ -354,14 +392,15 @@ def last_line(printed: str) -> str:
     return [line for line in printed.splitlines() if line.strip()][-1]
 
 
-def test_a_run_ends_with_a_summary_of_every_stage_it_timed(tmp_path, monkeypatch, capsys):
+def test_a_run_ends_with_a_summary_of_every_stage_it_timed(tmp_path, monkeypatch, caplog):
     # Two contracts at one commit: the chain stages and the proof run per contract, the export per commit,
     # and each source is located and screened once.
     repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path)
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({ADDRESS_A: deployed_a, ADDRESS_B: deployed_b}))
+    caplog.set_level(log.INFO2)
 
-    assert recover.run(repo, say=recover.Printer(2), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert timed() == {
         # before the review, and again after the recovery
@@ -382,11 +421,11 @@ def test_a_run_ends_with_a_summary_of_every_stage_it_timed(tmp_path, monkeypatch
         "record: write": 2,
         "tags": 1,
     }
-    summary = capsys.readouterr().out.rsplit("timings", 1)[-1]
+    summary = "\n".join(caplog.messages).rsplit("timings", 1)[-1]
     assert all(stage in summary for stage in timed()), "every stage has a row in the closing summary"
 
 
-def test_the_failure_line_stays_last_after_the_summary(tmp_path, monkeypatch, capsys):
+def test_the_failure_line_stays_last_after_the_summary(tmp_path, monkeypatch, caplog):
     # The verdict is what a reader looks for at the end, so the timings go above it.
     repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path)
     recover = load_recover_baselines()
@@ -401,21 +440,25 @@ def test_the_failure_line_stays_last_after_the_summary(tmp_path, monkeypatch, ca
             else chain.code(address, chain_name)
         ),
     )
+    caplog.set_level(log.INFO2)
 
-    assert recover.run(repo, say=recover.Printer(2), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "timings" in printed
     assert last_line(printed) == "1 deployed contract(s) have no baseline, so this run fails"
 
 
-def test_each_stage_has_its_own_line_only_from_verbosity_two(tmp_path, monkeypatch):
+def test_each_stage_has_its_own_line_only_from_verbosity_two(tmp_path, monkeypatch, caplog):
     recover = load_recover_baselines()
-    lines: dict[int, list[str]] = {1: [], 2: []}
-    for level in (1, 2):
+    lines: dict[int, list[str]] = {}
+    for level, verbosity in ((1, log.INFO1), (2, log.INFO2)):
         repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path / f"verbosity-{level}")
         answered_by(recover, monkeypatch, repo, Chain({ADDRESS_A: deployed_a, ADDRESS_B: deployed_b}))
-        recover.run(repo, say=recover.Printer(level, lines[level].append), write=True)
+        caplog.clear()
+        caplog.set_level(verbosity)
+        recover.run(repo, write=True)
+        lines[level] = list(caplog.messages)
 
     assert any("build src/A.sol at " in line for line in lines[2]), "each build has a line of its own"
     assert any("timings" in line for line in lines[2]), "and the summary closes the run"
@@ -430,9 +473,9 @@ def test_a_second_run_in_one_process_counts_only_its_own_stages(tmp_path, monkey
     repo, deployed_a, deployed_b = two_deployed_contracts(tmp_path)
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({ADDRESS_A: deployed_a, ADDRESS_B: deployed_b}))
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert timed() == {"state files": 1, "review": 1, "tags": 1}
 
@@ -462,7 +505,7 @@ def test_every_chain_call_is_counted_by_kind(monkeypatch):
     assert timed() == {"cast code": 2, "cast block-number": 1, "cast rpc eth_getBlockReceipts": 1, "cast find-block": 1}
 
 
-def test_the_nothing_to_recover_ending_prints_a_summary(tmp_path, monkeypatch, capsys):
+def test_the_nothing_to_recover_ending_prints_a_summary(tmp_path, monkeypatch, caplog):
     repo, _ = repository_of_oracles(
         tmp_path,
         {"P_USD": {"name": "P/USD", "address": "", "contractPath": "src/Placeholder.sol:Placeholder"}},
@@ -471,29 +514,31 @@ def test_the_nothing_to_recover_ending_prints_a_summary(tmp_path, monkeypatch, c
     commit(repo, "2026-01-01T00:00:00+00:00", "the source")
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({}))
+    caplog.set_level(log.INFO2)
 
-    assert recover.run(repo, say=recover.Printer(2), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert timed() == {"state files": 1, "review": 1, "tags": 1}, (
         "nothing is searched, the state files and the tags are still looked at"
     )
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "timings" in printed
     assert last_line(printed) == "1 deployed contract(s) have no baseline, so this run fails"
 
 
-def test_reprove_ends_with_a_summary_of_its_stages(tmp_path, monkeypatch, capsys):
+def test_reprove_ends_with_a_summary_of_its_stages(tmp_path, monkeypatch, caplog):
     from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch, head, creation = a_recorded_repository(tmp_path)
     recover = load_recover_baselines()
     write_baselines(repo, add({}, recorded_baseline(repo, scratch, head, recover._keccak256(creation))))
     monkeypatch.chdir(repo)
+    caplog.set_level(log.INFO2)
 
-    assert recover.run(repo, say=recover.Printer(2), reprove=True) == 0
+    assert recover.run(repo, reprove=True) == 0
 
     assert timed() == {"review": 1, "export tree": 1, "install toolchain": 1, "build": 1}
-    assert "timings" in capsys.readouterr().out
+    assert "timings" in "\n".join(caplog.messages)
 
 
 # ── every contract that was not recorded, gathered where a reader will see it ──────────────────────
@@ -511,7 +556,7 @@ ADDRESS_C = "0x" + "cc" * 20
 ADDRESS_D = "0x" + "dd" * 20
 
 
-def test_every_contract_that_was_not_recorded_is_listed_with_its_reason_at_the_end(tmp_path, monkeypatch, capsys):
+def test_every_contract_that_was_not_recorded_is_listed_with_its_reason_at_the_end(tmp_path, monkeypatch, caplog):
     # Four contracts, four outcomes: one recorded, one the manifest does not name, one whose creation
     # block the chain will not give, and one nothing in the repository builds.
     repo, scratch = tmp_path / "repo", tmp_path / "scratch"
@@ -563,9 +608,9 @@ def test_every_contract_that_was_not_recorded_is_listed_with_its_reason_at_the_e
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     summary = printed[printed.rindex("not recorded") :]
     assert ADDRESS_B in summary, "the manifest names no contract for it, so it was never looked for"
     assert "names no contract" in summary
@@ -593,7 +638,7 @@ def test_every_contract_that_was_not_recorded_is_listed_with_its_reason_at_the_e
     assert "1 commit" in summary, "with the size of the space it covered"
 
 
-def test_a_commit_predating_the_source_is_not_counted_as_a_comparison(tmp_path, monkeypatch, capsys):
+def test_a_commit_predating_the_source_is_not_counted_as_a_comparison(tmp_path, monkeypatch, caplog):
     # Two candidate commits, and B's source exists at only the later one. The count claimed each
     # commit's build for every contract waiting there the moment the commit was reached - before the
     # sources were looked for, and so before anything could be built or compared - so the commit that
@@ -621,9 +666,9 @@ def test_a_commit_predating_the_source_is_not_counted_as_a_comparison(tmp_path, 
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     row = next(line for line in printed.splitlines() if ADDRESS_B in line and "no candidate" in line)
     assert "compared against 1 of 2 distinct build(s)" in row, "one commit declares B; the other was never built"
 
@@ -654,7 +699,7 @@ def run_the_commands_printed(repo: Path, printed: str) -> None:
             subprocess.run(shlex.split(line), cwd=repo, check=True, capture_output=True)
 
 
-def test_a_refused_commit_with_two_contracts_of_one_name_is_kept_by_the_commands_printed(tmp_path, monkeypatch, capsys):
+def test_a_refused_commit_with_two_contracts_of_one_name_is_kept_by_the_commands_printed(tmp_path, monkeypatch, caplog):
     # One commit built both contracts, so one branch keeps it. Run as printed, the commands work, and a
     # second run records both contracts with nothing left to keep.
     repo, scratch = repository_deploying(tmp_path, {ADDRESS_A: "A", ADDRESS_B: "A"})
@@ -665,22 +710,23 @@ def test_a_refused_commit_with_two_contracts_of_one_name_is_kept_by_the_commands
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({ADDRESS_A: deployed, ADDRESS_B: deployed}))
 
-    status = recover.run(repo, say=recover.Printer(0), write=True)
+    status = recover.run(repo, write=True)
 
     assert status == 1, "both contracts are still not recorded"
     assert read_baselines(repo) == {}
-    run_the_commands_printed(repo, capsys.readouterr().out)
+    run_the_commands_printed(repo, "\n".join(caplog.messages))
     assert git_out(origin, "for-each-ref", "--format=%(objectname)", "refs/heads/deployed") == kept, "one branch"
+    caplog.clear()
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     recorded = read_baselines(repo)
     assert set(recorded) == {key(1, ADDRESS_A), key(1, ADDRESS_B)}
     assert {baseline.commit for baseline in recorded.values()} == {kept}
-    assert "git branch" not in capsys.readouterr().out, "nothing is left to keep"
+    assert "git branch" not in "\n".join(caplog.messages), "nothing is left to keep"
 
 
-def test_each_refused_commit_is_kept_by_a_branch_of_its_own(tmp_path, monkeypatch, capsys):
+def test_each_refused_commit_is_kept_by_a_branch_of_its_own(tmp_path, monkeypatch, caplog):
     # Two commits nothing holds, each the source of one contract. One branch would leave the other to be lost.
     repo, scratch = repository_deploying(tmp_path, {ADDRESS_A: "A", ADDRESS_B: "B"})
     commit(repo, "2026-01-01T00:00:00+00:00", "neither is what was deployed")
@@ -691,9 +737,9 @@ def test_each_refused_commit_is_kept_by_a_branch_of_its_own(tmp_path, monkeypatc
     recover = load_recover_baselines()
     answered_by(recover, monkeypatch, repo, Chain({ADDRESS_A: deployed_a, ADDRESS_B: deployed_b}))
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    run_the_commands_printed(repo, capsys.readouterr().out)
+    run_the_commands_printed(repo, "\n".join(caplog.messages))
     branches = git_out(origin, "for-each-ref", "--format=%(objectname)", "refs/heads/deployed")
     assert set(branches.splitlines()) == {kept_a, kept_b}
 
@@ -966,7 +1012,7 @@ def test_a_contract_created_by_its_own_transaction_takes_its_payload_from_that_t
     monkeypatch.setattr(recover, "_cast", node.cast)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     record = read_baselines(repo)
     assert key(1, ADDRESS_A) in record, "the node carries the payload, so the explorer's refusal does not matter"
@@ -1016,12 +1062,12 @@ def test_the_payload_is_read_once_per_contract_however_many_commits_screen_it(tm
     monkeypatch.setattr(recover, "_cast", node.cast)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert payload_reads(node) == 1, node.asked
 
 
-def test_a_contract_the_factory_created_is_reported_and_never_searched(tmp_path, monkeypatch, capsys):
+def test_a_contract_the_factory_created_is_reported_and_never_searched(tmp_path, monkeypatch, caplog):
     # B is a proxy: BaoFactory created it, inside a transaction calling the factory, and named it in its
     # `Deployed` event. It is not searched for - nothing is built for it - and its row says why, naming the
     # transaction. A, created by a transaction of its own in the same block, is recovered as usual.
@@ -1055,11 +1101,11 @@ def test_a_contract_the_factory_created_is_reported_and_never_searched(tmp_path,
     monkeypatch.setattr(recover, "_build", building)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert "src/B.sol" not in built, "a contract the factory created is never searched for"
     assert key(1, ADDRESS_A) in read_baselines(repo), "and the contract created by its own transaction still is"
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     row = next(line for line in printed[printed.rindex("not recorded") :].splitlines() if ADDRESS_B in line)
     assert "created by BaoFactory" in row
     assert "0x" + f"{2:064x}" in row, "naming the transaction that created it"
@@ -1129,7 +1175,7 @@ def test_recovery_never_asks_a_block_explorer(tmp_path, monkeypatch):
     monkeypatch.setattr(recover, "_cast", node.cast)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert key(1, ADDRESS_A) in read_baselines(repo)
     assert not [asked for asked in node.asked if asked[0] == "creation-code"], node.asked
@@ -1314,7 +1360,7 @@ def test_a_library_is_recovered_with_its_own_address_explained(tmp_path, monkeyp
     monkeypatch.setattr(recover, "_cast", node.cast)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     record = read_baselines(repo)
     assert key(1, address) in record, "the library is recovered"
@@ -1324,7 +1370,7 @@ def test_a_library_is_recovered_with_its_own_address_explained(tmp_path, monkeyp
     assert baseline.stateFiles == ["deployments/mainnet/state.json"]
 
 
-def test_a_library_holding_another_address_at_its_start_is_not_proved(tmp_path, monkeypatch, capsys):
+def test_a_library_holding_another_address_at_its_start_is_not_proved(tmp_path, monkeypatch, caplog):
     # Where its code pushes its own address, the code at this address holds another: not a library's code at the
     # address it is at, so the source is not proved to be what is deployed there. The screen leaves that address out,
     # as the source does not decide it; the proof compares it with the address, and names both values.
@@ -1345,10 +1391,10 @@ def test_a_library_holding_another_address_at_its_start_is_not_proved(tmp_path, 
     monkeypatch.setattr(recover, "_cast", node.cast)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert key(1, address) not in read_baselines(repo)
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert f"library address at 1: deployed {'ee' * 20}, produced {'c0' * 20}" in printed, printed
     row = next(line for line in printed[printed.rindex("not recorded") :].splitlines() if address[2:12] in line.lower())
     assert "the constructor ran but did not reproduce what is deployed" in row, row
@@ -1383,7 +1429,7 @@ def test_a_library_linking_a_library_is_recovered_with_it_recorded(tmp_path, mon
     monkeypatch.setattr(recover, "_cast", node.cast)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     record = read_baselines(repo)
     assert key(1, l1) in record and key(1, l2) in record, "both libraries are recovered"
@@ -1415,7 +1461,7 @@ def test_one_contract_type_is_located_once_however_many_are_deployed(tmp_path, m
     pending = {f"1/0x{index:040x}": recover._Wanted(Entry("Token"), b"", 1, DEPLOYED, b"") for index in range(5)}
     pending["1/0xffff"] = recover._Wanted(Entry("Other"), b"", 1, DEPLOYED, b"")
 
-    recover._try_commit(tmp_path, "c0ffee", pending, recover.Printer(0), {})
+    recover._try_commit(tmp_path, "c0ffee", pending,{})
 
     assert asked == [[("Other", "src/Token.sol"), ("Token", "src/Token.sol")]], "one call, each question once"
 
@@ -1468,7 +1514,7 @@ def exports_at(monkeypatch, recover) -> list[str]:
     return exported
 
 
-def test_a_source_pinning_another_compiler_is_ruled_out_before_the_tree_is_exported(tmp_path, monkeypatch):
+def test_a_source_pinning_another_compiler_is_ruled_out_before_the_tree_is_exported(tmp_path, monkeypatch, caplog):
     # Code built by 0.8.30 cannot have come from a source that demands 0.8.28, and both are read from git
     # - so the commit is ruled out without the second-long export. A source in a dependency is read the
     # same way as the repository's own, at the commit the superproject records for it: harbor deploys
@@ -1485,14 +1531,12 @@ def test_a_source_pinning_another_compiler_is_ruled_out_before_the_tree_is_expor
         "1/0xbb": recover._Wanted(Located("Dep", "lib/dep/Dep.sol"), built_by_0_8_30, 1, DEPLOYED, b""),
     }
 
-    said: list[str] = []
-    outcome = recover._try_commit(
-        repo, head, pending, recover.Printer(1, said.append), recover.checkouts_by_repository(repo)
-    )
+    caplog.set_level(log.INFO1)
+    outcome = recover._try_commit(repo, head, pending, recover.checkouts_by_repository(repo))
 
     assert exported == [], "every candidate is ruled out, so no tree is needed"
     assert outcome == ({}, set())
-    assert sorted(line for line in said if "pins 0.8.28" in line) == [
+    assert sorted(line for line in caplog.messages if "pins 0.8.28" in line) == [
         f"  {head[:10]}: lib/dep/Dep.sol pins 0.8.28, and the deployed code names 0.8.30",
         f"  {head[:10]}: src/Own.sol pins 0.8.28, and the deployed code names 0.8.30",
     ]
@@ -1513,7 +1557,7 @@ def test_a_source_in_a_dependency_pinning_the_deployed_compiler_is_built(tmp_pat
     }
 
     with pytest.raises(RuntimeError, match="^exported$"):
-        recover._try_commit(repo, head, pending, recover.Printer(0), recover.checkouts_by_repository(repo))
+        recover._try_commit(repo, head, pending,recover.checkouts_by_repository(repo))
 
     assert exported == [head]
 
@@ -1543,7 +1587,7 @@ def test_one_source_is_read_once_for_its_pin_however_many_contracts_it_built(tmp
     }
     pending["1/0xffff"] = recover._Wanted(Located("Other", "src/Other.sol"), built_by_0_8_30, 1, DEPLOYED, b"")
 
-    recover._try_commit(tmp_path, "c0ffee", pending, recover.Printer(0), {})
+    recover._try_commit(tmp_path, "c0ffee", pending,{})
 
     assert sorted(read) == ["lib/dep/Token.sol", "src/Other.sol"], read
     assert exported == [], "and every one of them is still ruled out by what was read"
@@ -1584,7 +1628,7 @@ def test_the_submodules_on_a_route_are_what_the_whole_walk_says_they_are(tmp_pat
         assert all(holder is not None for _, holder in along.values()), "every level is checked out here"
 
 
-def test_a_deployed_contract_naming_no_compiler_is_reported_not_guessed(tmp_path, monkeypatch, capsys):
+def test_a_deployed_contract_naming_no_compiler_is_reported_not_guessed(tmp_path, monkeypatch, caplog):
     # A contract whose code carries no trailer names no compiler. Recovering it anyway would record a
     # compiler that merely happens to be installed here, which is the claim this record exists to stop.
     repo, scratch = tmp_path / "repo", tmp_path / "scratch"
@@ -1625,14 +1669,14 @@ def test_a_deployed_contract_naming_no_compiler_is_reported_not_guessed(tmp_path
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert key(1, ADDRESS_A) not in read_baselines(repo), "nothing is recorded for it"
     assert "names no compiler" in printed, "and the reason is said, not left as a silent miss"
 
 
-def test_a_contract_two_manifests_disagree_about_names_both_of_them(tmp_path, monkeypatch, capsys):
+def test_a_contract_two_manifests_disagree_about_names_both_of_them(tmp_path, monkeypatch, caplog):
     # The row has to name every manifest describing the contract, not just the one the reader kept:
     # when two disagree, the kept one is as likely to be the innocent file. Measured on the MegaETH
     # aggregators, whose row named v3-aggregators.json where the disagreement was with v4-oracles.json.
@@ -1681,9 +1725,9 @@ def test_a_contract_two_manifests_disagree_about_names_both_of_them(tmp_path, mo
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     summary = printed[printed.rindex("not recorded") :]
     assert "deployments/mainnet/old.json" in summary, "the manifest the reader kept"
     assert "deployments/mainnet/new.json" in summary, "and the one it disagrees with"
@@ -1805,14 +1849,14 @@ def test_a_screened_candidate_that_fails_the_constructor_stays_in_the_search(tmp
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     record = read_baselines(repo)
     assert key(1, ADDRESS_A) in record, "the commit after the deploy builds what is deployed, immutable included"
     assert record[key(1, ADDRESS_A)].commit == later, "and it is that commit, not the one that only screened"
 
 
-def test_a_contract_proved_after_an_unproven_screen_is_not_also_reported_unproven(tmp_path, monkeypatch, capsys):
+def test_a_contract_proved_after_an_unproven_screen_is_not_also_reported_unproven(tmp_path, monkeypatch, caplog):
     # A failed constructor at one commit is a step in the search, not an outcome, so a contract proved
     # at a later one appears nowhere in the closing lists.
     repo, scratch = repository_with_an_immutable(tmp_path)
@@ -1830,15 +1874,15 @@ def test_a_contract_proved_after_an_unproven_screen_is_not_also_reported_unprove
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 of 1 recovered" in printed
     assert "not recorded:" not in printed, "it was recorded, so nothing is gathered as missing"
     assert "screened but NOT recorded" not in printed, "and the screen it failed on the way is not an outcome"
 
 
-def test_a_contract_never_proved_names_every_commit_it_screened_at(tmp_path, monkeypatch, capsys):
+def test_a_contract_never_proved_names_every_commit_it_screened_at(tmp_path, monkeypatch, caplog):
     # Two commits screen and neither proves. "No candidate built what is deployed" would be untrue of a
     # contract whose code matched everywhere except an immutable, and the commits that came close are
     # what the reader needs: the next step is to look at that immutable, not to widen the search.
@@ -1861,9 +1905,9 @@ def test_a_contract_never_proved_names_every_commit_it_screened_at(tmp_path, mon
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 screened but NOT recorded" in printed, "the remedy is the immutable, so it keeps its own block"
     summary = printed[printed.rindex("not recorded") :]
     row = next(line for line in summary.splitlines() if ADDRESS_A in line)
@@ -1875,7 +1919,7 @@ def test_a_contract_never_proved_names_every_commit_it_screened_at(tmp_path, mon
     assert "no candidate built" not in row, "something did build it — everywhere but an immutable"
 
 
-def test_a_contract_whose_payload_is_not_this_build_is_named_rather_than_ending_the_run(tmp_path, monkeypatch, capsys):
+def test_a_contract_whose_payload_is_not_this_build_is_named_rather_than_ending_the_run(tmp_path, monkeypatch, caplog):
     # The only commit screens, and the payload its creating transaction carries does not begin with the
     # bytecode that build produces - so the arguments cannot be read and nothing proves it. It leaves the run as a
     # screened contract carrying that refusal, which is a different remedy from a constructor that ran
@@ -1922,9 +1966,9 @@ def test_a_contract_whose_payload_is_not_this_build_is_named_rather_than_ending_
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 screened but NOT recorded" in printed, "it matched a commit, so it is not an unsearched contract"
     summary = printed[printed.rindex("not recorded") :]
     row = next(line for line in summary.splitlines() if ADDRESS_A in line)
@@ -2015,7 +2059,7 @@ def test_a_contract_whose_metadata_trailer_is_not_last_is_still_proved(tmp_path,
     monkeypatch.setattr(recover, "_creation_payload", lambda address, chain, block: (deployed_creation, ""))
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     record = read_baselines(repo)
     assert key(1, ADDRESS_A) in record, "the digest is the only difference, and a digest never matches"
@@ -2118,12 +2162,12 @@ def test_a_contract_whose_creation_code_ends_in_its_trailer_is_still_proved(tmp_
     monkeypatch.setattr(recover, "_creation_payload", lambda address, chain, block: (deployed_creation, ""))
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert key(1, ADDRESS_A) in read_baselines(repo)
 
 
-def test_a_difference_nothing_explains_names_where_it_is(tmp_path, monkeypatch, capsys):
+def test_a_difference_nothing_explains_names_where_it_is(tmp_path, monkeypatch, caplog):
     # A contract whose constructor deploys another carries that contract's whole creation code - its
     # own metadata trailer included - after the runtime. Nothing explains a SECOND trailer, so the
     # candidate is refused; the offset is what makes that a thing to look at rather than a mystery.
@@ -2177,10 +2221,10 @@ def test_a_difference_nothing_explains_names_where_it_is(tmp_path, monkeypatch, 
     monkeypatch.setattr(recover, "_creation_payload", lambda address, chain, block: (deployed_creation, ""))
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert read_baselines(repo) == {}, "a second trailer is not explained, so nothing is proved on it"
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "outside every explained region, first at " in printed, "and the reader is told where to look"
 
 
@@ -2220,7 +2264,7 @@ def repository_of_oracles(tmp_path, oracles: dict) -> tuple[Path, Path]:
     return repo, scratch
 
 
-def test_an_entry_with_no_address_is_named_in_the_closing_list(tmp_path, monkeypatch, capsys):
+def test_an_entry_with_no_address_is_named_in_the_closing_list(tmp_path, monkeypatch, caplog):
     # An entry review cannot key never reaches the search, so no later stage can report it - and it is
     # the one row whose identity cannot be an address, because not having one is what it is.
     repo, scratch = repository_of_oracles(
@@ -2244,9 +2288,9 @@ def test_an_entry_with_no_address_is_named_in_the_closing_list(tmp_path, monkeyp
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert key(1, ADDRESS_A) in read_baselines(repo), "the keyable one is recovered as usual"
     summary = printed[printed.rindex("not recorded") :]
     row = next(line for line in summary.splitlines() if "Placeholder" in line)
@@ -2255,7 +2299,7 @@ def test_an_entry_with_no_address_is_named_in_the_closing_list(tmp_path, monkeyp
     assert NO_ADDRESS in row, "with the reason review already wrote, not a count"
 
 
-def test_the_described_total_accounts_for_every_entry_the_manifests_hold(tmp_path, monkeypatch, capsys):
+def test_the_described_total_accounts_for_every_entry_the_manifests_hold(tmp_path, monkeypatch, caplog):
     # "manifests describe N" was recorded + unrecovered, leaving the unkeyable ones outside the
     # arithmetic: 83 described where the files held 88. A total that excludes what it could not read
     # cannot be reconciled against anything, which is how five entries stayed invisible.
@@ -2280,9 +2324,9 @@ def test_the_described_total_accounts_for_every_entry_the_manifests_hold(tmp_pat
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "manifests describe 2 deployed contracts" in printed, "both entries, including the unkeyable one"
     assert "1 that cannot be identified" in printed, "counted INSIDE the total it belongs to"
 
@@ -2318,7 +2362,7 @@ def test_a_drop_removes_the_contract_and_records_its_reason_in_one_call():
     assert [problem.reason for problem in account] == ["nothing built it", NO_ADDRESS], "a key the set never held"
 
 
-def test_every_drop_reason_reaches_the_summary_from_every_stage(tmp_path, monkeypatch, capsys):
+def test_every_drop_reason_reaches_the_summary_from_every_stage(tmp_path, monkeypatch, caplog):
     # Three contracts leaving at three different stages - unkeyable, unreadable on chain, built by
     # nothing - and one closing list holding all three. The stages are independent code paths, and a
     # reader should not have to know which one applied to find out what happened.
@@ -2345,9 +2389,9 @@ def test_every_drop_reason_reaches_the_summary_from_every_stage(tmp_path, monkey
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "3 not recorded:" in printed, "every stage's casualties under one heading"
     summary = printed[printed.rindex("not recorded") :]
     assert NO_ADDRESS in summary, "the entry review could not key"
@@ -2357,7 +2401,7 @@ def test_every_drop_reason_reaches_the_summary_from_every_stage(tmp_path, monkey
     assert "no candidate built what is deployed" in summary, "and the one nothing built"
 
 
-def test_the_entries_that_cannot_be_read_are_named_when_there_is_nothing_to_recover(tmp_path, monkeypatch, capsys):
+def test_the_entries_that_cannot_be_read_are_named_when_there_is_nothing_to_recover(tmp_path, monkeypatch, caplog):
     # The state a finished repository is in: every keyable contract already has a baseline, so the run
     # exits before the search - and that early exit is the one path on which nothing at all would be
     # said about the entries review could not key. The aggregators sat here, reporting five as a count.
@@ -2377,9 +2421,9 @@ def test_the_entries_that_cannot_be_read_are_named_when_there_is_nothing_to_reco
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 not recorded:" in printed, "said even when there was nothing to search for"
     assert NO_ADDRESS in printed, "with the reason, which is the whole point of naming it"
 
@@ -2419,7 +2463,7 @@ def orphan_baseline(address: str, name: str):
     )
 
 
-def test_a_baseline_no_manifest_claims_is_named_in_the_summary(tmp_path, monkeypatch, capsys):
+def test_a_baseline_no_manifest_claims_is_named_in_the_summary(tmp_path, monkeypatch, caplog):
     # harbor dropped eleven manifest entries in one commit, leaving eleven baselines nothing claimed and
     # nothing saying what built the contracts still on chain. A count cannot be acted on: the reader
     # needs the address and the name to know which entry was deleted.
@@ -2442,14 +2486,14 @@ def test_a_baseline_no_manifest_claims_is_named_in_the_summary(tmp_path, monkeyp
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert ADDRESS_GHOST in printed.lower(), "the orphan is named, not counted"
     assert "Ghost" in printed, "with the contract it records, which is what says which entry went"
 
 
-def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch, capsys):
+def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch, caplog):
     # The rule itself, over one run holding all three: an entry review cannot key, an address two
     # manifests describe differently, and a baseline no manifest claims. Nothing may be counted that is
     # not also listed, whichever stage or side of the record it came from.
@@ -2494,9 +2538,9 @@ def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch,
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert NO_ADDRESS in printed, "the entry that cannot be keyed"
     assert "src/moved/A.sol" in printed, "the disagreement, naming what each manifest says"
     assert "Ghost" in printed, "and the baseline no manifest claims"
@@ -2546,7 +2590,7 @@ def a_recorded_repository(tmp_path):
     return repo, scratch, head, bytes.fromhex(creation[2:])
 
 
-def test_a_rebuild_that_reproduces_the_recorded_hash_passes(tmp_path, monkeypatch, capsys):
+def test_a_rebuild_that_reproduces_the_recorded_hash_passes(tmp_path, monkeypatch, caplog):
     # The ordinary case: the commit still builds what the record says it built, so the proof the chain
     # gave once still holds without asking the chain again.
     from bao_base.deployment_baselines import add, write_baselines
@@ -2556,13 +2600,13 @@ def test_a_rebuild_that_reproduces_the_recorded_hash_passes(tmp_path, monkeypatc
     write_baselines(repo, add({}, recorded_baseline(repo, scratch, head, recover._keccak256(creation))))
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, say=recover.Printer(0), reprove=True) == 0
+    assert recover.run(repo, reprove=True) == 0
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 rebuilt" in printed, "it says what it did, so a silent pass cannot be mistaken for a skip"
 
 
-def test_a_rebuild_that_does_not_reproduce_the_recorded_hash_is_reported(tmp_path, monkeypatch, capsys):
+def test_a_rebuild_that_does_not_reproduce_the_recorded_hash_is_reported(tmp_path, monkeypatch, caplog):
     # The failure the field exists to catch: the inputs still resolve, and what they build is not what
     # was deployed. Nothing else in the system would notice - the screen and the constructor proof ran
     # once, at recovery, and their verdict lives on in this hash alone.
@@ -2573,16 +2617,16 @@ def test_a_rebuild_that_does_not_reproduce_the_recorded_hash_is_reported(tmp_pat
     write_baselines(repo, add({}, recorded_baseline(repo, scratch, head, "f" * 64)))
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, say=recover.Printer(0), reprove=True) != 0, (
+    assert recover.run(repo, reprove=True) != 0, (
         "a record that no longer rebuilds is a failure, not a note"
     )
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert ADDRESS_A in printed.lower()
     assert "does not rebuild" in printed
 
 
-def test_the_rebuild_is_not_run_unless_asked(tmp_path, monkeypatch, capsys):
+def test_the_rebuild_is_not_run_unless_asked(tmp_path, monkeypatch, caplog):
     # The per-build path stays cheap. A plain run says nothing about the hash, however wrong it is -
     # rebuilding eighty-three baselines is minutes, which is why the inputs check exists instead.
     from bao_base.deployment_baselines import add, write_baselines
@@ -2592,13 +2636,13 @@ def test_the_rebuild_is_not_run_unless_asked(tmp_path, monkeypatch, capsys):
     write_baselines(repo, add({}, recorded_baseline(repo, scratch, head, "f" * 64)))
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, say=recover.Printer(0)) == 0
+    assert recover.run(repo) == 0
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "rebuilt" not in printed and "does not rebuild" not in printed
 
 
-def test_a_selector_that_names_nothing_still_reports_what_is_wrong(tmp_path, monkeypatch, capsys):
+def test_a_selector_that_names_nothing_still_reports_what_is_wrong(tmp_path, monkeypatch, caplog):
     # `--only` filters the BACKLOG, so once a contract is recorded the selector matches nothing - and
     # that path returned before the listings, reporting less than the same run would without a selector.
     # A focused question is no reason to stop saying what is wrong: the head-line still counts the
@@ -2626,11 +2670,11 @@ def test_a_selector_that_names_nothing_still_reports_what_is_wrong(tmp_path, mon
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, say=recover.Printer(0), only=f"mainnet/{ADDRESS_A}") == 1, (
+    assert recover.run(repo, only=f"mainnet/{ADDRESS_A}") == 1, (
         "a selector naming nothing is still a mistyped argument"
     )
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert NO_ADDRESS in printed, "and the run still says what it knows is wrong"
 
 
@@ -2656,7 +2700,7 @@ def two_recorded_baselines(tmp_path, recover):
     return repo, add(add({}, sound), broken)
 
 
-def test_only_chooses_which_baseline_is_reproved(tmp_path, monkeypatch, capsys):
+def test_only_chooses_which_baseline_is_reproved(tmp_path, monkeypatch, caplog):
     # The same selector, over the other set. `--only` narrows what is SEARCHED when recovering and what
     # is REBUILT when re-proving, which is one idea either way - and re-proving eighty-three baselines
     # to ask about one is the cost that makes a selector worth having.
@@ -2667,15 +2711,15 @@ def test_only_chooses_which_baseline_is_reproved(tmp_path, monkeypatch, capsys):
     write_baselines(repo, baselines)
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, say=recover.Printer(0), reprove=True, only=f"mainnet/{ADDRESS_A}") == 0, (
+    assert recover.run(repo, reprove=True, only=f"mainnet/{ADDRESS_A}") == 0, (
         "the one asked about rebuilds to what it records"
     )
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "1 rebuilt" in printed, "one, not both — the broken one was not asked about"
 
 
-def test_a_selector_naming_no_recorded_baseline_is_refused(tmp_path, monkeypatch, capsys):
+def test_a_selector_naming_no_recorded_baseline_is_refused(tmp_path, monkeypatch, caplog):
     # A mistyped selector reads exactly like a clean run otherwise. The message differs from the
     # recovery one because the set does: there, a contract is missing from the backlog; here, from the
     # record.
@@ -2686,9 +2730,9 @@ def test_a_selector_naming_no_recorded_baseline_is_refused(tmp_path, monkeypatch
     write_baselines(repo, baselines)
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, say=recover.Printer(0), reprove=True, only="mainnet/0x" + "de" * 20) == 1
+    assert recover.run(repo, reprove=True, only="mainnet/0x" + "de" * 20) == 1
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "no recorded baseline is" in printed, "named for the set it was looked for in"
 
 
@@ -2717,7 +2761,7 @@ def test_a_baseline_records_the_state_file_it_came_from(tmp_path, monkeypatch):
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert read_baselines(repo)[key(1, ADDRESS_A)].stateFiles == ["deployments/mainnet/state.json"]
 
@@ -2755,7 +2799,7 @@ def test_a_contract_two_manifests_describe_records_both_state_files(tmp_path, mo
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert read_baselines(repo)[key(1, ADDRESS_A)].stateFiles == [
         "deployments/mainnet/older.json",
@@ -2807,7 +2851,7 @@ def test_regeneration_replaces_a_baseline_the_existing_record_holds_wrongly(tmp_
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), regenerate=True, write=True) == 0
+    assert recover.run(repo, regenerate=True, write=True) == 0
 
     assert read_baselines(repo)[key(1, ADDRESS_A)].commit == head, "the tool corrected it, not a human"
 
@@ -2822,14 +2866,14 @@ def test_regeneration_never_reads_the_existing_record(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), regenerate=True, write=True) == 0, (
+    assert recover.run(repo, regenerate=True, write=True) == 0, (
         "an unreadable record is what this replaces, not something it trips over"
     )
 
     assert read_baselines(repo)[key(1, ADDRESS_A)].commit == head
 
 
-def test_verify_reports_a_record_regeneration_would_change(tmp_path, monkeypatch, capsys):
+def test_verify_reports_a_record_regeneration_would_change(tmp_path, monkeypatch, caplog):
     # The check half: regenerate in memory, say what differs, write nothing. A hand-edited record that
     # is internally consistent passes every other check in the system - this is what catches it.
     from bao_base.deployment_baselines import add, write_baselines
@@ -2840,17 +2884,17 @@ def test_verify_reports_a_record_regeneration_would_change(tmp_path, monkeypatch
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), regenerate=True) == 1, (
+    assert recover.run(repo, regenerate=True) == 1, (
         "a record regeneration would change is a failure, not a note"
     )
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "regeneration would change" in printed
     assert ADDRESS_A in printed.lower() and head[:10] in printed, "the address, and what it should say"
     assert (repo / "deployed.json").read_text() == before, "the check writes nothing"
 
 
-def test_verify_says_an_unreadable_record_would_be_replaced(tmp_path, monkeypatch, capsys):
+def test_verify_says_an_unreadable_record_would_be_replaced(tmp_path, monkeypatch, caplog):
     # Asked as a question rather than performed as an action. A record that cannot be read is the case
     # this mode exists to repair, so the check must not trip over one - and "would regeneration change
     # this" has an obvious answer for it: entirely. Without this the `except` path ships untested, and
@@ -2861,11 +2905,11 @@ def test_verify_says_an_unreadable_record_would_be_replaced(tmp_path, monkeypatc
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), regenerate=True) == 1, (
+    assert recover.run(repo, regenerate=True) == 1, (
         "a record that cannot be read is a failure, and a repairable one"
     )
 
-    printed = capsys.readouterr().out
+    printed = "\n".join(caplog.messages)
     assert "cannot be read" in printed and "would replace it" in printed
     assert (repo / "deployed.json").read_text().startswith('{"schemaVersion": 1'), "the check writes nothing"
 
@@ -2899,7 +2943,7 @@ def deployment_tag(when: str = DEPLOYED) -> str:
 def recorded_and_committed(recover, repo: Path) -> int:
     """`--write`, then the record committed, as a developer does before `--push`. Returns `--write`'s
     exit status."""
-    status = recover.run(repo, say=recover.Printer(0), write=True)
+    status = recover.run(repo, write=True)
     commit(repo, "2026-01-04T00:00:00+00:00", "the record")
     return status
 
@@ -2982,7 +3026,7 @@ def test_write_makes_the_tags_and_pushes_none(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     at_head = subprocess.run(
         ["git", "tag", "--points-at", head], cwd=repo, capture_output=True, text=True
@@ -2992,7 +3036,7 @@ def test_write_makes_the_tags_and_pushes_none(tmp_path, monkeypatch):
     assert tags_in(origin) == {}, "and nothing is published"
 
 
-def test_write_names_the_next_steps(tmp_path, monkeypatch):
+def test_write_names_the_next_steps(tmp_path, monkeypatch, printed):
     # What is left is the developer's: check, commit the record, then publish. `--write` cannot know what
     # origin holds, so it leaves the branch to `--push`, which asks origin: it takes the branch with a tag
     # only the branch holds, and says when `git push` is still to do.
@@ -3000,8 +3044,7 @@ def test_write_names_the_next_steps(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     said = "\n".join(printed)
     assert "commit" in said and "yarn verify-audit --push" in said, said
@@ -3017,29 +3060,29 @@ def test_push_pushes_the_tags_write_made(tmp_path, monkeypatch):
     assert recorded_and_committed(recover, repo) == 0
     made = tags_in(repo)[tag]
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert tags_in(origin)[tag] == made, "the tag `--write` made, the very object"
 
 
-def test_push_refuses_while_the_record_has_changes(tmp_path, monkeypatch):
+def test_push_refuses_while_the_record_has_changes(tmp_path, monkeypatch, printed):
     # The tags derive from the record, so they are published only from a record that is committed - the
     # one the developer checked. Untracked counts as a change.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}
     said = "\n".join(printed)
     assert "not committed" in said and "yarn verify-audit --push" in said, said
 
 
-def test_push_refuses_while_a_change_is_staged(tmp_path, monkeypatch):
+def test_push_refuses_while_a_change_is_staged(tmp_path, monkeypatch, printed):
     # The push sends commits, so a change staged and not committed would be left behind without a word. So
     # nothing goes, and the run names the path.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3051,15 +3094,15 @@ def test_push_refuses_while_a_change_is_staged(tmp_path, monkeypatch):
         source.write("// staged, not committed\n")
     subprocess.run(["git", "add", "src/A.sol"], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and git_out(origin, "rev-parse", "refs/heads/main") == head, "nothing goes"
     assert any(line.strip() == "src/A.sol" for line in printed), printed
     assert any("not committed" in line and "nothing was pushed" in line for line in printed), printed
 
 
-def test_push_refuses_while_a_file_has_changes_not_staged(tmp_path, monkeypatch):
+def test_push_refuses_while_a_file_has_changes_not_staged(tmp_path, monkeypatch, printed):
     # A change not staged is left behind by the push just the same: `git add` is the only difference.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -3069,14 +3112,14 @@ def test_push_refuses_while_a_file_has_changes_not_staged(tmp_path, monkeypatch)
     with (repo / "src" / "A.sol").open("a") as source:
         source.write("// changed, not staged\n")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and git_out(origin, "rev-parse", "refs/heads/main") == head, "nothing goes"
     assert any(line.strip() == "src/A.sol" for line in printed), printed
 
 
-def test_push_refuses_while_a_new_file_is_not_tracked(tmp_path, monkeypatch):
+def test_push_refuses_while_a_new_file_is_not_tracked(tmp_path, monkeypatch, printed):
     # A new file not added is a commit's worth of work the push leaves behind, and CI fails on its absence.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -3085,8 +3128,8 @@ def test_push_refuses_while_a_new_file_is_not_tracked(tmp_path, monkeypatch):
     assert recorded_and_committed(recover, repo) == 0
     (repo / "src" / "B.sol").write_text(contract_source("B", 2))
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and git_out(origin, "rev-parse", "refs/heads/main") == head, "nothing goes"
     assert any(line.strip() == "src/B.sol" for line in printed), printed
@@ -3103,13 +3146,13 @@ def test_push_ignores_a_file_git_ignores(tmp_path, monkeypatch):
     (repo / "tmp").mkdir()
     (repo / "tmp" / "run.log").write_text("a log\n")
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert deployment_tag() in tags_in(origin)
     assert git_out(origin, "rev-parse", "refs/heads/main") == git_out(repo, "rev-parse", "main")
 
 
-def test_push_refuses_while_a_submodule_moved_without_a_commit(tmp_path, monkeypatch):
+def test_push_refuses_while_a_submodule_moved_without_a_commit(tmp_path, monkeypatch, printed):
     # The case that found this: a dependency's new commit, pushed to its own origin, staged here and not
     # committed. The push would leave the pointer behind, so nothing goes, and the run names the submodule.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3125,14 +3168,14 @@ def test_push_refuses_while_a_submodule_moved_without_a_commit(tmp_path, monkeyp
         subprocess.run(["git", *arguments], cwd=dependency, check=True, capture_output=True)
     subprocess.run(["git", "add", "lib/dep"], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and git_out(origin, "rev-parse", "refs/heads/main") == head, "nothing goes"
     assert any(line.strip() == "lib/dep" for line in printed), printed
 
 
-def test_push_refuses_while_a_submodule_holds_changes_not_committed(tmp_path, monkeypatch):
+def test_push_refuses_while_a_submodule_holds_changes_not_committed(tmp_path, monkeypatch, printed):
     # A file changed inside a submodule: `--push` would run, and the push would publish, a dependency's code
     # that no commit holds. `git status` reports it, so nothing goes.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3143,14 +3186,14 @@ def test_push_refuses_while_a_submodule_holds_changes_not_committed(tmp_path, mo
     assert recorded_and_committed(recover, repo) == 0
     (dependency / "README.md").write_text("changed in the dependency, not committed there\n")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and git_out(origin, "rev-parse", "refs/heads/main") == head, "nothing goes"
     assert any(line.strip() == "lib/dep" for line in printed), printed
 
 
-def test_push_refuses_a_submodule_commit_its_origin_lacks(tmp_path, monkeypatch):
+def test_push_refuses_a_submodule_commit_its_origin_lacks(tmp_path, monkeypatch, printed):
     # A commit points the submodule at a commit only this computer holds, so CI could not fetch it. git's own
     # check stops the push before it reaches origin, and the run gives git's words, which name the submodule.
     # With that commit pushed to the submodule's origin, the push goes.
@@ -3167,19 +3210,19 @@ def test_push_refuses_a_submodule_commit_its_origin_lacks(tmp_path, monkeypatch)
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and git_out(origin, "rev-parse", "refs/heads/main") == head, "nothing goes"
     assert any("git stopped the push" in line for line in printed), printed
     assert any(line.strip() == "lib/dep" for line in printed), printed
 
     subprocess.run(["git", "push", "-q", "origin", "HEAD:main"], cwd=dependency, check=True, capture_output=True)
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     assert deployment_tag() in tags_in(origin)
 
 
-def test_a_correct_tag_is_neither_rewritten_nor_pushed_again(tmp_path, monkeypatch):
+def test_a_correct_tag_is_neither_rewritten_nor_pushed_again(tmp_path, monkeypatch, printed):
     # Tagging is incremental, like the record: a second run rewrites nothing and sends nothing. Otherwise
     # every run would replace a tag that other clones have already fetched.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3187,19 +3230,19 @@ def test_a_correct_tag_is_neither_rewritten_nor_pushed_again(tmp_path, monkeypat
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     recorded_and_committed(recover, repo)
-    recover.publish(repo, say=recover.Printer(0))
+    recover.publish(repo)
     here, there = tags_in(repo), tags_in(origin)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+    assert recover.publish(repo) == 0
 
     assert tags_in(repo) == here and tags_in(origin) == there, "the same objects, here and on origin"
     said = "\n".join(printed)
     assert not any(word in said for word in ("created", "corrected", "pushed")), said
 
 
-def test_write_corrects_an_unpushed_lightweight_tag_and_logs_it(tmp_path, monkeypatch):
+def test_write_corrects_an_unpushed_lightweight_tag_and_logs_it(tmp_path, monkeypatch, printed):
     # A lightweight tag carries no message, so `git tag -n` shows the commit's subject as if it were one.
     # Six of harbor's eight tags were made that way and never pushed.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3208,18 +3251,17 @@ def test_write_corrects_an_unpushed_lightweight_tag_and_logs_it(tmp_path, monkey
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert tags_in(repo)[tag][1] == "tag", "annotated now"
     assert git_out(repo, "rev-parse", f"{tag}^{{commit}}") == head, "on the same commit"
     assert any(tag in line and "lightweight" in line for line in printed), printed
     commit(repo, "2026-01-04T00:00:00+00:00", "the record")
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     assert tags_in(origin)[tag] == tags_in(repo)[tag], "and `--push` publishes the correction"
 
 
-def test_push_replaces_a_published_lightweight_tag_and_logs_it(tmp_path, monkeypatch):
+def test_push_replaces_a_published_lightweight_tag_and_logs_it(tmp_path, monkeypatch, printed):
     # Thirteen were pushed that way, by bao-base and the aggregators. Correcting one is a forced push of
     # that tag alone, and the log says origin's copy was replaced: every clone holding it is affected.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3231,8 +3273,8 @@ def test_push_replaces_a_published_lightweight_tag_and_logs_it(tmp_path, monkeyp
     assert recorded_and_committed(recover, repo) == 0
     assert tags_in(origin)[tag][1] == "commit", "`--write` corrected it here and left origin's copy alone"
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert tags_in(origin)[tag][1] == "tag", "origin's copy is annotated now"
     assert tags_in(origin)[tag] == tags_in(repo)[tag]
@@ -3240,7 +3282,7 @@ def test_push_replaces_a_published_lightweight_tag_and_logs_it(tmp_path, monkeyp
     assert any(tag in line and "it was lightweight" in line for line in printed), printed
 
 
-def test_push_replaces_origins_copy_after_a_label_change(tmp_path, monkeypatch):
+def test_push_replaces_origins_copy_after_a_label_change(tmp_path, monkeypatch, printed):
     # A label changed and committed, and `--write` corrected the tag here. This clone held origin's copy
     # before the correction, so `--push` reads it, finds it is not what the record derives, and replaces
     # it. No `--pull` is needed.
@@ -3249,20 +3291,20 @@ def test_push_replaces_origins_copy_after_a_label_change(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     published = tags_in(origin)[tag]
     labelled(repo, "A, relabelled")
     commit(repo, "2026-01-05T00:00:00+00:00", "the label")
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert tags_in(origin)[tag] == tags_in(repo)[tag] != published
     assert any(tag in line and "its message was not the derived one" in line for line in printed), printed
 
 
-def test_push_fails_for_a_tag_wrong_here(tmp_path, monkeypatch):
+def test_push_fails_for_a_tag_wrong_here(tmp_path, monkeypatch, printed):
     # A label changed and committed, and `--write` not run: this clone's tag and origin's are one object,
     # and it does not say what the record derives. `--push` makes no tag, so it names the tag, says to run
     # `--write`, and changes nothing, here or on origin.
@@ -3271,13 +3313,13 @@ def test_push_fails_for_a_tag_wrong_here(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     labelled(repo, "A, relabelled")
     commit(repo, "2026-01-05T00:00:00+00:00", "the label")
     here, there = tags_in(repo)[tag], tags_in(origin)[tag]
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(repo)[tag] == here and tags_in(origin)[tag] == there
     assert any(tag in line and "its message was not the derived one" in line for line in printed), printed
@@ -3305,13 +3347,13 @@ def test_push_moves_only_origins_branch_here(tmp_path, monkeypatch):
     moved = refs.replace(f"refs/remotes/origin/main {head}", f"refs/remotes/origin/main {tip}")
     assert moved != refs, "origin/main is at the commit origin held before the push"
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert refs_in(repo) == (moved, fetch_head)
     assert tags_in(origin)[tag] == tags_in(repo)[tag] and stale not in tags_in(origin)
 
 
-def test_write_corrects_a_tag_whose_message_is_not_the_derived_one(tmp_path, monkeypatch):
+def test_write_corrects_a_tag_whose_message_is_not_the_derived_one(tmp_path, monkeypatch, printed):
     # Annotated and on the right commit, but saying something else: `git tag -n` misleads just the same.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     tag = deployment_tag()
@@ -3319,15 +3361,14 @@ def test_write_corrects_a_tag_whose_message_is_not_the_derived_one(tmp_path, mon
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     message = git_out(repo, "tag", "-n99", "-l", tag)
     assert "Recorded-in: deployed.json" in message and "something else" not in message, message
     assert any(tag in line and "message" in line for line in printed), printed
 
 
-def test_write_moves_a_derived_tag_on_the_wrong_commit(tmp_path, monkeypatch):
+def test_write_moves_a_derived_tag_on_the_wrong_commit(tmp_path, monkeypatch, printed):
     # The name carries the commit, so a tag of that name on any other commit cannot be right for anything.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin, tag = repo.parent / "origin.git", deployment_tag()
@@ -3337,17 +3378,16 @@ def test_write_moves_a_derived_tag_on_the_wrong_commit(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert git_out(repo, "rev-parse", f"{tag}^{{commit}}") == head
     assert any(tag in line and later[:10] in line for line in printed), printed
     commit(repo, "2026-01-04T00:00:00+00:00", "the record")
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     assert git_out(origin, "rev-parse", f"{tag}^{{commit}}") == head
 
 
-def test_push_fails_for_a_correct_copy_origin_holds_as_another_object(tmp_path, monkeypatch):
+def test_push_fails_for_a_correct_copy_origin_holds_as_another_object(tmp_path, monkeypatch, printed):
     # Another clone corrected it already, and this one still holds the old lightweight tag. `--write`
     # corrects it here without looking at origin, as another object. Origin's is right too, and taking it
     # would change this clone, which `--push` does not do: it fails and says to pull, as git's push does
@@ -3357,7 +3397,7 @@ def test_push_fails_for_a_correct_copy_origin_holds_as_another_object(tmp_path, 
     recover = load_recover_baselines()
     driven(recover, monkeypatch, first, deployed_a)
     assert recorded_and_committed(recover, first) == 0
-    assert recover.publish(first, say=recover.Printer(0)) == 0
+    assert recover.publish(first) == 0
     # Cloned after the first's push, which carried the record and the labels: `--write` here changes no file.
     second = clone_of(origin, tmp_path / "second")
     subprocess.run(["git", "tag", "-f", tag, head], cwd=second, check=True, capture_output=True)
@@ -3366,24 +3406,24 @@ def test_push_fails_for_a_correct_copy_origin_holds_as_another_object(tmp_path, 
     # for every repository, and two clones would otherwise make the very same tag.
     with monkeypatch.context() as other:
         other.setenv("GIT_COMMITTER_NAME", "a second clone")
-        assert recover.run(second, say=recover.Printer(0), write=True) == 0
+        assert recover.run(second, write=True) == 0
     own = tags_in(second)[tag]
     assert own != tags_in(origin)[tag], "`--write` made its own correction here"
 
-    printed: list[str] = []
-    assert recover.publish(second, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(second) == 1
 
     assert tags_in(origin)[tag] == tags_in(first)[tag], "origin's copy stays"
     assert tags_in(second)[tag] == own, "and so does this clone's"
     assert any(tag in line and "what the record derives" in line for line in printed), printed
     assert any("yarn verify-audit --pull" in line for line in printed), printed
 
-    assert recover.pull(second, say=recover.Printer(0)) == 0
+    assert recover.pull(second) == 0
     assert tags_in(second)[tag] == tags_in(origin)[tag]
-    assert recover.publish(second, say=recover.Printer(0)) == 0
+    assert recover.publish(second) == 0
 
 
-def test_push_fails_for_an_origin_copy_this_clone_never_held(tmp_path, monkeypatch):
+def test_push_fails_for_an_origin_copy_this_clone_never_held(tmp_path, monkeypatch, printed):
     # Another clone pushed the tag after this one was cloned, so origin's copy is an object this clone has
     # never held and cannot read. Like git's "fetch first", nothing is pushed until it is pulled.
     first, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3393,7 +3433,7 @@ def test_push_fails_for_an_origin_copy_this_clone_never_held(tmp_path, monkeypat
     recover = load_recover_baselines()
     driven(recover, monkeypatch, first, deployed_a)
     assert recorded_and_committed(recover, first) == 0
-    assert recover.publish(first, say=recover.Printer(0)) == 0
+    assert recover.publish(first) == 0
     driven(recover, monkeypatch, second, deployed_a)
     # The second clone's own identity, so the tag it makes is another object than the first's.
     with monkeypatch.context() as other:
@@ -3401,15 +3441,15 @@ def test_push_fails_for_an_origin_copy_this_clone_never_held(tmp_path, monkeypat
         assert recorded_and_committed(recover, second) == 0
     own = tags_in(second)[tag]
 
-    printed: list[str] = []
-    assert recover.publish(second, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(second) == 1
 
     assert tags_in(origin)[tag] == tags_in(first)[tag] and tags_in(second)[tag] == own, "nothing changed"
     assert any(tag in line and "never held" in line for line in printed), printed
     assert any("yarn verify-audit --pull" in line for line in printed), printed
 
 
-def test_pull_takes_origins_copy_of_a_deployment_tag(tmp_path, monkeypatch):
+def test_pull_takes_origins_copy_of_a_deployment_tag(tmp_path, monkeypatch, printed):
     # `--pull` is origin to this clone: origin's copy of a deployment tag replaces the one held here, and the
     # run names it. It does not judge the copy against the record; `--write` does.
     first, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3417,12 +3457,12 @@ def test_pull_takes_origins_copy_of_a_deployment_tag(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, first, deployed_a)
     assert recorded_and_committed(recover, first) == 0
-    assert recover.publish(first, say=recover.Printer(0)) == 0
+    assert recover.publish(first) == 0
     second = clone_of(origin, tmp_path / "second")
     subprocess.run(["git", "tag", "-f", tag, head], cwd=second, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.pull(second, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.pull(second) == 0
 
     assert tags_in(second)[tag] == tags_in(origin)[tag]
     assert any(tag in line and "replaced this clone's" in line for line in printed), printed
@@ -3434,23 +3474,22 @@ def test_pull_keeps_a_tag_only_this_clone_holds(tmp_path, monkeypatch):
     tag = deployment_tag()
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     made = tags_in(repo)[tag]
 
-    assert recover.pull(repo, say=recover.Printer(0)) == 0
+    assert recover.pull(repo) == 0
 
     assert tags_in(repo)[tag] == made
 
 
-def test_a_pull_that_cannot_reach_origin_fails_and_says_why(tmp_path, monkeypatch):
+def test_a_pull_that_cannot_reach_origin_fails_and_says_why(tmp_path, monkeypatch, printed):
     # Nothing to take is not the same as origin out of reach: the run fails, in git's words.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
     origin.rename(origin.with_name("away.git"))
     recover = load_recover_baselines()
 
-    printed: list[str] = []
-    assert recover.pull(repo, say=recover.Printer(0, printed.append)) == 1
+    assert recover.pull(repo) == 1
 
     said = "\n".join(printed)
     assert str(origin) in said, "with git's own words, which say where it looked"
@@ -3469,7 +3508,7 @@ def test_a_published_tag_does_not_stand_in_for_a_deployment_tag(tmp_path, monkey
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert tags_in(origin)[deployment_tag()][1] == "tag", "the deployment tag is made and pushed"
     assert tags_in(origin)["v1.2.3"] == release, "and the release tag is unchanged"
@@ -3491,7 +3530,7 @@ def test_write_corrects_a_lightweight_tag_on_a_commit_a_published_tag_also_names
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert tags_in(origin)[tag][1] == "tag"
     assert tags_in(origin)["v1.2.3"] == release
@@ -3507,13 +3546,13 @@ def test_push_never_pushes_a_tag_it_does_not_derive(tmp_path, monkeypatch):
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert deployment_tag() in tags_in(origin)
     assert "release-note" not in tags_in(origin)
 
 
-def test_push_fails_for_a_commit_origin_does_not_hold(tmp_path, monkeypatch):
+def test_push_fails_for_a_commit_origin_does_not_hold(tmp_path, monkeypatch, printed):
     # Pushing a tag carries its commit to origin, which would publish work nobody pushed. B's commit is on a
     # branch origin does not hold, and not the current one, so nothing goes: not A's tag, whose commit origin
     # holds, nor the branch. The run names the branch to push, and fails.
@@ -3541,8 +3580,8 @@ def test_push_fails_for_a_commit_origin_does_not_hold(tmp_path, monkeypatch):
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "not even the tag whose commit origin holds"
     assert git_out(origin, "rev-parse", "refs/heads/main") == head, "nor the branch"
@@ -3552,7 +3591,7 @@ def test_push_fails_for_a_commit_origin_does_not_hold(tmp_path, monkeypatch):
     assert unpushed[:10] in said and "side" in said, said
 
 
-def test_push_fails_for_a_commit_on_an_origin_branch_not_held_here(tmp_path, monkeypatch):
+def test_push_fails_for_a_commit_on_an_origin_branch_not_held_here(tmp_path, monkeypatch, printed):
     # Origin's branch reaches the tag's commit, but its tip is a commit another clone pushed and this one
     # has not fetched, so only a fetch could show that origin holds it. `--push` fetches nothing: it pushes
     # nothing and says to pull. Pulled, it pushes the tag.
@@ -3587,19 +3626,19 @@ def test_push_fails_for_a_commit_on_an_origin_branch_not_held_here(tmp_path, mon
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "nothing is pushed"
     assert any(deployment_tag(deployed_b) in line and on_side[:10] in line for line in printed), printed
     assert any("yarn verify-audit --pull" in line for line in printed), printed
 
-    assert recover.pull(repo, say=recover.Printer(0)) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.pull(repo) == 0
+    assert recover.publish(repo) == 0
     assert deployment_tag(deployed_b) in tags_in(origin)
 
 
-def test_push_takes_the_branch_with_tags_only_it_holds(tmp_path, monkeypatch):
+def test_push_takes_the_branch_with_tags_only_it_holds(tmp_path, monkeypatch, printed):
     # A deploy made before its branch is pushed: the tags' commits are only on this branch. A tag alone would
     # publish its commit, and the branch alone would reach a CI that lacks the tags its record derives. So
     # `--push` sends them together, in one push, as `git push` would send the branch.
@@ -3613,8 +3652,8 @@ def test_push_takes_the_branch_with_tags_only_it_holds(tmp_path, monkeypatch):
     assert recorded_and_committed(recover, repo) == 0
     tip = git_out(repo, "rev-parse", "release")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert len(tags_in(repo)) == 3 and tags_in(origin) == tags_in(repo), "every tag, the very objects made here"
     assert git_out(origin, "rev-parse", "refs/heads/release") == tip, "and the branch, at this clone's tip"
@@ -3626,7 +3665,7 @@ def test_push_takes_the_branch_with_tags_only_it_holds(tmp_path, monkeypatch):
     assert "git push" not in said, "nothing is left to push"
 
 
-def test_a_refused_branch_takes_no_tag_with_it(tmp_path, monkeypatch):
+def test_a_refused_branch_takes_no_tag_with_it(tmp_path, monkeypatch, printed):
     # The branch and its tags land together or not at all. Origin refuses the branch alone, as a protection
     # rule does, so not even the tag whose commit origin already held is pushed: CI would check out a branch
     # whose tags were half there. The run names the branch with git's reason.
@@ -3639,8 +3678,8 @@ def test_a_refused_branch_takes_no_tag_with_it(tmp_path, monkeypatch):
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "no tag, not even the one whose commit origin held"
     assert git_out(origin, "branch", "--list", "release") == ""
@@ -3648,7 +3687,7 @@ def test_a_refused_branch_takes_no_tag_with_it(tmp_path, monkeypatch):
     assert any("release" in line and "hook declined" in line for line in printed), printed
 
 
-def test_push_sets_a_branch_that_tracks_nothing_to_track_origins(tmp_path, monkeypatch):
+def test_push_sets_a_branch_that_tracks_nothing_to_track_origins(tmp_path, monkeypatch, printed):
     # A branch made here tracks nothing, so an editor still offers to publish it after `--push` sent it. As
     # `git push -u` does, and git's `push.autoSetupRemote`, the push that sends it sets it to track origin's.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3659,14 +3698,14 @@ def test_push_sets_a_branch_that_tracks_nothing_to_track_origins(tmp_path, monke
     assert recorded_and_committed(recover, repo) == 0
     assert git_out(repo, "rev-parse", "--abbrev-ref", "release@{upstream}") == "", "it tracks nothing yet"
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert git_out(repo, "rev-parse", "--abbrev-ref", "release@{upstream}") == "origin/release"
     assert any(line.strip() == "release now tracks origin/release" for line in printed), printed
 
 
-def test_push_sets_the_upstream_when_origin_holds_everything_else(tmp_path, monkeypatch):
+def test_push_sets_the_upstream_when_origin_holds_everything_else(tmp_path, monkeypatch, printed):
     # The branch and its tags are on origin, pushed without `-u`, as `--push` left them before it set upstreams.
     # Nothing else is to send, and the push still runs, to set the upstream: the run is not "nothing to push".
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3678,8 +3717,8 @@ def test_push_sets_the_upstream_when_origin_holds_everything_else(tmp_path, monk
     tags = [f"refs/tags/{tag}" for tag in tags_in(repo)]
     subprocess.run(["git", "push", "-q", "origin", "release", *tags], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert git_out(repo, "rev-parse", "--abbrev-ref", "release@{upstream}") == "origin/release"
     assert printed[-1].strip() == "release now tracks origin/release", printed
@@ -3697,13 +3736,13 @@ def test_push_leaves_an_upstream_it_finds(tmp_path, monkeypatch):
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert git_out(repo, "rev-parse", "--abbrev-ref", "release@{upstream}") == "origin/main", "its upstream stays"
     assert git_out(origin, "rev-parse", "refs/heads/release") == git_out(repo, "rev-parse", "release")
 
 
-def test_push_pushes_the_branch_with_the_tags(tmp_path, monkeypatch):
+def test_push_pushes_the_branch_with_the_tags(tmp_path, monkeypatch, printed):
     # The tag's commit is on origin, and the record's commit is not. `--push` sends the branch with the tag,
     # so the deploy's steps end with it: no `git push` is left to do.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3713,8 +3752,8 @@ def test_push_pushes_the_branch_with_the_tags(tmp_path, monkeypatch):
     assert recorded_and_committed(recover, repo) == 0
     tip = git_out(repo, "rev-parse", "main")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert deployment_tag() in tags_in(origin) and tags_in(origin) == tags_in(repo)
     assert git_out(origin, "rev-parse", "refs/heads/main") == tip, "and the branch, at this clone's tip"
@@ -3736,7 +3775,7 @@ def test_push_sends_the_branch_tags_and_deletions_in_one_push(tmp_path, monkeypa
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     pushes = log.read_text().split("push\n")[1:]
     assert len(pushes) == 1, pushes
@@ -3744,7 +3783,7 @@ def test_push_sends_the_branch_tags_and_deletions_in_one_push(tmp_path, monkeypa
     assert changed == sorted(["refs/heads/main", f"refs/tags/{deployment_tag()}", f"refs/tags/{stale}"]), changed
 
 
-def test_nothing_to_push_says_so(tmp_path, monkeypatch):
+def test_nothing_to_push_says_so(tmp_path, monkeypatch, printed):
     # Origin holds the branch at this clone's tip, and every tag as this clone does: a second `--push` sends
     # nothing, says so, and passes.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3752,18 +3791,18 @@ def test_nothing_to_push_says_so(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     there = git_out(origin, "for-each-ref", "--format=%(refname) %(objectname)")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert git_out(origin, "for-each-ref", "--format=%(refname) %(objectname)") == there
     closing = printed[-1].strip()
     assert closing == "nothing to push: origin holds main and every tag the record derives, as this clone does", closing
 
 
-def test_nothing_goes_while_a_tag_is_not_what_the_record_derives(tmp_path, monkeypatch):
+def test_nothing_goes_while_a_tag_is_not_what_the_record_derives(tmp_path, monkeypatch, printed):
     # B's commit is on origin, so B's tag could go alone. A's tag is not here, and making it is `--write`'s.
     # So nothing goes, not B's tag, nor the branch, and the run says to run `--write`.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3776,8 +3815,8 @@ def test_nothing_goes_while_a_tag_is_not_what_the_record_derives(tmp_path, monke
     assert recorded_and_committed(recover, repo) == 0
     subprocess.run(["git", "tag", "-d", tag], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "not B's tag, whose commit origin holds"
     assert git_out(origin, "rev-parse", "refs/heads/main") == on_origin, "nor the branch"
@@ -3785,7 +3824,7 @@ def test_nothing_goes_while_a_tag_is_not_what_the_record_derives(tmp_path, monke
     assert any("yarn verify-audit --write" in line for line in printed), printed
 
 
-def test_nothing_goes_while_a_label_is_in_error(tmp_path, monkeypatch):
+def test_nothing_goes_while_a_label_is_in_error(tmp_path, monkeypatch, printed):
     # A label naming no tag the record derives is an error the person corrects. A's tag and its label are
     # sound, and still nothing goes until it is corrected.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3798,15 +3837,15 @@ def test_nothing_goes_while_a_label_is_in_error(tmp_path, monkeypatch):
         labels.write(f'"{stray}" = "a deploy the record does not hold"\n')
     commit(repo, "2026-01-05T00:00:00+00:00", "a label for no tag")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "not A's tag, whose label is sound"
     assert git_out(origin, "rev-parse", "refs/heads/main") == head, "nor the branch"
     assert any(stray in line for line in printed), printed
 
 
-def test_nothing_goes_while_origins_branch_has_commits_this_clone_lacks(tmp_path, monkeypatch):
+def test_nothing_goes_while_origins_branch_has_commits_this_clone_lacks(tmp_path, monkeypatch, printed):
     # Another clone pushed to `main` since this one last fetched, so the record here may be behind origin's,
     # and git would refuse the branch. Nothing goes, and the run says to pull. Pulled, it all goes.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3822,8 +3861,8 @@ def test_nothing_goes_while_origins_branch_has_commits_this_clone_lacks(tmp_path
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "not the tag, whose commit origin holds"
     assert git_out(origin, "rev-parse", "refs/heads/main") == theirs, "and origin's branch is the other clone's"
@@ -3831,12 +3870,12 @@ def test_nothing_goes_while_origins_branch_has_commits_this_clone_lacks(tmp_path
     assert any("git pull" in line for line in printed), printed
 
     subprocess.run(["git", "pull", "-q", "--no-rebase", "--no-edit"], cwd=repo, check=True, capture_output=True)
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     assert deployment_tag() in tags_in(origin)
     assert git_out(origin, "rev-parse", "refs/heads/main") == git_out(repo, "rev-parse", "main")
 
 
-def test_a_branch_origin_moves_during_the_push_takes_nothing_with_it(tmp_path, monkeypatch):
+def test_a_branch_origin_moves_during_the_push_takes_nothing_with_it(tmp_path, monkeypatch, printed):
     # Another clone pushes to `main` between this run's look at origin and its push. The tag's lease still
     # holds, and the branch is never forced: origin refuses the branch, in git's words, and the tag does not
     # land without it.
@@ -3856,8 +3895,8 @@ def test_a_branch_origin_moves_during_the_push_takes_nothing_with_it(tmp_path, m
 
     racing(recover, monkeypatch, another_clone_pushes_main)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "the tag does not land without the branch"
     assert git_out(origin, "rev-parse", "refs/heads/main") == git_out(other, "rev-parse", "HEAD")
@@ -3873,13 +3912,13 @@ def test_write_works_with_no_origin(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert key(1, ADDRESS_A) in read_baselines(repo)
     assert deployment_tag() in tags_in(repo)
 
 
-def test_a_push_that_cannot_reach_origin_pushes_nothing_and_says_why(tmp_path, monkeypatch):
+def test_a_push_that_cannot_reach_origin_pushes_nothing_and_says_why(tmp_path, monkeypatch, printed):
     # Origin's copy decides whether a tag needs sending and what it replaces, so nothing is pushed blind.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -3888,8 +3927,8 @@ def test_a_push_that_cannot_reach_origin_pushes_nothing_and_says_why(tmp_path, m
     assert recorded_and_committed(recover, repo) == 0
     away = origin.rename(origin.with_name("away.git"))
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     said = "\n".join(printed)
     assert "could not ask origin" in said, said
@@ -3899,7 +3938,7 @@ def test_a_push_that_cannot_reach_origin_pushes_nothing_and_says_why(tmp_path, m
     assert tags_in(origin) == {}
 
 
-def test_a_tag_origin_refuses_is_named_and_the_push_fails(tmp_path, monkeypatch):
+def test_a_tag_origin_refuses_is_named_and_the_push_fails(tmp_path, monkeypatch, printed):
     # A tag protection rule, or anything else origin refuses: the push cannot finish, so it names each
     # tag left unpushed with git's reason, and fails.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -3909,8 +3948,8 @@ def test_a_tag_origin_refuses_is_named_and_the_push_fails(tmp_path, monkeypatch)
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert deployment_tag() not in tags_in(origin)
     assert git_out(origin, "rev-parse", "refs/heads/main") == head, "nor the branch"
@@ -3926,11 +3965,11 @@ def test_push_pushes_a_tag_it_finds_unpushed(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 1
+    assert recover.publish(repo) == 1
     made = tags_in(repo)[tag]
     hook.unlink()
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert tags_in(origin)[tag] == made
 
@@ -3943,7 +3982,7 @@ def test_the_tag_is_annotated_with_what_it_preserves(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     kind = subprocess.run(
         ["git", "cat-file", "-t", deployment_tag()], cwd=repo, capture_output=True, text=True
@@ -3970,13 +4009,13 @@ def test_the_tag_takes_its_deploys_date(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     dated = git_out(repo, "for-each-ref", "--format=%(taggerdate:iso-strict)", f"refs/tags/{deployment_tag()}")
     assert datetime.fromisoformat(dated) == datetime.fromisoformat(DEPLOYED), "the block's time, the fake chain's"
 
 
-def test_write_corrects_a_tag_whose_date_is_not_its_deploys(tmp_path, monkeypatch):
+def test_write_corrects_a_tag_whose_date_is_not_its_deploys(tmp_path, monkeypatch, printed):
     # The right commit and the right message, but dated the day it was made, so it no longer says when the
     # deploy ran. The date alone makes it not correct.
     from datetime import datetime
@@ -3985,12 +4024,12 @@ def test_write_corrects_a_tag_whose_date_is_not_its_deploys(tmp_path, monkeypatc
     tag = deployment_tag()
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     message = git_out(repo, "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}")
     subprocess.run(["git", "tag", "-a", "-f", tag, "-m", message, head], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
 
     dated = git_out(repo, "for-each-ref", "--format=%(taggerdate:iso-strict)", f"refs/tags/{tag}")
     assert datetime.fromisoformat(dated) == datetime.fromisoformat(DEPLOYED)
@@ -4006,7 +4045,7 @@ def test_a_tag_for_a_deploy_from_uncommitted_changes_says_so(tmp_path, monkeypat
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     message = git_out(repo, "for-each-ref", "--format=%(contents)", f"refs/tags/{deployment_tag()}")
     assert "Committed: after the deploy, which ran from changes not yet committed" in message, message
@@ -4020,7 +4059,7 @@ def test_a_tag_for_a_deploy_from_uncommitted_changes_says_so(tmp_path, monkeypat
 # a blank line and the body. No line is longer than 72 characters, so GitHub shows each one whole.
 
 
-def test_write_adds_an_empty_label_for_each_tag_and_fails(tmp_path, monkeypatch):
+def test_write_adds_an_empty_label_for_each_tag_and_fails(tmp_path, monkeypatch, printed):
     # The first run of a recovery: the tag's name is only known now, so its entry is added for the person
     # to fill in. The chain work is kept; the tag waits for its label. The report describes the file as the
     # run leaves it, so it does not say an entry is absent that the person then finds there.
@@ -4029,8 +4068,7 @@ def test_write_adds_an_empty_label_for_each_tag_and_fails(tmp_path, monkeypatch)
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     written = (repo / "deployed-labels.toml").read_text()
     assert written.startswith("#"), "a header says what the file is"
@@ -4041,7 +4079,7 @@ def test_write_adds_an_empty_label_for_each_tag_and_fails(tmp_path, monkeypatch)
     assert any("added an empty entry" in line for line in printed), printed
 
 
-def test_write_says_what_each_tag_it_adds_an_empty_label_for_deployed(tmp_path, monkeypatch):
+def test_write_says_what_each_tag_it_adds_an_empty_label_for_deployed(tmp_path, monkeypatch, printed):
     # The person filling in the entry has only a time, in the tag's name. So under the tag the run says what the
     # record and the history hold of its deploy: its blocks, its contracts by type, and the commit that added its
     # first contract to the state file, with that commit's subject.
@@ -4050,8 +4088,7 @@ def test_write_says_what_each_tag_it_adds_an_empty_label_for_deployed(tmp_path, 
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     tag_line = f"  {deployment_tag()}: its label is empty"
     assert tag_line in printed, printed
@@ -4070,7 +4107,7 @@ def test_write_with_the_labels_written_makes_the_tags(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     tag = deployment_tag()
     assert (
@@ -4092,7 +4129,7 @@ def test_a_label_of_several_lines_makes_the_tag(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     tag = deployment_tag()
     assert git_out(repo, "tag", "-n1", "-l", tag).split(None, 1)[1] == "A, as the oracle for A/USD"
@@ -4108,7 +4145,7 @@ def test_lines_of_72_characters_make_the_tag(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert git_out(repo, "for-each-ref", "--format=%(contents:subject)", f"refs/tags/{deployment_tag()}") == title
 
@@ -4116,7 +4153,7 @@ def test_lines_of_72_characters_make_the_tag(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("label", "number"), [("t" * 73 + "\n\nbody", 1), ("title\n\nbody\n" + "b" * 73, 4)], ids=["title", "body"]
 )
-def test_a_line_longer_than_72_characters_is_an_error(tmp_path, monkeypatch, label, number):
+def test_a_line_longer_than_72_characters_is_an_error(tmp_path, monkeypatch, printed, label, number):
     # GitHub cuts a longer title with "…" and carries the rest into the body, which is what made the first
     # labels hard to read; a body line is held to the same width.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4124,8 +4161,7 @@ def test_a_line_longer_than_72_characters_is_an_error(tmp_path, monkeypatch, lab
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     said = [line for line in printed if deployment_tag() in line]
     assert any(f"line {number} is 73 characters, over 72" in line for line in said), printed
@@ -4141,7 +4177,7 @@ def test_write_keeps_every_line_of_the_labels_file(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     written = (repo / "deployed-labels.toml").read_text()
     assert written.startswith(theirs), written
@@ -4149,7 +4185,7 @@ def test_write_keeps_every_line_of_the_labels_file(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("label", ["", "   "])
-def test_an_empty_label_is_an_error(tmp_path, monkeypatch, label):
+def test_an_empty_label_is_an_error(tmp_path, monkeypatch, printed, label):
     # An entry with no words in it labels nothing, and would put a blank line at the head of the tag.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     labelled(repo, label)
@@ -4157,15 +4193,14 @@ def test_an_empty_label_is_an_error(tmp_path, monkeypatch, label):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert any(deployment_tag() in line and "empty" in line for line in printed), printed
     assert tags_in(repo) == {}
     assert (repo / "deployed-labels.toml").read_text() == before, "an entry that exists is not added again"
 
 
-def test_a_second_line_that_is_not_blank_is_an_error(tmp_path, monkeypatch):
+def test_a_second_line_that_is_not_blank_is_an_error(tmp_path, monkeypatch, printed):
     # Git takes every line before the first blank one as the title, while `git tag -n` shows only the first,
     # so the two would disagree.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4173,14 +4208,13 @@ def test_a_second_line_that_is_not_blank_is_an_error(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert any(deployment_tag() in line and "second line is not blank" in line for line in printed), printed
     assert tags_in(repo) == {}
 
 
-def test_a_carriage_return_in_a_label_is_an_error(tmp_path, monkeypatch):
+def test_a_carriage_return_in_a_label_is_an_error(tmp_path, monkeypatch, printed):
     # TOML turns the line endings inside a multi-line string into line feeds, so a carriage return is an
     # escape someone wrote, and a terminal showing `git tag -n` would print over the line with it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4188,31 +4222,30 @@ def test_a_carriage_return_in_a_label_is_an_error(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert any(deployment_tag() in line and "carriage return" in line for line in printed), printed
     assert tags_in(repo) == {}
 
 
-def test_a_body_line_starting_with_a_hash_is_kept(tmp_path, monkeypatch):
+def test_a_body_line_starting_with_a_hash_is_kept(tmp_path, monkeypatch, printed):
     # Git's default clean-up drops a line starting with `#` as a comment. The tag would then never be the one
     # the record derives, and every `--write` would rewrite it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     (repo / "deployed-labels.toml").write_text(f'"{deployment_tag()}" = """\nthe deploy\n\n#12 fixed by it"""\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
 
     body = git_out(repo, "for-each-ref", "--format=%(contents:body)", f"refs/tags/{deployment_tag()}")
     assert body.startswith("#12 fixed by it\n"), body
     assert not any("corrected" in line for line in printed), printed
 
 
-def test_a_label_naming_no_derived_tag_is_an_error_and_is_kept(tmp_path, monkeypatch):
+def test_a_label_naming_no_derived_tag_is_an_error_and_is_kept(tmp_path, monkeypatch, printed):
     # A misspelt or stale entry would otherwise label nothing, and nobody would know. It is reported, and
     # left for the person to fix, since the file is theirs.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4222,30 +4255,29 @@ def test_a_label_naming_no_derived_tag_is_an_error_and_is_kept(tmp_path, monkeyp
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert any(stray in line and "names no tag" in line for line in printed), printed
     assert stray in (repo / "deployed-labels.toml").read_text()
 
 
-def test_a_changed_label_corrects_the_tag(tmp_path, monkeypatch):
+def test_a_changed_label_corrects_the_tag(tmp_path, monkeypatch, printed):
     # A label edited after its tag was made makes the tag not correct, so the next `--write` rewrites it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     tag = deployment_tag()
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     labelled(repo, "A, relabelled")
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
 
     assert git_out(repo, "for-each-ref", "--format=%(contents:subject)", f"refs/tags/{tag}") == "A, relabelled"
     assert any(tag in line and "message" in line for line in printed), printed
 
 
-def test_push_refuses_while_the_labels_have_changes(tmp_path, monkeypatch):
+def test_push_refuses_while_the_labels_have_changes(tmp_path, monkeypatch, printed):
     # The labels are part of what a tag says, so like the record they are published only once committed.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -4254,15 +4286,15 @@ def test_push_refuses_while_the_labels_have_changes(tmp_path, monkeypatch):
     assert recorded_and_committed(recover, repo) == 0
     labelled(repo, "A, relabelled and not committed")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}
     said = "\n".join(printed)
     assert "deployed-labels.toml" in said and "not committed" in said, said
 
 
-def test_push_reports_a_missing_label_and_appends_nothing(tmp_path, monkeypatch):
+def test_push_reports_a_missing_label_and_appends_nothing(tmp_path, monkeypatch, printed):
     # Only `--write` adds entries: an entry added here would leave the file with changes not committed,
     # which is what `--push` refuses. So it names the tag and fails.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4273,15 +4305,15 @@ def test_push_reports_a_missing_label_and_appends_nothing(tmp_path, monkeypatch)
     subprocess.run(["git", "rm", "-q", "deployed-labels.toml"], cwd=repo, check=True, capture_output=True)
     commit(repo, "2026-01-05T00:00:00+00:00", "the labels, gone")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}
     assert not (repo / "deployed-labels.toml").exists(), "nothing appended"
     assert any(deployment_tag() in line and "no label" in line for line in printed), printed
 
 
-def test_push_says_what_a_tag_with_no_label_deployed(tmp_path, monkeypatch):
+def test_push_says_what_a_tag_with_no_label_deployed(tmp_path, monkeypatch, printed):
     # The push names the tag it refuses for, whose name gives only a time. So under it the run says what the
     # record and the history hold of its deploy, as the check and `--write` do.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4291,8 +4323,8 @@ def test_push_says_what_a_tag_with_no_label_deployed(tmp_path, monkeypatch):
     subprocess.run(["git", "rm", "-q", "deployed-labels.toml"], cwd=repo, check=True, capture_output=True)
     commit(repo, "2026-01-05T00:00:00+00:00", "the labels, gone")
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     tag_line = f"  {deployment_tag()}: no label in deployed-labels.toml"
     assert tag_line in printed, printed
@@ -4328,20 +4360,20 @@ def a_test_deploy_recorded(repo: Path) -> None:
     write_baselines(repo, add(read_baselines(repo), test_deploy))
 
 
-def test_write_drops_the_entries_only_a_retired_state_file_names(tmp_path, monkeypatch):
+def test_write_drops_the_entries_only_a_retired_state_file_names(tmp_path, monkeypatch, printed):
     # The test deploy's state file moved under deprecated/ at its full path retires it: --write takes it off the
     # record, and says so. The live state file's contract stays.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     a_test_deploy_recorded(repo)
     parked = repo / "deprecated" / "deployments" / "mainnet" / "test.json"
     parked.parent.mkdir(parents=True)
     parked.write_text("{}\n")
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
 
     assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
     assert any("retired" in line and "deployments/mainnet/test.json" in line for line in printed), printed
@@ -4353,10 +4385,10 @@ def test_write_leaves_the_entries_of_a_deleted_state_file(tmp_path, monkeypatch)
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     a_test_deploy_recorded(repo)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     assert set(read_baselines(repo)) == {key(1, ADDRESS_A), key(1, ADDRESS_B)}
 
@@ -4383,7 +4415,7 @@ def a_stale_tag_on_another_commit(repo: Path) -> str:
     return stale
 
 
-def test_push_refuses_while_a_deployed_contract_has_no_baseline(tmp_path, monkeypatch):
+def test_push_refuses_while_a_deployed_contract_has_no_baseline(tmp_path, monkeypatch, printed):
     # Its tag's name could still move when it is recorded, so nothing is published until it is. Recording
     # it is `--write`'s, so `--push` builds nothing for it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4392,8 +4424,7 @@ def test_push_refuses_while_a_deployed_contract_has_no_baseline(tmp_path, monkey
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    assert recover.publish(repo) == 1
 
     assert "build" not in timed() and "commit" not in timed(), timed()
     assert tags_in(origin) == {}
@@ -4401,25 +4432,25 @@ def test_push_refuses_while_a_deployed_contract_has_no_baseline(tmp_path, monkey
     assert "have no baseline" in said and ADDRESS_A in said.lower(), said
 
 
-def test_write_deletes_a_replaced_tag_the_tool_made(tmp_path, monkeypatch):
+def test_write_deletes_a_replaced_tag_the_tool_made(tmp_path, monkeypatch, printed):
     # A rename: the record gains an earlier contract under the tag, so its name moves. The old tag is the
     # tool's own - annotated, ending with the tool's line - on the new one's commit, so `--write` deletes it
     # here once the new one is made.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     earlier = an_earlier_contract_recorded(repo, head)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
 
     assert deployment_tag(earlier) in tags_in(repo), "the new name is made"
     assert deployment_tag() not in tags_in(repo), "and the old one deleted"
     assert any(deployment_tag() in line and deployment_tag(earlier) in line for line in printed), printed
 
 
-def test_write_deletes_a_replaced_lightweight_tag_here(tmp_path, monkeypatch):
+def test_write_deletes_a_replaced_lightweight_tag_here(tmp_path, monkeypatch, printed):
     # The earlier naming, by commit, as the first deployment tags were made by hand: lightweight, so it holds
     # nothing but its name and commit, and the tag the record derives keeps that commit.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4428,25 +4459,24 @@ def test_write_deletes_a_replaced_lightweight_tag_here(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert stale not in tags_in(repo)
     assert deployment_tag() in tags_in(repo)
     assert any(stale in line and deployment_tag() in line for line in printed), printed
 
 
-def test_write_keeps_a_stale_tag_on_another_commit(tmp_path, monkeypatch):
+def test_write_keeps_a_stale_tag_on_another_commit(tmp_path, monkeypatch, printed):
     # No tag the record derives is on its commit, so deleting it could lose that commit: it is reported for
     # the person. Origin is asked, and does not hold it, so the repair is this clone's deletion alone.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     stale = a_stale_tag_on_another_commit(repo)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
 
     assert stale in tags_in(repo)
     assert any("Only this clone holds it." in line for line in printed), printed
@@ -4454,37 +4484,37 @@ def test_write_keeps_a_stale_tag_on_another_commit(tmp_path, monkeypatch):
     assert not any("git push origin --delete" in line for line in printed), printed
 
 
-def test_write_deletes_a_stale_tag_origin_holds_on_origin_first(tmp_path, monkeypatch):
+def test_write_deletes_a_stale_tag_origin_holds_on_origin_first(tmp_path, monkeypatch, printed):
     # Origin holds the person's tag too. While origin holds it, each fetch brings it back here, so origin's deletion
     # comes first, and the repair says so.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     stale = a_stale_tag_on_another_commit(repo)
     subprocess.run(["git", "push", "-q", "origin", f"refs/tags/{stale}"], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
 
     assert any("This clone and origin hold it." in line for line in printed), printed
     commands = [line.strip() for line in printed if line.strip().startswith("git ")]
     assert commands == [f"git push origin --delete refs/tags/{stale}", f"git tag -d {stale}"], printed
 
 
-def test_write_deletes_only_here_when_origin_cannot_be_asked(tmp_path, monkeypatch):
+def test_write_deletes_only_here_when_origin_cannot_be_asked(tmp_path, monkeypatch, printed):
     # Whether origin holds the person's tag cannot be known, so the repair deletes it here only, gives git's words,
     # and names the command that asks origin on every run.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     stale = a_stale_tag_on_another_commit(repo)
     nowhere = tmp_path / "not-a-repository"
     subprocess.run(["git", "remote", "set-url", "origin", str(nowhere)], cwd=repo, check=True)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
 
     assert any("origin could not be asked" in line for line in printed), printed
     assert any(str(nowhere) in line for line in printed), printed
@@ -4494,7 +4524,7 @@ def test_write_deletes_only_here_when_origin_cannot_be_asked(tmp_path, monkeypat
     assert any("Once origin can be asked, yarn doctor says what to delete there" in line for line in printed), printed
 
 
-def test_write_asks_origin_only_for_a_tag_it_leaves_for_the_person(tmp_path, monkeypatch):
+def test_write_asks_origin_only_for_a_tag_it_leaves_for_the_person(tmp_path, monkeypatch, printed):
     # A tag the tool replaces is deleted here with nothing to ask origin about, so `--write` passes with origin out
     # of reach.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4504,14 +4534,13 @@ def test_write_asks_origin_only_for_a_tag_it_leaves_for_the_person(tmp_path, mon
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert stale not in tags_in(repo)
     assert not any("could not be asked" in line for line in printed), printed
 
 
-def test_write_keeps_a_stale_annotated_tag_with_other_words(tmp_path, monkeypatch):
+def test_write_keeps_a_stale_annotated_tag_with_other_words(tmp_path, monkeypatch, printed):
     # Someone's own words on a tag of the tool's naming: deleting it would lose them, so it stays.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     stale = f"deploy/mainnet/state@{head[:10]}"
@@ -4519,8 +4548,7 @@ def test_write_keeps_a_stale_annotated_tag_with_other_words(tmp_path, monkeypatc
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert stale in tags_in(repo)
     said = f"{stale} is an old name of {deployment_tag()}, on the same commit, with a message the tool did not write"
@@ -4537,13 +4565,13 @@ def test_write_does_not_bring_back_a_tag_deleted_here(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert stale not in tags_in(repo)
     assert stale in tags_in(origin)
 
 
-def test_push_deletes_a_replaced_tag_on_origin_after_its_replacement(tmp_path, monkeypatch):
+def test_push_deletes_a_replaced_tag_on_origin_after_its_replacement(tmp_path, monkeypatch, printed):
     # bao-base's case: origin holds the tag under the naming by commit. `--write` deletes it here. `--push`
     # pushes the replacement, then deletes the old one on origin.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4555,8 +4583,8 @@ def test_push_deletes_a_replaced_tag_on_origin_after_its_replacement(tmp_path, m
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 0
+    printed.clear()
+    assert recover.publish(repo) == 0
 
     assert deployment_tag() in tags_in(origin) and stale not in tags_in(origin)
     assert stale not in tags_in(repo)
@@ -4571,17 +4599,17 @@ def test_push_deletes_a_renamed_tag_on_origin(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     earlier = an_earlier_contract_recorded(repo, head)
     assert recorded_and_committed(recover, repo) == 0
 
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
 
     assert deployment_tag(earlier) in tags_in(origin) and deployment_tag() not in tags_in(origin)
     assert deployment_tag() not in tags_in(repo)
 
 
-def test_push_deletes_on_origin_only_the_copy_it_looked_at(tmp_path, monkeypatch):
+def test_push_deletes_on_origin_only_the_copy_it_looked_at(tmp_path, monkeypatch, printed):
     # Between this push's look at origin and its push, another clone put a copy of its own under the old name
     # there. The deletion is leased on the copy looked at, so it fails, and the whole push with it: the other
     # copy stays, the replacement does not land, and the run names the old tag and says to pull.
@@ -4604,15 +4632,15 @@ def test_push_deletes_on_origin_only_the_copy_it_looked_at(tmp_path, monkeypatch
 
     racing(recover, monkeypatch, another_copy_is_pushed)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin)[stale][1] == "tag", "the other clone's copy stays"
     assert deployment_tag() not in tags_in(origin), "and the replacement does not land without the deletion"
     assert any(stale in line and "yarn verify-audit --pull" in line for line in printed), printed
 
 
-def test_push_keeps_a_replaced_tag_whose_replacement_origin_refused(tmp_path, monkeypatch):
+def test_push_keeps_a_replaced_tag_whose_replacement_origin_refused(tmp_path, monkeypatch, printed):
     # Origin refuses the replacement, so the old tag is what keeps the commit there: it stays.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
@@ -4624,15 +4652,15 @@ def test_push_keeps_a_replaced_tag_whose_replacement_origin_refused(tmp_path, mo
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert stale in tags_in(origin), "the old tag stays on origin"
     assert deployment_tag() not in tags_in(origin)
     assert any(deployment_tag() in line and "declined" in line for line in printed), printed
 
 
-def test_push_still_refuses_for_a_stale_tag_it_does_not_replace(tmp_path, monkeypatch):
+def test_push_still_refuses_for_a_stale_tag_it_does_not_replace(tmp_path, monkeypatch, printed):
     # Publishing beside a stale tag the tool does not replace would leave GitHub with both, and deleting
     # that one is the person's.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4642,8 +4670,8 @@ def test_push_still_refuses_for_a_stale_tag_it_does_not_replace(tmp_path, monkey
     stale = a_stale_tag_on_another_commit(repo)
     assert recorded_and_committed(recover, repo) == 1, "the stale tag fails the write as well"
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}
     assert any(stale in line and "no longer derives" in line for line in printed), printed
@@ -4654,10 +4682,10 @@ def test_a_rename_carries_the_label_to_the_new_name(tmp_path, monkeypatch):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     earlier = an_earlier_contract_recorded(repo, head)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     written = (repo / "deployed-labels.toml").read_text()
     assert f'"{deployment_tag(earlier)}" = "the fixture\'s deploy"' in written, written
@@ -4673,7 +4701,7 @@ def test_a_label_under_the_old_commit_name_is_carried_over(tmp_path, monkeypatch
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     tag = deployment_tag()
     assert git_out(repo, "for-each-ref", "--format=%(contents:subject)", f"refs/tags/{tag}") == (
@@ -4688,12 +4716,12 @@ def test_write_removes_the_label_of_a_tag_it_replaced(tmp_path, monkeypatch):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     labels = repo / "deployed-labels.toml"
     labels.write_text(f'# my notes\n"{deployment_tag()}" = "the fixture\'s deploy"\n\n# kept as written\n')
     earlier = an_earlier_contract_recorded(repo, head)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     assert labels.read_text() == (
         f'# my notes\n"{deployment_tag(earlier)}" = "the fixture\'s deploy"\n\n# kept as written\n'
@@ -4706,7 +4734,7 @@ def test_a_rename_carries_a_label_of_several_lines(tmp_path, monkeypatch):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     labels = repo / "deployed-labels.toml"
     labels.write_text(
         "# my notes\n"
@@ -4720,7 +4748,7 @@ def test_a_rename_carries_a_label_of_several_lines(tmp_path, monkeypatch):
     )
     earlier = an_earlier_contract_recorded(repo, head)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
 
     # The same words, with each quote escaped as the tool escapes every value.
     assert labels.read_text() == (
@@ -4745,12 +4773,12 @@ def test_a_rename_whose_earlier_entries_differ_gets_an_empty_label(tmp_path, mon
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     with (repo / "deployed-labels.toml").open("a") as labels:
         labels.write(f'"deploy/mainnet/state@{head[:10]}" = "other words for the same deploy"\n')
     earlier = an_earlier_contract_recorded(repo, head)
 
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     written = (repo / "deployed-labels.toml").read_text()
     assert f'"{deployment_tag(earlier)}" = ""\n' in written, written
@@ -4758,7 +4786,7 @@ def test_a_rename_whose_earlier_entries_differ_gets_an_empty_label(tmp_path, mon
     assert deployment_tag() in tags_in(repo), "the old tag stays until its replacement is made"
 
 
-def test_a_stale_tag_origin_holds_is_deleted_there_first(tmp_path, monkeypatch):
+def test_a_stale_tag_origin_holds_is_deleted_there_first(tmp_path, monkeypatch, printed):
     # `--push` reads origin. While origin holds a tag, the next fetch brings it back, so a deletion here
     # alone does not last: the repair gives origin's deletion first, and says why.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4768,8 +4796,8 @@ def test_a_stale_tag_origin_holds_is_deleted_there_first(tmp_path, monkeypatch):
     subprocess.run(["git", "push", "-q", "origin", f"refs/tags/{stale}"], cwd=repo, check=True, capture_output=True)
     assert recorded_and_committed(recover, repo) == 1
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     there = [i for i, line in enumerate(printed) if f"git push origin --delete refs/tags/{stale}" in line]
     here = [i for i, line in enumerate(printed) if f"git tag -d {stale}" in line]
@@ -4778,7 +4806,7 @@ def test_a_stale_tag_origin_holds_is_deleted_there_first(tmp_path, monkeypatch):
     assert any("each fetch brings it back" in line for line in printed), printed
 
 
-def test_push_refuses_for_a_stale_tag_only_origin_holds(tmp_path, monkeypatch):
+def test_push_refuses_for_a_stale_tag_only_origin_holds(tmp_path, monkeypatch, printed):
     # `--push` reads origin without fetching, so a stale tag deleted here and still on origin is seen there.
     # The repair is origin's deletion alone: there is nothing here to delete.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4790,8 +4818,8 @@ def test_push_refuses_for_a_stale_tag_only_origin_holds(tmp_path, monkeypatch):
         subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
     assert recorded_and_committed(recover, repo) == 0
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert deployment_tag() not in tags_in(origin), "nothing is pushed"
     assert any("Only origin holds it." in line for line in printed), printed
@@ -4801,7 +4829,7 @@ def test_push_refuses_for_a_stale_tag_only_origin_holds(tmp_path, monkeypatch):
     assert closing == "1 deployment tag(s) the record no longer derives are held on origin, so this run fails", closing
 
 
-def test_push_fails_for_a_tag_this_clone_lacks(tmp_path, monkeypatch):
+def test_push_fails_for_a_tag_this_clone_lacks(tmp_path, monkeypatch, printed):
     # The record is committed and the tag it derives is not here: `--push` makes no tag, so it names the
     # tag, says to run `--write`, and pushes nothing for it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4811,15 +4839,15 @@ def test_push_fails_for_a_tag_this_clone_lacks(tmp_path, monkeypatch):
     assert recorded_and_committed(recover, repo) == 0
     subprocess.run(["git", "tag", "-d", tag], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {} and tag not in tags_in(repo)
     assert any(tag in line and "it is not here" in line for line in printed), printed
     assert any("yarn verify-audit --write" in line for line in printed), printed
 
 
-def test_a_stale_tag_origin_lacks_is_deleted_only_here(tmp_path, monkeypatch):
+def test_a_stale_tag_origin_lacks_is_deleted_only_here(tmp_path, monkeypatch, printed):
     # `--push` reads origin, so for a stale tag only this clone holds, deleting it here is the whole repair.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
@@ -4827,15 +4855,15 @@ def test_a_stale_tag_origin_lacks_is_deleted_only_here(tmp_path, monkeypatch):
     stale = a_stale_tag_on_another_commit(repo)
     assert recorded_and_committed(recover, repo) == 1
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert any("Only this clone holds it." in line for line in printed), printed
     assert any(f"git tag -d {stale}" in line for line in printed), printed
     assert not any("git push origin --delete" in line for line in printed), printed
 
 
-def test_push_refuses_for_an_old_name_whose_copy_on_origin_is_not_the_tools(tmp_path, monkeypatch):
+def test_push_refuses_for_an_old_name_whose_copy_on_origin_is_not_the_tools(tmp_path, monkeypatch, printed):
     # This clone holds the old name as the tool made it, origin holds it with someone's own message. Deleting origin's
     # copy is the person's, so `--push` refuses, says so, and gives both deletions as plain git, origin's first.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4852,8 +4880,8 @@ def test_push_refuses_for_an_old_name_whose_copy_on_origin_is_not_the_tools(tmp_
     ):
         subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert deployment_tag() not in tags_in(origin), "nothing is pushed"
     assert any(f"{old} is an old name of {deployment_tag()}" in line for line in printed), printed
@@ -4869,52 +4897,51 @@ def test_push_refuses_for_an_old_name_whose_copy_on_origin_is_not_the_tools(tmp_
 # what the run found, so a run that made every tag the record derives never says it did not.
 
 
-def test_a_write_left_only_with_a_stale_tag_ends_by_saying_so(tmp_path, monkeypatch):
+def test_a_write_left_only_with_a_stale_tag_ends_by_saying_so(tmp_path, monkeypatch, printed):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     a_stale_tag_on_another_commit(repo)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
 
     assert deployment_tag() in tags_in(repo), "the one tag the record derives is made"
     closing = printed[-1].strip()
     assert closing == "1 deployment tag(s) the record no longer derives are held here, so this run fails", closing
 
 
-def test_a_write_left_only_with_a_label_naming_no_tag_ends_by_saying_so(tmp_path, monkeypatch):
+def test_a_write_left_only_with_a_label_naming_no_tag_ends_by_saying_so(tmp_path, monkeypatch, printed):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
+    assert recover.run(repo, write=True) == 0
     with (repo / "deployed-labels.toml").open("a") as labels:
         labels.write('"deploy/mainnet/state@1999-01-01T00-00-00Z" = "words for no deploy"\n')
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
 
     assert deployment_tag() in tags_in(repo), "the one tag the record derives is made"
     closing = printed[-1].strip()
     assert closing == "1 label(s) in deployed-labels.toml name no tag the record derives, so this run fails", closing
 
 
-def test_a_write_whose_tag_has_no_usable_label_ends_by_saying_so(tmp_path, monkeypatch):
+def test_a_write_whose_tag_has_no_usable_label_ends_by_saying_so(tmp_path, monkeypatch, printed):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     labelled(repo, text="")
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    printed: list[str] = []
-    assert recover.run(repo, say=recover.Printer(0, printed.append), write=True) == 1
+    assert recover.run(repo, write=True) == 1
 
     assert deployment_tag() not in tags_in(repo)
     closing = printed[-1].strip()
     assert closing == "1 tag(s) the record derives have no usable label, so this run fails", closing
 
 
-def test_push_refused_for_a_stale_tag_ends_by_saying_so(tmp_path, monkeypatch):
+def test_push_refused_for_a_stale_tag_ends_by_saying_so(tmp_path, monkeypatch, printed):
     # The tag the record derives is already on origin, so a closing line saying a tag is missing there
     # would be false. The refusal is for the stale tag, and the closing line says that.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -4922,11 +4949,11 @@ def test_push_refused_for_a_stale_tag_ends_by_saying_so(tmp_path, monkeypatch):
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.publish(repo) == 0
     a_stale_tag_on_another_commit(repo)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert deployment_tag() in tags_in(origin)
     closing = printed[-1].strip()
@@ -4939,12 +4966,12 @@ def test_writing_again_does_not_pile_up_tags(tmp_path, monkeypatch):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
     after_one = subprocess.run(
         ["git", "tag", "--points-at", head], cwd=repo, capture_output=True, text=True
     ).stdout.split()
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     after_two = subprocess.run(
         ["git", "tag", "--points-at", head], cwd=repo, capture_output=True, text=True
@@ -4959,13 +4986,13 @@ def test_write_creates_tags_when_there_is_nothing_to_recover(tmp_path, monkeypat
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
     at_head = subprocess.run(
         ["git", "tag", "--points-at", head], cwd=repo, capture_output=True, text=True
     ).stdout.split()
     subprocess.run(["git", "tag", "-d", *at_head], cwd=repo, check=True, capture_output=True)
 
-    recover.run(repo, say=recover.Printer(0), write=True)
+    recover.run(repo, write=True)
 
     again = subprocess.run(["git", "tag", "--points-at", head], cwd=repo, capture_output=True, text=True).stdout.split()
     assert again == at_head, "there was nothing to recover, and the tag still had to be created"
@@ -4994,7 +5021,7 @@ def racing(recover, monkeypatch, other_clone_acts) -> None:
     monkeypatch.setattr(recover, "push_to_origin", push_after_the_other_clone)
 
 
-def test_a_clone_that_loses_the_race_says_to_pull(tmp_path, monkeypatch):
+def test_a_clone_that_loses_the_race_says_to_pull(tmp_path, monkeypatch, printed):
     # Both clones derive the same tag, as different objects. The one that pushes second finds origin's copy
     # changed since it looked: it changes nothing here, says to pull, and fails. Pulled, it holds the
     # winner's tag, which is what the record derives whoever made it. Its branch then merges origin's, which
@@ -5012,23 +5039,23 @@ def test_a_clone_that_loses_the_race_says_to_pull(tmp_path, monkeypatch):
         with monkeypatch.context() as other:
             other.setenv("GIT_COMMITTER_NAME", "the winner")
             assert recorded_and_committed(recover, winner) == 0
-            assert recover.publish(winner, say=recover.Printer(0)) == 0
+            assert recover.publish(winner) == 0
         assert tags_in(winner)[tag] != tags_in(loser)[tag]
 
     racing(recover, monkeypatch, the_winner_writes_and_pushes)
     own = tags_in(loser)[tag]
 
-    printed: list[str] = []
-    assert recover.publish(loser, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(loser) == 1
 
     assert tags_in(origin)[tag] == tags_in(winner)[tag], "the winner's tag stands on origin"
     assert tags_in(loser)[tag] == own, "and the loser's own is unchanged"
     assert any(tag in line and "yarn verify-audit --pull" in line for line in printed), printed
 
-    assert recover.pull(loser, say=recover.Printer(0)) == 0
+    assert recover.pull(loser) == 0
     assert tags_in(loser)[tag] == tags_in(winner)[tag]
     subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=loser, check=True, capture_output=True)
-    assert recover.publish(loser, say=recover.Printer(0)) == 0
+    assert recover.publish(loser) == 0
     assert tags_in(origin)[tag] == tags_in(winner)[tag]
 
 
@@ -5051,22 +5078,22 @@ def test_two_clones_correcting_the_same_tag_leave_one_correct_tag(tmp_path, monk
         with monkeypatch.context() as other:
             other.setenv("GIT_COMMITTER_NAME", "the first")
             assert recorded_and_committed(recover, first) == 0
-            assert recover.publish(first, say=recover.Printer(0)) == 0
+            assert recover.publish(first) == 0
         assert tags_in(first)[tag] != tags_in(second)[tag]
 
     racing(recover, monkeypatch, the_first_corrects_it)
 
-    assert recover.publish(second, say=recover.Printer(0)) == 1
+    assert recover.publish(second) == 1
 
     assert tags_in(origin)[tag][1] == "tag"
     assert tags_in(origin)[tag] == tags_in(first)[tag], "the first correction stands"
-    assert recover.pull(second, say=recover.Printer(0)) == 0
+    assert recover.pull(second) == 0
     assert tags_in(second)[tag] == tags_in(first)[tag]
     subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=second, check=True, capture_output=True)
-    assert recover.publish(second, say=recover.Printer(0)) == 0
+    assert recover.publish(second) == 0
 
 
-def test_a_lost_race_to_a_tag_that_is_still_wrong_fails_and_names_it(tmp_path, monkeypatch):
+def test_a_lost_race_to_a_tag_that_is_still_wrong_fails_and_names_it(tmp_path, monkeypatch, printed):
     # Between this push's look at origin and its push, something else put a lightweight tag of that name
     # on origin. A forced push over a tag this run has not looked at is never made: it names the tag and
     # fails. Pulled, then written, the next `--push` corrects it on a fresh lease.
@@ -5083,15 +5110,15 @@ def test_a_lost_race_to_a_tag_that_is_still_wrong_fails_and_names_it(tmp_path, m
 
     racing(recover, monkeypatch, a_lightweight_tag_is_pushed)
 
-    printed: list[str] = []
-    assert recover.publish(repo, say=recover.Printer(0, printed.append)) == 1
+    printed.clear()
+    assert recover.publish(repo) == 1
 
     assert tags_in(origin)[tag][1] == "commit", "the other tag was not forced over"
     assert any(tag in line and "yarn verify-audit --pull" in line for line in printed), printed
 
-    assert recover.pull(repo, say=recover.Printer(0)) == 0
-    assert recover.run(repo, say=recover.Printer(0), write=True) == 0
-    assert recover.publish(repo, say=recover.Printer(0)) == 0
+    assert recover.pull(repo) == 0
+    assert recover.run(repo, write=True) == 0
+    assert recover.publish(repo) == 0
     assert tags_in(origin)[tag][1] == "tag", "and the next push corrects it"
 
 
@@ -5109,18 +5136,18 @@ def test_two_clones_recording_the_same_contracts_merge_cleanly_and_pass(tmp_path
     recover = load_recover_baselines()
     driven(recover, monkeypatch, first, deployed_a)
     assert recorded_and_committed(recover, first) == 0
-    assert recover.publish(first, say=recover.Printer(0)) == 0
+    assert recover.publish(first) == 0
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=first, check=True, capture_output=True)
 
     driven(recover, monkeypatch, second, deployed_a)
-    assert recover.run(second, say=recover.Printer(0), write=True) == 0
+    assert recover.run(second, write=True) == 0
     assert (second / RECORD).read_bytes() == (first / RECORD).read_bytes(), "the same file, byte for byte"
     commit(second, "2026-01-05T00:00:00+00:00", "the record, written again")
     merged = subprocess.run(
         ["git", "pull", "--no-rebase", "-q", "origin", "main"], cwd=second, capture_output=True, text=True
     )
     assert merged.returncode == 0, merged.stdout + merged.stderr
-    assert recover.publish(second, say=recover.Printer(0)) == 0
+    assert recover.publish(second) == 0
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=second, check=True, capture_output=True)
 
     found = review(clone_of(origin, tmp_path / "fresh"))
