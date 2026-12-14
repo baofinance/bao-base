@@ -177,22 +177,20 @@ def test_a_run_naming_no_type_is_refused_with_the_usage():
     assert "the following arguments are required: type" in result.stderr
 
 
-def test_the_arguments_after_the_type_reach_the_run_flags_included():
+def test_the_arguments_after_the_type_reach_the_run_flags_included(recording_stub):
     # forge's flags follow the type, and are the run's, not regression-of's.
+    run = recording_stub("run")
     with tempfile.TemporaryDirectory() as directory:
         base = pathlib.Path(directory)
         _init_repo(base)
-        stub = base / "run"
-        stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$0.argv"\n')
-        stub.chmod(0o755)
         subprocess.run(
             [str(REGRESSION_OF), "faketype", "--no-match-contract", "X", "-vv"],
             cwd=base,
-            env=dict(os.environ, BAO_BASE_DIR=str(base)),
+            env=dict(os.environ, BAO_BASE_DIR=str(run.folder)),
             capture_output=True,
             text=True,
         )
-        assert (base / "run.argv").read_text().splitlines() == ["faketype", "--no-match-contract", "X", "-vv"]
+        assert run.calls() == [["faketype", "--no-match-contract", "X", "-vv"]]
 
 
 # ── the fallback paths: no compare script (sizes), and no extract script either ──

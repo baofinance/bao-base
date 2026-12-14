@@ -184,16 +184,6 @@ def test_a_run_inside_a_longer_command_is_not_mistaken_for_one(tmp_path):
 # These are the only tests here that actually execute a marked command rather than parsing it.
 
 
-def _stub_yarn(directory, exit_code):
-    """A `yarn` on PATH that announces itself and exits as asked, so a test can tell "the command
-    ran and failed" from "the command never ran"."""
-    directory.mkdir(exist_ok=True)
-    stub = directory / "yarn"
-    stub.write_text(f'#!/usr/bin/env bash\necho "STUB-YARN-RAN"\nexit {exit_code}\n')
-    stub.chmod(0o755)
-    return directory
-
-
 def execute_ci_against(base_dir, *args, stub_bin):
     """bao-CI actually executing, rather than parsing under --debug. cwd is the fixture directory so
     the .ci-state file it writes as it runs lands there and not in the repo."""
@@ -215,7 +205,7 @@ def execute_ci_against(base_dir, *args, stub_bin):
 # the output before the command has run at all.
 
 
-def test_a_marked_command_stops_at_the_first_failure(tmp_path):
+def test_a_marked_command_stops_at_the_first_failure(tmp_path, recording_stub):
     # The command below fails at `yarn` and then touches a file. If the tail still runs, the
     # compound's exit status becomes the touch's — zero — and a failing step is reported as a
     # passing one, which is the worst outcome available to a CI replay.
@@ -223,20 +213,22 @@ def test_a_marked_command_stops_at_the_first_failure(tmp_path):
         tmp_path,
         "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing; touch tail-ran\n",
     )
-    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn(tmp_path / "stub", 3))
-    assert "STUB-YARN-RAN" in result.stdout, "the marked command did not run at all"
+    yarn = recording_stub("yarn", exit_code=3)
+    result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
+    assert yarn.calls() == [["thing"]], "the marked command did not run at all"
     assert not (tmp_path / "tail-ran").exists()
     assert result.returncode != 0
 
 
-def test_a_marked_command_that_succeeds_runs_to_the_end(tmp_path):
+def test_a_marked_command_that_succeeds_runs_to_the_end(tmp_path, recording_stub):
     # The other direction: aborting on failure must not turn into aborting on everything.
     name = _action_with_steps(
         tmp_path,
         "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing; touch tail-ran\n",
     )
-    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn(tmp_path / "stub", 0))
-    assert "STUB-YARN-RAN" in result.stdout
+    yarn = recording_stub("yarn")
+    result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
+    assert yarn.calls() == [["thing"]]
     assert (tmp_path / "tail-ran").exists()
     assert result.returncode == 0
 
@@ -340,25 +332,25 @@ def test_an_interrupted_step_is_recorded_as_the_one_to_resume_at(tmp_path):
 
 
 @pytest.mark.parametrize("flag", ["--retry", "-r"])
-def test_retry_after_an_interrupt_resumes_at_the_interrupted_step(tmp_path, flag):
+def test_retry_after_an_interrupt_resumes_at_the_interrupted_step(tmp_path, recording_stub, flag):
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
     interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
 
     # the same argument no longer hangs, so the retried step can finish
-    result = execute_ci_against(tmp_path, name, flag, stub_bin=_stub_yarn(tmp_path / "stub", 0))
+    result = execute_ci_against(tmp_path, name, flag, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"=== {name} [2/2]" in result.stderr
     assert f"=== {name} [1/2]" not in result.stderr, "the step that had already passed was run again"
 
 
 @pytest.mark.parametrize("flag", ["--skip", "-s"])
-def test_skip_after_an_interrupt_moves_past_the_interrupted_step(tmp_path, flag):
+def test_skip_after_an_interrupt_moves_past_the_interrupted_step(tmp_path, recording_stub, flag):
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
     interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
 
-    result = execute_ci_against(tmp_path, name, flag, stub_bin=_stub_yarn(tmp_path / "stub", 0))
+    result = execute_ci_against(tmp_path, name, flag, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Skipping {name} step 2 of 2" in result.stderr
     assert f"=== {name} [2/2]" not in result.stderr, "the skipped step was run"
@@ -397,12 +389,12 @@ def test_an_interrupt_names_both_spellings_of_both_ways_to_resume(tmp_path):
     _assert_names_every_way_to_resume(result.stderr)
 
 
-def test_a_failed_step_names_both_spellings_of_both_ways_to_resume(tmp_path):
+def test_a_failed_step_names_both_spellings_of_both_ways_to_resume(tmp_path, recording_stub):
     # the other place a run stops; the two reports are the same offer and must not drift apart
     name = _action_with_steps(
         tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n"
     )
-    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn(tmp_path / "stub", 3))
+    result = execute_ci_against(tmp_path, name, stub_bin=recording_stub("yarn", exit_code=3).folder)
     assert result.returncode != 0
     _assert_names_every_way_to_resume(result.stderr)
 
@@ -429,13 +421,13 @@ def test_an_interrupt_before_any_step_starts_reports_nothing_to_resume(tmp_path)
     assert "INTERRUPTED" not in stderr
 
 
-def test_a_successful_run_leaves_no_state_file(tmp_path):
+def test_a_successful_run_leaves_no_state_file(tmp_path, recording_stub):
     # The other direction: a record kept for the whole run must still be cleared by the end of it,
     # or the next --retry would resume a run that had finished.
     name = _action_with_steps(
         tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n"
     )
-    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn(tmp_path / "stub", 0))
+    result = execute_ci_against(tmp_path, name, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0
     assert not _state_file(tmp_path).exists()
 

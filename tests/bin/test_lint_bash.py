@@ -393,38 +393,30 @@ def test_a_flag_given_to_lint_bash_reaches_shfmt(tmp_path):
 # --- the tools: the versions bao-base's environment pins -------------------------------------------------------
 
 
-def stub_path(tmp_path, *names):
-    """PATH with a folder first that holds a stand-in for each named program: it says it ran, and fails."""
-    stubs = tmp_path / "stubs"
-    stubs.mkdir()
-    for name in names:
-        stub = stubs / name
-        stub.write_text(f'#!/usr/bin/env bash\necho "stub {name} ran"\nexit 3\n')
-        stub.chmod(0o755)
-    return f"{stubs}{os.pathsep}{os.environ['PATH']}"
-
-
-def test_the_pinned_shellcheck_runs_not_one_on_the_path(tmp_path):
+def test_the_pinned_shellcheck_runs_not_one_on_the_path(tmp_path, recording_stub):
     # every computer and CI lint with the one version bao-base's environment pins
     (tmp_path / "subject.sh").write_text(BASH + "echo hello\n")
-    status, output = run_lint_bash(tmp_path, "--lint", "subject.sh", env={"PATH": stub_path(tmp_path, "shellcheck")})
+    shellcheck = recording_stub("shellcheck", exit_code=3)
+    status, output = run_lint_bash(tmp_path, "--lint", "subject.sh", env={"PATH": shellcheck.environ["PATH"]})
     assert status == 0, output
-    assert "stub shellcheck ran" not in output, output
+    assert shellcheck.calls() == [], output
 
 
-def test_shfmt_is_neither_downloaded_nor_taken_from_the_path(tmp_path):
+def test_shfmt_is_neither_downloaded_nor_taken_from_the_path(tmp_path, recording_stub):
     # the shfmt bao-base's environment pins runs: none is fetched into the home folder, and one on PATH is not used.
     # uv runs offline too, so building the environment downloads nothing either.
     home = tmp_path / "home"
     home.mkdir()
     (tmp_path / "subject.sh").write_text(FORMATTED)
+    curl = recording_stub("curl", exit_code=3)
+    shfmt = recording_stub("shfmt", exit_code=3)
     status, output = run_lint_bash(
         tmp_path,
         "--check",
         "subject.sh",
-        env={"HOME": str(home), "UV_OFFLINE": "1", "PATH": stub_path(tmp_path, "curl", "shfmt")},
+        env={"HOME": str(home), "UV_OFFLINE": "1", "PATH": shfmt.environ["PATH"]},
     )
     assert status == 0, output
-    assert "stub curl ran" not in output, output
-    assert "stub shfmt ran" not in output, output
+    assert curl.calls() == [], output
+    assert shfmt.calls() == [], output
     assert not (home / ".local" / "bin" / "shfmt").exists()

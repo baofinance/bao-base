@@ -44,85 +44,68 @@ def run_script(
     )
 
 
-def stub_uv(tmp_path: Path) -> tuple[str, Path]:
-    """A PATH whose first uv records each call's arguments, tab-separated, one call a line, and exits 0;
-    and the file it records them in."""
-    stub_dir = tmp_path / "stub"
-    stub_dir.mkdir()
-    calls = tmp_path / "calls"
-    stub = stub_dir / "uv"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf \'%s\\t\' "$@" >>"{calls}"\necho >>"{calls}"\n')
-    stub.chmod(0o755)
-    return f"{stub_dir}{os.pathsep}{os.environ['PATH']}", calls
-
-
-def uv_runs(calls: Path, cwd: Path) -> list[tuple[Path, list[str]]]:
-    """Each `uv run --project <folder> <what> ...` the stub recorded: the folder, resolved from the `cwd` run
-    was started in, and what uv was asked to run, with its arguments."""
-    assert calls.exists(), "the uv first on the PATH was not run"
+def uv_runs(uv, cwd: Path) -> list[tuple[Path, list[str]]]:
+    """Each `uv run --project <folder> <what> ...` the stub `uv` was called with: the folder, resolved from the `cwd`
+    run was started in, and what uv was asked to run, with its arguments."""
+    calls = uv.calls()
+    assert calls, "the uv first on the PATH was not run"
     runs = []
-    for line in calls.read_text().splitlines():
-        arguments = line.rstrip("\t").split("\t")
+    for arguments in calls:
         if "run" in arguments:
             rest = arguments[arguments.index("run") + 1 :]
-            assert rest[0] == "--project", line
+            assert rest[0] == "--project", arguments
             runs.append(((cwd / rest[1]).resolve(), rest[2:]))
     return runs
 
 
-def uv_flags(calls: Path) -> list[list[str]]:
-    """The arguments the stub recorded before `run`, for each call that ran something."""
-    flags = []
-    for line in calls.read_text().splitlines():
-        arguments = line.rstrip("\t").split("\t")
-        if "run" in arguments:
-            flags.append(arguments[: arguments.index("run")])
-    return flags
+def uv_flags(uv) -> list[list[str]]:
+    """The arguments the stub `uv` got before `run`, for each call that ran something."""
+    return [arguments[: arguments.index("run")] for arguments in uv.calls() if "run" in arguments]
 
 
-def test_run_runs_the_uv_found_on_the_path(tmp_path):
+def test_run_runs_the_uv_found_on_the_path(recording_stub):
     # `run` runs a tool with the uv that uv's installer put on the PATH, and installs none of its own.
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
 
-    result = run_script("validate", path=path)
+    result = run_script("validate", path=uv.environ["PATH"])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [command[0] for _, command in uv_runs(calls, BAO_BASE)] == ["bao-validate"]
+    assert [command[0] for _, command in uv_runs(uv, BAO_BASE)] == ["bao-validate"]
 
 
-def test_a_tool_runs_in_bao_bases_root_environment(tmp_path):
+def test_a_tool_runs_in_bao_bases_root_environment(recording_stub):
     # Every bao-base tool runs in the one environment built from bao-base's root pyproject.toml.
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
 
-    result = run_script("validate", path=path)
+    result = run_script("validate", path=uv.environ["PATH"])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [project for project, _ in uv_runs(calls, BAO_BASE)] == [BAO_BASE]
+    assert [project for project, _ in uv_runs(uv, BAO_BASE)] == [BAO_BASE]
 
 
-def test_a_name_runs_its_entry_point_with_the_arguments_unchanged(tmp_path):
+def test_a_name_runs_its_entry_point_with_the_arguments_unchanged(recording_stub):
     # `run <name>` runs the entry point `bao-<name>`, and every argument reaches it as typed, `-v` and `-q`
     # included: `run` takes none of them for itself.
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
 
-    result = run_script("validate", "--flag", "-v", "-vv", "-q", "--quiet", "a b", path=path)
+    result = run_script("validate", "--flag", "-v", "-vv", "-q", "--quiet", "a b", path=uv.environ["PATH"])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uv_runs(calls, BAO_BASE) == [(BAO_BASE, ["bao-validate", "--flag", "-v", "-vv", "-q", "--quiet", "a b"])]
+    assert uv_runs(uv, BAO_BASE) == [(BAO_BASE, ["bao-validate", "--flag", "-v", "-vv", "-q", "--quiet", "a b"])]
 
 
 @pytest.mark.parametrize(
     ("verbosity", "flags"),
     [("-1", ["-qq", "--no-progress"]), ("0", ["-qq"]), ("1", ["-q"]), ("2", []), ("3", ["--verbose"])],
 )
-def test_uv_is_as_quiet_as_the_verbosity_asks(tmp_path, verbosity, flags):
+def test_uv_is_as_quiet_as_the_verbosity_asks(recording_stub, verbosity, flags):
     # BAO_BASE_VERBOSITY sets how much uv says: nothing at 0 and below, more as it rises.
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
 
-    result = run_script("validate", path=path, env={"BAO_BASE_VERBOSITY": verbosity})
+    result = run_script("validate", path=uv.environ["PATH"], env={"BAO_BASE_VERBOSITY": verbosity})
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uv_flags(calls) == [flags]
+    assert uv_flags(uv) == [flags]
 
 
 def test_run_starts_the_tool_unbuffered(tmp_path):
@@ -143,24 +126,24 @@ def test_run_starts_the_tool_unbuffered(tmp_path):
     assert seen.read_text() == "1"
 
 
-def test_run_slither_runs_its_runner_in_bao_bases_root_environment(tmp_path):
+def test_run_slither_runs_its_runner_in_bao_bases_root_environment(tmp_path, recording_stub):
     # `run slither` runs bao-base's slither runner in bao-base's one environment, so the slither it calls is
     # that environment's. Run from a folder of the test's own: the repository slither analyses is the one it
     # is run in.
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
     work = tmp_path / "work"
     work.mkdir()
 
-    result = run_script("slither", path=path, cwd=work)
+    result = run_script("slither", path=uv.environ["PATH"], cwd=work)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uv_runs(calls, work) == [(BAO_BASE, ["bao-slither"])]
+    assert uv_runs(uv, work) == [(BAO_BASE, ["bao-slither"])]
 
 
-def test_bin_ruff_runs_the_ruff_of_bao_bases_environment(tmp_path):
+def test_bin_ruff_runs_the_ruff_of_bao_bases_environment(tmp_path, recording_stub):
     # The editor runs bin/ruff as its ruff, from the repository it has open, with none of `run`'s settings:
     # bin/ruff runs the ruff of bao-base's environment, whose pyproject.toml holds ruff's version and settings.
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
     work = tmp_path / "work"
     work.mkdir()
     editor = {name: value for name, value in os.environ.items() if not name.startswith("BAO_BASE_")}
@@ -170,11 +153,11 @@ def test_bin_ruff_runs_the_ruff_of_bao_bases_environment(tmp_path):
         cwd=work,
         capture_output=True,
         text=True,
-        env={**editor, "PATH": path},
+        env={**editor, "PATH": uv.environ["PATH"]},
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uv_runs(calls, work) == [(BAO_BASE, ["ruff", "--version"])]
+    assert uv_runs(uv, work) == [(BAO_BASE, ["ruff", "--version"])]
 
 
 def test_run_without_uv_on_the_path_stops_and_names_uv():
@@ -258,7 +241,7 @@ def test_a_script_sees_one_uv_cache_wherever_its_children_run(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_name_runs_its_entry_point_though_bin_holds_a_bash_file_of_that_name(tmp_path):
+def test_a_name_runs_its_entry_point_though_bin_holds_a_bash_file_of_that_name(tmp_path, recording_stub):
     # Every name runs its entry point, `bao-<name>`: a bash file of that name in bin/ is not run in its place. The
     # starter is a copy, with the package it logs with, in a folder whose bin/ holds a bash file of the test's own.
     root = tmp_path / "bao-base"
@@ -269,12 +252,12 @@ def test_a_name_runs_its_entry_point_though_bin_holds_a_bash_file_of_that_name(t
     bash_file = root / "bin" / "tool"
     bash_file.write_text(f'#!/usr/bin/env bash\ntouch "{ran}"\n')
     bash_file.chmod(0o755)
-    path, calls = stub_uv(tmp_path)
+    uv = recording_stub("uv")
 
-    result = run_script("tool", path=path, cwd=tmp_path, run=root / "run")
+    result = run_script("tool", path=uv.environ["PATH"], cwd=tmp_path, run=root / "run")
 
     assert not ran.exists(), result.stdout + result.stderr
-    assert uv_runs(calls, tmp_path) == [(root.resolve(), ["bao-tool"])], result.stdout + result.stderr
+    assert uv_runs(uv, tmp_path) == [(root.resolve(), ["bao-tool"])], result.stdout + result.stderr
     assert result.returncode == 0, result.stdout + result.stderr
 
 

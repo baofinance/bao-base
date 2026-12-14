@@ -39,20 +39,25 @@ def logged(capsys):
 
 
 # A stand-in for a command a tool runs. It runs under this interpreter by its absolute path, so it never finds itself
-# on PATH, and appends each call's arguments to its record as one JSON line.
+# on PATH. It appends each call's arguments to its record as one JSON line, writes the text it was made with on each
+# stream, and exits with the status it was made with.
 _RECORDING_STUB = """#!{python}
 import json, sys
 with open({record!r}, "a") as record:
     record.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.stdout.write({stdout!r})
+sys.stderr.write({stderr!r})
 sys.exit({exit_code})
 """
 
 
 class RecordingStub:
-    """A command first on `environ`'s PATH that records the arguments of each call to it."""
+    """A command first on `environ`'s PATH that records the arguments of each call to it. It is in `folder` with every
+    other stub the test made, so each stub's `environ` finds them all."""
 
-    def __init__(self, environ: dict[str, str], record: Path):
+    def __init__(self, environ: dict[str, str], folder: Path, record: Path):
         self.environ = environ
+        self.folder = folder
         self._record = record
 
     def calls(self) -> list[list[str]]:
@@ -64,16 +69,21 @@ class RecordingStub:
 
 @pytest.fixture
 def recording_stub(tmp_path):
-    """Makes a stub of the command `name` that exits with `exit_code`: `recording_stub("solhint", exit_code=1)`."""
+    """Makes a stub of the command `name` that writes `stdout` and `stderr` and exits with `exit_code`:
+    `recording_stub("solhint", exit_code=1)`."""
+    folder = tmp_path / "recording-stubs"
+    folder.mkdir()
 
-    def make(name: str, exit_code: int = 0) -> RecordingStub:
-        folder = tmp_path / f"stub-{name}"
-        folder.mkdir()
-        record = folder / "calls.jsonl"
+    def make(name: str, exit_code: int = 0, stdout: str = "", stderr: str = "") -> RecordingStub:
+        record = folder / f"{name}.jsonl"
         command = folder / name
-        command.write_text(_RECORDING_STUB.format(python=sys.executable, record=str(record), exit_code=exit_code))
+        command.write_text(
+            _RECORDING_STUB.format(
+                python=sys.executable, record=str(record), stdout=stdout, stderr=stderr, exit_code=exit_code
+            )
+        )
         command.chmod(0o755)
-        return RecordingStub({**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}, record)
+        return RecordingStub({**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}, folder, record)
 
     return make
 
