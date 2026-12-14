@@ -29,7 +29,7 @@ from pathlib import Path
 
 from bao_base import BAO_BASE, log, ratchet
 
-LOGGER = logging.getLogger("bao_base.regression_of")
+LOGGER = logging.getLogger(__name__)
 
 
 @log.entry_point

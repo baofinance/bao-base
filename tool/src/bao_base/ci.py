@@ -19,7 +19,7 @@ from pathlib import Path
 
 from bao_base import log
 
-LOGGER = logging.getLogger("bao_base.ci")
+LOGGER = logging.getLogger(__name__)
 
 MARKER = "# ci-execute-next-line"
 

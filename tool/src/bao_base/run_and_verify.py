@@ -37,7 +37,9 @@ its check writes its received file, so one run leaves every file to review. The 
 
 from __future__ import annotations
 
+import argparse
 import json
+import logging
 import shlex
 import sys
 from collections.abc import Sequence
@@ -45,11 +47,13 @@ from pathlib import Path
 
 from bao_base import bao_base_run, batch_execution, forge_test_runs, log, run_batch, run_script, script_deploy
 
+LOGGER = logging.getLogger(__name__)
+
 # What a check's section says before its command runs
 ALWAYS = "Always run: a check reads the node and changes nothing."
 
 # How the summary marks a step's result: done, failed, or waiting on what the run does not do
-PASSED, FAILED, WAITING = "✅", "❌", "⏸"
+PASSED, FAILED, WAITING = log.PASSED_MARK, log.FAILED_MARK, "⏸"
 
 
 def _executed(file: Path, after: int, node: str, local: bool) -> tuple[int | None, str]:
@@ -87,31 +91,33 @@ def _executed(file: Path, after: int, node: str, local: bool) -> tuple[int | Non
 
 
 def _section(title: str, *lines: str) -> None:
-    """Print the heading of a step's section, `title`, and `lines` under it."""
-    rule = "-" * 54
-    print("", rule, f"  {title}", rule, *(f"  {line}" for line in lines), sep="\n", file=sys.stderr, flush=True)
+    """Say the heading of a step's section, `title`, with `lines` under it."""
+    LOGGER.info("\n".join([title, *lines]))
 
 
 def _result(summary: list[str], title: str, mark: str, result: str) -> None:
-    """Print a step's result at the end of its section, and add it to `summary`, marked as it went."""
-    print(f"  Result: {result}", file=sys.stderr, flush=True)
+    """Say a step's result at the end of its section, and add it to `summary`, marked as it went."""
+    LOGGER.info(f"Result: {result}")
     summary.append(f"{mark} {title}: {result}")
 
 
 def _checked(summary: list[str], title: str, verified: forge_test_runs.Verified) -> bool:
-    """A check's result, from its run, printed and added to `summary`, each step that acts on a failure under it:
+    """A check's result, from its run, said and added to `summary`, each step that acts on a failure under it:
     whether it failed."""
     passed = verified.status == 0
     _result(summary, title, PASSED if passed else FAILED, "passed" if passed else "failed, as printed above")
-    summary.extend(f"   {step}" for step in verified.next_steps)
+    summary.extend(f"  {step}" for step in verified.next_steps)
     return not passed
 
 
-def _summarize(script: str, where: str, lines: list[str]) -> None:
-    """Print the summary that ends a run of `script` on `where`: `lines`, each step's result and what follows."""
-    rule = "=" * 54
-    heading = f"  RUN AND VERIFY: {script} on {where}"
-    print("", rule, heading, *(f"  {line}" for line in lines), rule, sep="\n", file=sys.stderr)
+def _end(script: str, where: str, lines: list[str], failed: bool) -> int:
+    """End a run of `script` on `where` with its summary, `lines`, each step's result and what follows: the exit status
+    0, or, when a step `failed`, the summary raised as the run's Failure."""
+    summary = "\n".join([f"RUN AND VERIFY: {script} on {where}", *lines])
+    if failed:
+        raise log.Failure(summary)
+    LOGGER.info(summary)
+    return 0
 
 
 @log.entry_point
@@ -119,21 +125,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     """`run-and-verify <Script> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] <forge
     arguments>`: the run's exit status. `argv` is by default the command line's arguments."""
     argv = sys.argv[1:] if argv is None else argv
-    usage = (
-        "❌ run-and-verify <Script> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] "
-        "<forge arguments>..."
+    parser = argparse.ArgumentParser(
+        prog="run-and-verify",
+        allow_abbrev=False,
+        description="A script's deploy, its batches and their checks, in order; any other argument goes to the checks.",
     )
-    if not argv or argv[0].startswith("-"):
-        sys.exit(usage)
-    script = argv[0]
-    values, flags, checked = forge_test_runs.front_options(
-        argv[1:], ("--salt", "--network", "--account"), ("--local", "--broadcast")
-    )
-    for required in ("--salt", "--network"):
-        if required not in values:
-            sys.exit(f"❌ {required} is required\n{usage}")
-    salt, network = values["--salt"], values["--network"]
-    local, broadcast = "--local" in flags, "--broadcast" in flags
+    parser.add_argument("script", help="the script's contract name, e.g. EmptyMarkets_SILVER_mainnet")
+    parser.add_argument("--salt", required=True, help="the salt prefix, e.g. harbor_v1")
+    parser.add_argument("--network", required=True, help="the network, e.g. mainnet")
+    parser.add_argument("--local", action="store_true", help="on the local node, forked from the network")
+    parser.add_argument("--broadcast", action="store_true", help="send: without it the deploy is a dry run")
+    parser.add_argument("--account", help="the keystore account that signs a network's deploy")
+    arguments, checked = parser.parse_known_args(argv)
+    script, salt, network = arguments.script, arguments.salt, arguments.network
+    local, broadcast = arguments.local, arguments.broadcast
     node = "local" if local else network
     where = "the local node" if local else network
     on = ["--local"] if local else []
@@ -142,7 +147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if local:
         forge = f" {shlex.join(checked)}" if checked else ""
         again = bao_base_run.typed(["run-and-verify", *options, "--broadcast"])
-        elsewhere.append(f"On {network}, the same: {again} --account {values.get('--account', '<name>')}{forge}")
+        elsewhere.append(f"On {network}, the same: {again} --account {arguments.account or '<name>'}{forge}")
 
     summary: list[str] = []
     title = f"run-script {script}"
@@ -150,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         *options,
         *on,
         *(["--broadcast"] if broadcast else []),
-        *(["--account", values["--account"]] if "--account" in values else []),
+        *(["--account", arguments.account] if arguments.account else []),
     ]
     command = f"Command: {bao_base_run.typed(['run-script', *deploy])}"
     found, how = script_deploy.deployed(script, network, local)
@@ -176,13 +181,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 WAITING,
                 f"a dry run, which deploys nothing, so nothing to check; batches saved for review: {len(saved)}",
             )
-            _summarize(script, where, [*summary, *elsewhere])
-            return 0
+            return _end(script, where, [*summary, *elsewhere], failed=False)
         landed, landed_how = script_deploy.deployed(script, network, local)
         if landed is None:
             _result(summary, title, FAILED, f"{where} does not hold it after the run: {landed_how}")
-            _summarize(script, where, [*summary, *elsewhere])
-            return 1
+            return _end(script, where, [*summary, *elsewhere], failed=True)
         deployed_at = landed.block
         if landed.record is None:
             result = f"deployed, sending no transaction, its batches built at block {deployed_at}"
@@ -244,5 +247,4 @@ def main(argv: Sequence[str] | None = None) -> int:
         failed = _checked(summary, title, forge_test_runs.verify_batch(check)) or failed
         after = block
 
-    _summarize(script, where, [*summary, *elsewhere])
-    return 1 if failed else 0
+    return _end(script, where, [*summary, *elsewhere], failed)

@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from bao_base import anvil_fork, bao_base_run, log
+
+LOGGER = logging.getLogger(__name__)
 
 RPC = "local"
 
@@ -59,14 +61,14 @@ class Batch:
 def read_batch(path: Path) -> Batch:
     """The batch a Safe Transaction Builder file holds. A file that is not there, or holds no call, stops the run."""
     if not path.is_file():
-        sys.exit(f"❌ {path}: no such file")
+        raise log.Failure(f"{path}: no such file")
     content = json.loads(path.read_text())
     calls = tuple(
         Call(to=transaction["to"], data=transaction["data"], value=transaction.get("value", "0"))
         for transaction in content["transactions"]
     )
     if not calls:
-        sys.exit(f"❌ {path} holds no calls")
+        raise log.Failure(f"{path} holds no calls")
     return Batch(
         path=path,
         description=content.get("meta", {}).get("description", "-"),
@@ -103,7 +105,7 @@ def _ask(arguments: list[str]) -> str:
     """What `cast <arguments>` printed for the node. A cast that fails stops the run, with cast's own error."""
     done = subprocess.run(["cast", *arguments, "--rpc-url", RPC], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
+        raise log.Failure(f"cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return done.stdout.strip()
 
 
@@ -112,18 +114,11 @@ def _rpc(method: str, *parameters: str) -> object:
     return json.loads(_ask(["rpc", method, *parameters]))
 
 
-class _ArgumentParser(argparse.ArgumentParser):
-    """argparse that fails as the rest of run-batch does: one ❌ line, exit 1."""
-
-    def error(self, message: str) -> None:  # type: ignore[override]
-        sys.exit(f"❌ {message}")
-
-
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
     """Execute the batch file `argv`, by default the command line's arguments, names on the local node, and return
     the exit status: 0 when the batch landed whole."""
-    parser = _ArgumentParser(
+    parser = argparse.ArgumentParser(
         prog="run-batch",
         description="Execute a Safe batch file as its signer would, in one block: on the local node, with --local.",
     )
@@ -135,8 +130,8 @@ def main(argv: list[str] | None = None) -> int:
 
     batch = read_batch(arguments.file)
     if not arguments.local:
-        sys.exit(
-            f"❌ on {arguments.network} the Safe's signers execute the batch, from {batch.path} loaded in the Safe app; "
+        raise log.Failure(
+            f"on {arguments.network} the Safe's signers execute the batch, from {batch.path} loaded in the Safe app; "
             "--local executes it on the local node"
         )
     return 0 if execute(arguments.file, arguments.network, arguments.signer) is not None else 1
@@ -144,25 +139,24 @@ def main(argv: list[str] | None = None) -> int:
 
 def execute(file: Path, network: str, signer: str | None) -> int | None:
     """Execute the batch file `file`, for `network`, on the local node as `signer`, or as owner() of its first call's
-    target when that is None, and return the block it landed in whole; None when nothing of it is applied. A refusal
-    stops the process."""
+    target when that is None, and return the block it landed in whole; None when nothing of it is applied, which is
+    logged as an error. A refusal raises a Failure."""
     batch = read_batch(file)
     chain_id = _ask(["chain-id"])
     if chain_id != batch.chain_id:
-        sys.exit(f"❌ {batch.path} is for chain {batch.chain_id}, and the local node is chain {chain_id}")
+        raise log.Failure(f"{batch.path} is for chain {batch.chain_id}, and the local node is chain {chain_id}")
     deployments = Path("deployments")
     refusal = anvil_fork.local_state_refusal(deployments / "local" / network, deployments / network)
     if refusal is not None:
-        sys.exit(refusal)
+        raise log.Failure(refusal)
     interval = _rpc("anvil_getIntervalMining")
     if interval:
-        sys.exit(
-            f"❌ the local node mines a block every {interval} seconds (anvil_getIntervalMining): a batch is mined into "
+        raise log.Failure(
+            f"the local node mines a block every {interval} seconds (anvil_getIntervalMining): a batch is mined into "
             "one block only on a node that mines when told to"
         )
     automine = _rpc("anvil_getAutomine") is True
     anvil_fork.stamp_blocks_apart(RPC)
-    rule = "=" * 54
     if signer is None:
         first = batch.calls[0].to
         done = subprocess.run(
@@ -172,18 +166,24 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
             check=False,
         )
         if done.returncode != 0:
-            sys.exit(
-                f"❌ {first}, the first call's target in {batch.path}, did not answer owner(): "
-                f"{done.stderr.strip()}\n   --from <address> names the batch's signer"
+            raise log.Failure(
+                f"{first}, the first call's target in {batch.path}, did not answer owner(): "
+                f"{done.stderr.strip()}\n--from <address> names the batch's signer"
             )
         signer = done.stdout.strip()
 
     count = len(batch.calls)
-    print(rule, f"  RUN BATCH: {batch.path}", rule, sep="\n", file=sys.stderr)
-    print(f"  Description: {batch.description}", file=sys.stderr)
-    print(f"  Chain ID:    {batch.chain_id}", file=sys.stderr)
-    print(f"  Signer:      {signer}", file=sys.stderr)
-    print(f"  Calls:       {count}", file=sys.stderr)
+    LOGGER.info(
+        "\n".join(
+            [
+                f"RUN BATCH: {batch.path}",
+                f"Description: {batch.description}",
+                f"Chain ID:    {batch.chain_id}",
+                f"Signer:      {signer}",
+                f"Calls:       {count}",
+            ]
+        )
+    )
 
     # Each call is sent without waiting for the one before it and the block is mined once, so the node estimates each
     # call on the state the earlier ones leave. What did not land whole is undone to the snapshot.
@@ -200,7 +200,7 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
                 failure = f"call {number} of {count}, to {call.to}, was refused: {done.stderr.strip()}"
                 break
             transactions.append(done.stdout.strip())
-            print(f"  [{number}/{count}] {call.to} {call.data[:10]} sent", file=sys.stderr)
+            LOGGER.info(f"[{number}/{count}] {call.to} {call.data[:10]} sent")
         if failure is None:
             _rpc("evm_mine")
             block = int(_ask(["block-number"]))
@@ -217,19 +217,22 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
             _rpc("anvil_dropAllTransactions")
             reverted = _rpc("evm_revert", str(snapshot))
             if reverted is not True:
-                sys.exit(f"❌ {failure}\n❌ evm_revert {snapshot} answered {json.dumps(reverted)}")
+                raise log.Failure(f"{failure}\nevm_revert {snapshot} answered {json.dumps(reverted)}")
     finally:
         _rpc("evm_setAutomine", json.dumps(automine))
 
     if failure is not None:
-        print(f"  FAILED: {failure}", file=sys.stderr)
-        print(f"  Nothing of the batch is applied: the node is back at block {before}.", file=sys.stderr)
-        print(rule, file=sys.stderr)
+        LOGGER.error(f"{failure}\nNothing of the batch is applied: the node is back at block {before}.")
         return None
     calls = "1 call" if count == 1 else f"{count} calls"
-    print(f"  COMPLETE: block {block} holds the batch's {calls}", file=sys.stderr)
-    print(f"  Transactions: {','.join(transactions)}", file=sys.stderr)
     check = ["verify-batch", str(batch.path), "--network", network, "--local", "--block", str(block)]
-    print(f"  Its check:    {bao_base_run.typed(check)}", file=sys.stderr)
-    print(rule, file=sys.stderr)
+    LOGGER.info(
+        "\n".join(
+            [
+                f"COMPLETE: block {block} holds the batch's {calls}",
+                f"Transactions: {','.join(transactions)}",
+                f"Its check:    {bao_base_run.typed(check)}",
+            ]
+        )
+    )
     return block

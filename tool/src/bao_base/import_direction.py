@@ -8,13 +8,14 @@ are free to change, and would compile test code into every repository that build
 `import-direction`, run in a repository's root, reads every `.sol` file under `src/` and `script/` and resolves each
 import as the compiler does: an import starting with `./` or `../` from the importing file's folder; otherwise by the
 remapping with the longest prefix it starts with, from `forge remappings`; otherwise from the root. An import whose path
-has a folder named `test` is named, by file, line, the import as written and the path it resolves to, and the command
-fails. `deprecated/` is not read: forge builds nothing there.
+has a folder named `test` is a problem of the check, named by file, line, the import as written and the path it
+resolves to, and the command fails. `deprecated/` is not read: forge builds nothing there.
 
 Comments are removed before imports are read, so an import in a comment is not one. A remapping limited to a context
-(`context:prefix=target`) is refused, naming it: none of bao-base's repositories has one.
+(`context:prefix=target`) stops the run, naming it: none of bao-base's repositories has one.
 
-`parse_remappings` and `violations` decide without running anything; `main` runs `forge remappings`.
+`parse_remappings` and `violations` decide without running anything; `check` runs `forge remappings`, and validate
+runs it with its other checks.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from bao_base import log
+from bao_base.checks import Check, report
 from bao_base.solidity_source import without_comments
 
 # The folders whose imports are read, in the order they are reported.
@@ -68,9 +70,9 @@ def parse_remappings(text: str) -> list[Remapping]:
             continue
         prefix, separator, target = line.partition("=")
         if not separator:
-            raise ValueError(f"not a remapping: {line}")
+            raise log.Failure(f"not a remapping: {line}")
         if ":" in prefix:
-            raise ValueError(f"a remapping limited to a context, which import-direction does not read: {line}")
+            raise log.Failure(f"a remapping limited to a context, which import-direction does not read: {line}")
         remappings.append(Remapping(prefix, target))
     return remappings
 
@@ -105,29 +107,35 @@ def violations(root: Path, remappings: list[Remapping]) -> list[Violation]:
     return found
 
 
+def check(root: Path) -> Check:
+    """The check that no file under `src/` or `script/` of the repository at `root` imports from a test folder, with
+    each import that does as a problem. It runs `forge remappings` in `root`; a forge that fails stops the run."""
+    done = subprocess.run(["forge", "remappings"], cwd=root, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise log.Failure("\n".join([f"forge remappings exited {done.returncode}", *done.stderr.splitlines()]))
+    return Check(
+        name=f"src/ and script/ import nothing from a {TEST_FOLDER}/ folder",
+        why=f"imports run one way: {TEST_FOLDER}/ imports script/ and src/, and script/ imports src/",
+        cost=(
+            f"deploy code that imports from a {TEST_FOLDER}/ folder depends on code tests are free to change, and "
+            "compiles test code into every repository that builds it"
+        ),
+        problems=[
+            f'{violation.file}:{violation.line}: imports "{violation.imported}", which is {violation.resolved}, '
+            f"in a {TEST_FOLDER}/ folder"
+            for violation in violations(root, parse_remappings(done.stdout))
+        ],
+    )
+
+
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    """Name each import from `src/` or `script/` into a test folder, in the repository the command is run in.
-    `argv` is by default the command line's arguments."""
+    """Report the check of the repository the command is run in. `argv` is by default the command line's
+    arguments."""
     argparse.ArgumentParser(
         prog="import-direction", description="name each import from src/ or script/ into a test/ folder"
     ).parse_args(argv)
-    root = Path.cwd()
-    output = subprocess.run(["forge", "remappings"], cwd=root, check=True, stdout=subprocess.PIPE, text=True).stdout
-    found = violations(root, parse_remappings(output))
-    for violation in found:
-        print(
-            f' ✘  {violation.file}:{violation.line}: imports "{violation.imported}", which is {violation.resolved}, '
-            f"in a {TEST_FOLDER}/ folder"
-        )
-    if found:
-        print()
-        print(
-            "ERROR: imports run one way: test/ imports script/ and src/, and script/ imports src/. "
-            "Nothing in src/ or script/ imports from a test/ folder."
-        )
-        return 1
-    print("SUCCESS: (src/ and script/ import nothing from a test/ folder)")
+    report([check(Path.cwd())])
     return 0
 
 

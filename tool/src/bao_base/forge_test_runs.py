@@ -141,7 +141,9 @@ report would be partial.
 
 from __future__ import annotations
 
+import argparse
 import json
+import logging
 import os
 import re
 import shlex
@@ -155,6 +157,8 @@ from pathlib import Path
 
 from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, log, script_deploy
 from bao_base.provider_failures import reads_as_the_providers
+
+LOGGER = logging.getLogger(__name__)
 
 # where the test run has forge write each test's result, and where the gas run builds, which gas_usd
 # reads each contract's ABI from
@@ -312,12 +316,13 @@ def _some(count: int, noun: str) -> str:
 
 
 def _say(heading: str, failures: Mapping[str, Mapping[str, str]]) -> None:
-    """Print `heading` and a line per failed test in `failures`: its suite, its name and its reason's first line."""
-    print(heading, file=sys.stderr)
-    for suite, tests in failures.items():
-        for test, reason in tests.items():
-            print(f"  {suite} {test}: {reason.splitlines()[0] if reason else ''}", file=sys.stderr)
-    sys.stderr.flush()
+    """Say `heading` and a line per failed test in `failures`: its suite, its name and its reason's first line."""
+    lines = [
+        f"{suite} {test}: {reason.splitlines()[0] if reason else ''}"
+        for suite, tests in failures.items()
+        for test, reason in tests.items()
+    ]
+    LOGGER.info("\n".join([heading, *lines]))
 
 
 def main(run: str, arguments: Sequence[str]) -> int:
@@ -339,7 +344,7 @@ def main(run: str, arguments: Sequence[str]) -> int:
     try:
         if run == "test":
             return _with_a_rerun(forge, Path(_TEST_RESULTS), lambda call: _plain(call, environ))
-        print("+ " + shlex.join(forge), file=sys.stderr, flush=True)
+        LOGGER.info("+ " + shlex.join(forge))
         return subprocess.run(forge, env=environ, check=False).returncode
     finally:
         if logs_root is not None:
@@ -354,13 +359,13 @@ def _plain(forge: list[str], environ: Mapping[str, str]) -> int:
 def _with_a_rerun(forge: list[str], results: Path, launch: Callable[[list[str]], int]) -> int:
     """Run `forge` through `launch`, and once more the suites it failed when the provider caused every failure;
     the last run's exit status. forge writes each test's result to `results`, which a run removes first."""
-    print("+ " + shlex.join(forge), file=sys.stderr, flush=True)
+    LOGGER.info("+ " + shlex.join(forge))
     results.unlink(missing_ok=True)
     status = launch(forge)
     if status == 0:
         return status
     if not results.is_file():
-        print("no results file; nothing re-run", file=sys.stderr, flush=True)
+        LOGGER.info("no results file; nothing re-run")
         return status
     failures = _failures(results)
     providers = {
@@ -380,20 +385,20 @@ def _with_a_rerun(forge: list[str], results: Path, launch: Callable[[list[str]],
         return status
     if providers:
         summary = f"the provider failed {_some(_count(providers), 'test')} in {_some(len(providers), 'suite')}"
-        print(f"{summary}; re-running them once", file=sys.stderr, flush=True)
+        LOGGER.info(f"{summary}; re-running them once")
         # the suites by their contract names, which is what --match-contract matches
         names = "|".join(re.escape(suite.rsplit(":", 1)[-1]) for suite in providers)
         rerun = [*forge, "--match-contract", f"^({names})$"]
-        print("+ " + shlex.join(rerun), file=sys.stderr, flush=True)
+        LOGGER.info("+ " + shlex.join(rerun))
         results.unlink(missing_ok=True)
         status = launch(rerun)
         _say(f"{summary}; re-run once:", providers)
         if not results.is_file():
-            print("re-run: no results file", file=sys.stderr, flush=True)
+            LOGGER.info("re-run: no results file")
         elif still := _failures(results):
             _say(f"re-run: {_count(still)} still failed:", still)
         else:
-            print("re-run: all passed", file=sys.stderr, flush=True)
+            LOGGER.info("re-run: all passed")
     return status
 
 
@@ -411,23 +416,11 @@ def _tests_ran(results: Path) -> int:
     return sum(len(body["test_results"]) for body in json.loads(results.read_text()).values())
 
 
-def front_options(
-    arguments: Sequence[str], valued: Sequence[str], flags: Sequence[str]
-) -> tuple[dict[str, str], set[str], list[str]]:
-    """The options at the front of `arguments`: the last value given to each of `valued`, each of `flags` given, and
-    the arguments after them, which are forge's."""
-    values: dict[str, str] = {}
-    given: set[str] = set()
-    rest = list(arguments)
-    while rest and (rest[0] in valued or rest[0] in flags):
-        option = rest.pop(0)
-        if option in flags:
-            given.add(option)
-            continue
-        if not rest:
-            sys.exit(f"❌ {option} takes a value")
-        values[option] = rest.pop(0)
-    return values, given, rest
+def _block_number(text: str) -> int:
+    """The block number `text`, the value given to --block, is: digits alone."""
+    if not re.fullmatch(r"[0-9]+", text):
+        raise argparse.ArgumentTypeError(f"takes a block number, not '{text}'")
+    return int(text)
 
 
 def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
@@ -439,11 +432,11 @@ def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
     folder = Path("deployments") / "local" / network if local else Path("deployments") / network
     state = folder / f"{salt}.state.json"
     if not state.is_file():
-        sys.exit(f"❌ {state}: no such file")
+        raise log.Failure(f"{state}: no such file")
     if local:
         refusal = anvil_fork.local_state_refusal(folder, Path("deployments") / network)
         if refusal is not None:
-            sys.exit(refusal)
+            raise log.Failure(refusal)
     files = [state]
     bao_base = Path("lib") / "bao-base" / "deployments" / network / "state.json"
     if bao_base.is_file():
@@ -471,8 +464,8 @@ def _verify(
     checks = folder / "checks"
     # a folder an earlier run left would be read as this run's
     shutil.rmtree(checks, ignore_errors=True)
-    print(f"  listing:    {listing}, from {', '.join(map(str, state_files))}", file=sys.stderr, flush=True)
-    print(f"  readings:   {checks}", file=sys.stderr, flush=True)
+    LOGGER.info(f"listing:    {listing}, from {', '.join(map(str, state_files))}")
+    LOGGER.info(f"readings:   {checks}")
     environ = {**environ, "FOUNDRY_TEST": str(CHECKS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
     results = folder / "results.json"
     forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
@@ -483,9 +476,8 @@ def _verify(
     if status != 0:
         return Verified(status, approval.next_steps)
     if _tests_ran(results) == 0:
-        print(f"❌ forge ran no test of {contract} in {CHECKS}/: nothing was checked", file=sys.stderr, flush=True)
         step = f"write: {contract}, a contract with a test, in {CHECKS}/"
-        print(f"  {step}", file=sys.stderr, flush=True)
+        LOGGER.error(f"forge ran no test of {contract} in {CHECKS}/: nothing was checked\n{step}")
         return Verified(1, [step])
     return approval
 
@@ -511,7 +503,7 @@ def _approve(
     ran = json.loads(results.read_text()) if results.is_file() else {}
     suites = [key for key in ran if key.endswith(f":{contract}")]
     if not suites:
-        print(f"❌ forge's results name no source of {contract}: no approved file to compare with", file=sys.stderr)
+        LOGGER.error(f"forge's results name no source of {contract}: no approved file to compare with")
         return Verified(1, [])
     source = Path(suites[0].rsplit(":", 1)[0])
     kinds = {
@@ -525,7 +517,7 @@ def _approve(
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
         missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
         if missing:
-            print(f"❌ {check}: no {' or '.join(missing)}, which a check writes beside its readings", file=sys.stderr)
+            LOGGER.error(f"{check}: no {' or '.join(missing)}, which a check writes beside its readings")
             status = 1
             continue
         number, time = (check / "after-block.tsv").read_text().split()
@@ -546,55 +538,62 @@ def _approve(
                 views,
             )
         except check_approval.ApprovedFileRefused as refused:
-            print(f"❌ {refused}", file=sys.stderr)
             steps.append(f"fix: {refused.approved}")
-            print(f"  {steps[-1]}", file=sys.stderr)
+            LOGGER.error(f"{refused}\n{steps[-1]}")
             status = 1
             continue
         except check_approval.NoApprovedFile as unapproved:
-            print(f"❌ {check}: no approved file {approved}; this run's is {unapproved.received}", file=sys.stderr)
-            print(unapproved.diff, end="", file=sys.stderr)
             steps.append(f"approve, once reviewed: mv {unapproved.received} {approved}")
-            print(f"  {steps[-1]}", file=sys.stderr)
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{check}: no approved file {approved}; this run's is {unapproved.received}",
+                        *unapproved.diff.splitlines(),
+                        steps[-1],
+                    ]
+                )
+            )
             status = 1
         except check_approval.NotApproved as differs:
-            print(f"❌ {check}: not as {approved} approves; this run's is {differs.received}", file=sys.stderr)
-            print(differs.diff, end="", file=sys.stderr)
             # the reviewer's own diff tool, as git is set to open it, on the files themselves
             steps.append(f"review: git difftool --no-index --no-prompt {differs.received} {approved}")
-            print(f"  {steps[-1]}", file=sys.stderr)
+            LOGGER.error(
+                "\n".join(
+                    [
+                        f"{check}: not as {approved} approves; this run's is {differs.received}",
+                        *differs.diff.splitlines(),
+                        steps[-1],
+                    ]
+                )
+            )
             status = 1
         else:
-            print(f"  approved:   {approved}", file=sys.stderr)
-        print(f"  ruled:      {ruled}", file=sys.stderr)
+            LOGGER.info(f"approved:   {approved}")
+        LOGGER.info(f"ruled:      {ruled}")
     return Verified(status, steps)
 
 
 def verify_script(argv: Sequence[str]) -> Verified:
     """`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] <forge
     arguments>`: the checks of the script's deploy, the contract `<Script>_Deploy`, read on the node at block n, the
-    one the deploy left the node at, or at its head, given the deploy's transactions (`script_deploy.deployed`). A node
-    that holds no deploy of the script stops the run. The run's exit status, with the step that acts on each failure
-    (`_verify`)."""
-    usage = (
-        "❌ verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] "
-        "<forge arguments>..."
-    )
-    if not argv or argv[0].startswith("-"):
-        sys.exit(usage)
-    script = argv[0]
-    values, flags, arguments = front_options(argv[1:], ("--salt", "--network", "--block", "--out"), ("--local",))
-    for required in ("--salt", "--network"):
-        if required not in values:
-            sys.exit(f"❌ {required} is required\n{usage}")
-    if "--block" in values and not re.fullmatch(r"[0-9]+", values["--block"]):
-        sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
-    node, state_files = _node_state(values["--network"], "--local" in flags, values["--salt"])
-    found, how = script_deploy.deployed(script, values["--network"], "--local" in flags)
+    one the deploy left the node at, or at its head, given the deploy's transactions (`script_deploy.deployed`). The
+    arguments it does not take are forge's, in their order. A node that holds no deploy of the script raises a
+    Failure. The run's exit status, with the step that acts on each failure (`_verify`)."""
+    parser = argparse.ArgumentParser(prog="verify-script", allow_abbrev=False)
+    parser.add_argument("script")
+    parser.add_argument("--salt", required=True)
+    parser.add_argument("--network", required=True)
+    parser.add_argument("--local", action="store_true")
+    parser.add_argument("--block", type=_block_number)
+    parser.add_argument("--out", type=Path)
+    given, arguments = parser.parse_known_args(argv)
+    script = given.script
+    node, state_files = _node_state(given.network, given.local, given.salt)
+    found, how = script_deploy.deployed(script, given.network, given.local)
     if found is None:
-        sys.exit(f"❌ {node} holds no deploy of {script}: {how}")
+        raise log.Failure(f"{node} holds no deploy of {script}: {how}")
     contract = f"{script}_Deploy"
-    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+    folder = given.out if given.out is not None else Path("tmp") / "verify" / contract
     folder.mkdir(parents=True, exist_ok=True)
     transactions = folder / "transactions.tsv"
     transactions.write_text("".join(f"{transaction}\n" for transaction in found.transactions))
@@ -604,84 +603,83 @@ def verify_script(argv: Sequence[str]) -> Verified:
         NODE_VARIABLE: node,
         TRANSACTIONS_VARIABLE: str(transactions),
     }
-    print(f"verify-script {script}: {contract}, read on {node}", file=sys.stderr, flush=True)
-    print(f"  deploy:     {how}", file=sys.stderr, flush=True)
-    count = _some(len(found.transactions), "transaction")
-    print(f"  transactions: {transactions}, {count}", file=sys.stderr, flush=True)
-    if "--block" in values:
-        environ[BLOCK_VARIABLE] = values["--block"]
-        print(f"  block:      {values['--block']}", file=sys.stderr, flush=True)
+    LOGGER.info(f"verify-script {script}: {contract}, read on {node}")
+    LOGGER.info(f"deploy:     {how}")
+    LOGGER.info(f"transactions: {transactions}, {_some(len(found.transactions), 'transaction')}")
+    if given.block is not None:
+        environ[BLOCK_VARIABLE] = str(given.block)
+        LOGGER.info(f"block:      {given.block}")
     else:
         # the check reads the node's head; a block the caller's environment names is not the deploy's
         environ.pop(BLOCK_VARIABLE, None)
     # the last batch the deploy's run saved, the one its transactions queued: a later dry run's are not the deploy's
     if found.saved:
         environ[BATCH_FILE_VARIABLE] = str(found.saved[-1])
-        print(f"  batch file: {found.saved[-1]}", file=sys.stderr, flush=True)
+        LOGGER.info(f"batch file: {found.saved[-1]}")
     else:
-        print("  batch file: none: the deploy's run saved none", file=sys.stderr, flush=True)
+        LOGGER.info("batch file: none: the deploy's run saved none")
     return _verify(contract, environ, folder, state_files, arguments, {})
 
 
 def verify_batch(argv: Sequence[str]) -> Verified:
     """`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>`: the checks
-    of the batch, the contract `<Script>_Batch`, read on the node just after its execution in block `<n>`. The run's
-    exit status, with the step that acts on each failure (`_verify`)."""
-    usage = "❌ verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>..."
-    if not argv or argv[0].startswith("-"):
-        sys.exit(usage)
-    file = Path(argv[0])
-    values, flags, arguments = front_options(argv[1:], ("--network", "--block", "--out"), ("--local",))
-    for required in ("--network", "--block"):
-        if required not in values:
-            sys.exit(f"❌ {required} is required\n{usage}")
-    if not re.fullmatch(r"[0-9]+", values["--block"]):
-        sys.exit(f"❌ --block takes a block number, not '{values['--block']}'")
-    block = int(values["--block"])
+    of the batch, the contract `<Script>_Batch`, read on the node just after its execution in block `<n>`. The
+    arguments it does not take are forge's, in their order. A file or a block that holds no such batch raises a
+    Failure. The run's exit status, with the step that acts on each failure (`_verify`)."""
+    parser = argparse.ArgumentParser(prog="verify-batch", allow_abbrev=False)
+    parser.add_argument("file", type=Path)
+    parser.add_argument("--network", required=True)
+    parser.add_argument("--local", action="store_true")
+    parser.add_argument("--block", required=True, type=_block_number)
+    parser.add_argument("--out", type=Path)
+    given, arguments = parser.parse_known_args(argv)
+    file, block = given.file, given.block
     if not file.is_file():
-        sys.exit(f"❌ {file}: no such file")
+        raise log.Failure(f"{file}: no such file")
     script = batch_execution.script_of(file)
     if script is None:
-        sys.exit(f"❌ {file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json")
+        raise log.Failure(
+            f"{file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json"
+        )
     content = json.loads(file.read_text())
     salt = content.get("meta", {}).get("name")
     if not salt:
-        sys.exit(f"❌ {file} names no salt in meta.name")
-    node, state_files = _node_state(values["--network"], "--local" in flags, salt)
+        raise log.Failure(f"{file} names no salt in meta.name")
+    node, state_files = _node_state(given.network, given.local, salt)
     contract = f"{script}_Batch"
     calls = batch_execution.batch_calls(content)
-    print(f"verify-batch {file}: {contract}, read on {node} at block {block}", file=sys.stderr, flush=True)
+    LOGGER.info(f"verify-batch {file}: {contract}, read on {node} at block {block}")
     transactions = batch_execution.block_transactions(node, block)
     executed = batch_execution.execution(transactions, calls)
     if executed is None:
-        sys.exit(
-            f"❌ block {block} on {node} holds no execution of {file}'s {_some(len(calls), 'call')}: it holds "
+        raise log.Failure(
+            f"block {block} on {node} holds no execution of {file}'s {_some(len(calls), 'call')}: it holds "
             f"{_some(len(transactions), 'transaction')}, none of them the Safe's execution of those calls, and not "
             "exactly those calls from one sender"
         )
     receipts = [batch_execution.receipt(node, transaction) for transaction in executed]
     for transaction, receipt in zip(executed, receipts):
         if receipt["status"] != "0x1":
-            sys.exit(f"❌ transaction {transaction}, of the batch's execution in block {block}, reverted")
-    print(f"  execution:  {', '.join(executed)}", file=sys.stderr, flush=True)
+            raise log.Failure(f"transaction {transaction}, of the batch's execution in block {block}, reverted")
+    LOGGER.info(f"execution:  {', '.join(executed)}")
     hashes = [transaction["hash"] for transaction in transactions]
     following = hashes[hashes.index(executed[-1]) + 1 :]
     if following:
-        print(f"  following:  {following[0]}", file=sys.stderr, flush=True)
+        LOGGER.info(f"following:  {following[0]}")
     else:
-        print(f"  following:  none, the execution ends block {block}", file=sys.stderr, flush=True)
-    folder = Path(values["--out"]) if "--out" in values else Path("tmp") / "verify" / contract
+        LOGGER.info(f"following:  none, the execution ends block {block}")
+    folder = given.out if given.out is not None else Path("tmp") / "verify" / contract
     folder.mkdir(parents=True, exist_ok=True)
     transactions = folder / "transactions.tsv"
     transactions.write_text("".join(f"{transaction}\n" for transaction in executed))
     transfers = folder / "transfers.tsv"
     lines = batch_execution.transfers(receipts)
     transfers.write_text("".join(f"{line}\n" for line in lines))
-    print(f"  transfers:  {transfers}, {_some(len(lines), 'transfer')}", file=sys.stderr, flush=True)
+    LOGGER.info(f"transfers:  {transfers}, {_some(len(lines), 'transfer')}")
     role_updates = folder / "role-updates.tsv"
     updates = batch_execution.role_updates(receipts)
     role_updates.write_text("".join(f"{line}\n" for line in updates))
-    print(f"  role updates: {role_updates}, {_some(len(updates), 'role update')}", file=sys.stderr, flush=True)
+    LOGGER.info(f"role updates: {role_updates}, {_some(len(updates), 'role update')}")
     parties = folder / "parties.tsv"
     logged = [party for line in lines for party in line.split("\t")[1:3]] + [line.split("\t")[1] for line in updates]
     # the zero address a mint comes from or a burn goes to holds no entry worth reading

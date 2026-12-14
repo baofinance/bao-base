@@ -12,7 +12,7 @@ from pathlib import Path
 
 from bao_base import BAO_BASE, log
 
-LOGGER = logging.getLogger("bao_base.slither")
+LOGGER = logging.getLogger(__name__)
 
 # slither builds into folders of its own, emptied first, so a slither run leaves the developer's build alone.
 # crytic_compile runs `forge clean` before building, and `forge clean` removes BOTH the out and the cache

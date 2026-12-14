@@ -5,8 +5,8 @@ A deploy initializes a proxy in the transaction that creates it, so nobody else 
 Unless the upgrade calls it in its own transaction, it is open from the moment it is installed, and it runs once for
 whoever calls it first. So a reinitializer checks its caller.
 
-`reinitializer-access`, run in a repository's root, reads every `.sol` file under `src/` and names each function whose
-header has the `reinitializer` modifier and no access check, by file, line and name, and fails if there is one. An
+`reinitializer-access`, run in a repository's root, reads every `.sol` file under `src/`. Each function whose header
+has the `reinitializer` modifier and no access check is a problem of the check, named by file, line and name. An
 access check is a modifier whose name starts with `only`: the convention of bao-base's ownership mixins, of Solady
 and of OpenZeppelin (`onlyOwner`, `onlyRoles(...)`). Three of OpenZeppelin's modifiers start with `only` and check
 something other than the caller, so they are no access check: `onlyDelegated`, `onlyInitializing`, `onlyProxy`.
@@ -16,7 +16,7 @@ with no body. Comments are removed before headers are read. A check made in the 
 the rule asks for the modifier, which a reader of the header sees. `script/`, `test/` and `deprecated/` are not read:
 nothing there is deployed behind a proxy that users call.
 
-`violations` decides without running anything; `main` prints what it finds.
+`violations` decides; `check` gives the check that validate runs with its others, and `main` reports it alone.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bao_base import log
+from bao_base.checks import Check, report
 from bao_base.solidity_source import without_comments
 
 # The folder whose contracts are read.
@@ -75,25 +76,34 @@ def violations(root: Path) -> list[Violation]:
     return found
 
 
+def check(root: Path) -> Check:
+    """The check that every reinitializer under `root`'s `src/` carries an access check, with each that does not as a
+    problem."""
+    return Check(
+        name=f"every {REINITIALIZER} in {SOURCE_FOLDER}/ carries an access check",
+        why=(
+            f"a {REINITIALIZER} runs once, for whoever calls it first, and is open from the moment it is installed "
+            "unless its upgrade calls it in the same transaction"
+        ),
+        cost=(
+            "anyone can run it before the owner does, and set what it initializes; an access check is a modifier "
+            f"whose name starts with `only`, other than {', '.join(NOT_A_CALLER_CHECK)}, which do not check the caller"
+        ),
+        problems=[
+            f"{violation.file}:{violation.line}: {violation.function} is a {REINITIALIZER} with no access check"
+            for violation in violations(root)
+        ],
+    )
+
+
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    """Name each reinitializer with no access check, in the repository the command is run in. `argv` is by default
-    the command line's arguments."""
+    """Report the check of the repository the command is run in. `argv` is by default the command line's
+    arguments."""
     argparse.ArgumentParser(
         prog="reinitializer-access", description="name each reinitializer in src/ that has no access check"
     ).parse_args(argv)
-    found = violations(Path.cwd())
-    for violation in found:
-        print(f" ✘  {violation.file}:{violation.line}: {violation.function} is a {REINITIALIZER} with no access check")
-    if found:
-        print()
-        print(
-            f"ERROR: a {REINITIALIZER} runs once, for whoever calls it first. Each carries an access check: a "
-            f"modifier whose name starts with `only`, other than {', '.join(NOT_A_CALLER_CHECK)}, which do not "
-            "check the caller."
-        )
-        return 1
-    print(f"SUCCESS: (every {REINITIALIZER} in {SOURCE_FOLDER}/ carries an access check)")
+    report([check(Path.cwd())])
     return 0
 
 

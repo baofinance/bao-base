@@ -5,6 +5,7 @@ not check the caller.
 `violations` is asserted as a value, on repositories built in a temporary folder. The command is run in one.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -178,9 +179,12 @@ def test_only_src_is_read(tmp_path):
 
 
 def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess:
-    """Run reinitializer-access in a repository holding `files`."""
+    """Run reinitializer-access in a repository holding `files`. Its report is read as wide as its lines run, so
+    none is wrapped."""
     root = repository(tmp_path / "repository", files)
-    return subprocess.run([str(REINITIALIZER_ACCESS)], cwd=root, capture_output=True, text=True)
+    return subprocess.run(
+        [str(REINITIALIZER_ACCESS)], cwd=root, env={**os.environ, "COLUMNS": "1000"}, capture_output=True, text=True
+    )
 
 
 def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp_path):
@@ -195,10 +199,12 @@ def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp
         },
     )
 
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert (
-        " ✘  src/Token.sol:6: initializeFees is a reinitializer with no access check" in result.stdout.splitlines()
-    ), result.stdout + result.stderr
+    assert "✗ every reinitializer in src/ carries an access check" in lines, result.stdout + result.stderr
+    assert "    * src/Token.sol:6: initializeFees is a reinitializer with no access check" in lines, (
+        result.stdout + result.stderr
+    )
 
 
 def test_the_command_passes_a_repository_whose_reinitializers_are_all_checked(tmp_path):
@@ -209,4 +215,4 @@ def test_the_command_passes_a_repository_whose_reinitializers_are_all_checked(tm
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "SUCCESS: (every reinitializer in src/ carries an access check)" in result.stdout.splitlines()
+    assert result.stdout.splitlines() == ["✓ every reinitializer in src/ carries an access check"], result.stdout

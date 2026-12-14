@@ -8,10 +8,15 @@ real one except npx, and forge where a test says so. validate runs OpenZeppelin 
 folder with no node_modules of its own would download it. A stub `npx` first on PATH records its arguments, prints
 the report the test gives it, and exits with the status the test gives it. By default it prints the report
 upgrades-core gives for a project with no upgradeable contracts, and succeeds.
+
+validate reports every check after the ignore file and the build, in one report: a check's line, `✓ <check>` or
+`✗ <check>`, and under a failed one, its reason and each problem, `    * <problem>`. The tests read the report as
+wide as its lines run, so none is wrapped.
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -110,7 +115,7 @@ def _validate(
     return subprocess.run(
         [str(BAO_BASE / "run"), "validate", *arguments],
         cwd=project,
-        env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"},
+        env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "COLUMNS": "1000"},
         capture_output=True,
         text=True,
     )
@@ -151,10 +156,12 @@ def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ src/ and script/ import nothing from a test/ folder" in lines, result.stdout + result.stderr
     assert (
-        ' ✘  script/Uses.sol:4: imports "@project-test/Helper.sol", which is test/Helper.sol, in a test/ folder'
-        in result.stdout.splitlines()
+        '    * script/Uses.sol:4: imports "@project-test/Helper.sol", which is test/Helper.sol, in a test/ folder'
+        in lines
     ), result.stdout + result.stderr
 
 
@@ -175,10 +182,11 @@ def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path):
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ every reinitializer in src/ carries an access check" in lines, result.stdout + result.stderr
     assert (
-        " ✘  src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check"
-        in result.stdout.splitlines()
+        "    * src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check" in lines
     ), result.stdout + result.stderr
 
 
@@ -200,14 +208,31 @@ def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):
     ]
 
 
-def test_validate_stops_when_upgrades_core_fails(tmp_path):
-    # a failing upgrades-core stops validate with its message, and no later step runs
+def test_validate_reports_a_failing_upgrades_core_with_the_checks_after_it(tmp_path):
+    # upgrades-core is one check of the report: it fails there, naming its kept report, and the checks after it run
     result = _validate(tmp_path, tmp_path / "stub", status=1)
 
-    output = result.stdout + result.stderr
-    assert result.returncode == 1, output
-    assert "OpenZeppelin upgrades-core validate failed" in output, output
-    assert "checking source file conventions..." not in output, output
+    lines = result.stdout.splitlines()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ OpenZeppelin upgrades-core validates each upgradeable contract" in lines, result.stdout + result.stderr
+    assert "    * upgrades-core exited 1; its report is out/_validate/oz-validate.txt" in lines, result.stdout
+    assert "✓ no import is relative" in lines, result.stdout + result.stderr
+
+
+def test_validate_reports_every_failing_check_in_one_run(tmp_path):
+    # every check after the build runs, so one run names every problem: here a misnamed file and a bare import
+    files = {
+        "src/Misnamed.sol": _solidity("contract Other {}\n"),
+        "script/Uses.sol": _solidity('import {Plain} from "src/Plain.sol";\n\ncontract Uses is Plain {}\n'),
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    lines = result.stdout.splitlines()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ each file in src/ is named after the first contract or library it declares" in lines, result.stdout
+    assert "✗ no import names a path under src/, test/ or script/ bare" in lines, result.stdout
+    assert re.search(r"^      2 of \d+ checks failed$", result.stderr, re.MULTILINE), result.stderr
 
 
 def test_validate_refuses_root_storage_in_src(tmp_path):
@@ -219,8 +244,8 @@ def test_validate_refuses_root_storage_in_src(tmp_path):
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "ERROR: Root storage in src/Rooted.sol:Rooted:" in lines, result.stdout + result.stderr
-    assert "  total slot 0 offset 0" in lines, result.stdout + result.stderr
+    assert "    * Root storage in src/Rooted.sol:Rooted:" in lines, result.stdout + result.stderr
+    assert "      - total slot 0 offset 0" in lines, result.stdout + result.stderr
 
 
 def test_validate_refuses_a_constructor_that_writes_storage(tmp_path):
@@ -242,7 +267,7 @@ def test_validate_refuses_a_constructor_that_writes_storage(tmp_path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert (
-        "ERROR: Constructor performs 1 SSTORE(s) in src/Writes.sol:Writes"
+        "    * Constructor performs 1 SSTORE(s) in src/Writes.sol:Writes"
         " (does not inherit Initializable, so must write no storage)" in result.stdout.splitlines()
     ), result.stdout + result.stderr
 
@@ -254,7 +279,7 @@ def test_validate_refuses_a_file_not_named_after_its_contract(tmp_path):
     result = _validate(tmp_path, tmp_path / "stub", files)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert " ✘  src/Misnamed.sol: filename 'Misnamed' does not match 'Other'" in result.stdout.splitlines(), (
+    assert "    * src/Misnamed.sol: filename 'Misnamed' does not match 'Other'" in result.stdout.splitlines(), (
         result.stdout + result.stderr
     )
 
@@ -266,7 +291,7 @@ def test_validate_refuses_a_bare_import(tmp_path):
     result = _validate(tmp_path, tmp_path / "stub", files)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert ' ✘  script/Uses.sol: bare import: 4:import {Plain} from "src/Plain.sol";' in result.stdout.splitlines(), (
+    assert '    * script/Uses.sol:4: import {Plain} from "src/Plain.sol";' in result.stdout.splitlines(), (
         result.stdout + result.stderr
     )
 
@@ -277,10 +302,10 @@ def test_validate_refuses_a_relative_import(tmp_path):
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert (
-        ' ✘  script/Uses.sol: relative import: 4:import {Plain} from "../src/Plain.sol";' in result.stdout.splitlines()
-    ), result.stdout + result.stderr
+    assert "✗ no import is relative" in lines, result.stdout + result.stderr
+    assert '    * script/Uses.sol:4: import {Plain} from "../src/Plain.sol";' in lines, result.stdout + result.stderr
 
 
 def test_validate_refuses_vm_setenv_in_a_test(tmp_path):
@@ -293,10 +318,10 @@ def test_validate_refuses_vm_setenv_in_a_test(tmp_path):
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert (
-        ' ✘  test/SetsAVariable.t.sol: vm.setEnv: 6:        vm.setEnv("NAME", "value");' in result.stdout.splitlines()
-    ), result.stdout + result.stderr
+    assert "✗ no test calls vm.setEnv" in lines, result.stdout + result.stderr
+    assert '    * test/SetsAVariable.t.sol:6: vm.setEnv("NAME", "value");' in lines, result.stdout + result.stderr
 
 
 def test_validate_refuses_an_unknown_check_in_its_ignore_file(tmp_path):
@@ -307,11 +332,13 @@ def test_validate_refuses_an_unknown_check_in_its_ignore_file(tmp_path):
 
     lines = result.stderr.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert (
-        ".validate-ignore:1: unknown check 'nonsense' (valid: naming pragma storage upgrades bare-imports"
-        " relative-imports test-setenv broadcast-scope)" in lines
+    # one error record: what is wrong, then each line of the file that says so; `run`'s own lines follow it
+    message = lines.index("      .validate-ignore has errors: fix them before continuing")
+    assert lines[message - 1].startswith("ERROR "), result.stderr
+    assert lines[message + 1] == (
+        "      .validate-ignore:1: unknown check 'nonsense' (valid: naming pragma storage upgrades bare-imports"
+        " relative-imports test-setenv broadcast-scope)"
     ), result.stdout + result.stderr
-    assert "ERROR: .validate-ignore has errors — fix them before continuing" in lines, result.stdout + result.stderr
     assert not (tmp_path / "project" / "out" / "_validate").exists()
 
 
@@ -323,6 +350,6 @@ def test_validate_refuses_a_stale_ignore_entry(tmp_path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert (
-        ' ✘  stale .validate-ignore entry: naming "src/Plain.sol" — check passes, remove from .validate-ignore'
-        in result.stdout
+        '    * stale .validate-ignore entry: naming "src/Plain.sol" — check passes, remove from .validate-ignore'
+        in result.stdout.splitlines()
     ), result.stdout + result.stderr

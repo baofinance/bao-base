@@ -1,11 +1,12 @@
 """bao-base's messages, through Python's logging, shown as bin/run/logging shows them.
 
-`configure` gives the `bao_base` logger one handler, so only bao-base's own messages are shown this way; a library's
-keep Python's defaults. It reads three variables:
+Each module logs to `logging.getLogger(__name__)`, as Python's logging HOWTO has a library do. `configure` gives the
+root logger the one handler, as the HOWTO has an application do, so a library's messages show the same way. It reads
+three variables:
 - BAO_BASE_VERBOSITY sets which levels show: INFO and above at 0, INFO1 to INFO4 as it rises to 4, only WARN and
   ERROR below 0.
-- DEBUG, a comma-separated list, names the modules whose debug messages show: a tool's name as it is typed, or its
-  module's; `all` names every module. While DEBUG is set, every message says where it was logged.
+- DEBUG, a comma-separated list, names the modules of bao_base whose debug messages show: a tool's name as it is
+  typed, or its module's; `all` shows every debug message. While DEBUG is set, every message says where it was logged.
 - NO_COLOR, when set to anything but nothing, turns the colour off.
 
 A message is its level's name padded to five, then the text, each further line indented under the first. On a
@@ -100,25 +101,27 @@ class _Formatter(logging.Formatter):
 
 
 def configure(environ: Mapping[str, str], stream: TextIO) -> None:
-    """Show bao-base's messages on `stream`, as `environ`'s BAO_BASE_VERBOSITY, DEBUG and NO_COLOR ask. Configuring
-    again replaces what an earlier configuration set."""
+    """Show every message on `stream`, as `environ`'s BAO_BASE_VERBOSITY, DEBUG and NO_COLOR ask. Configuring again
+    replaces what an earlier configuration set: its handlers, known by their formatter, and its levels. A handler
+    another put on the root logger, such as pytest's log capture, stays."""
     debug = [name for name in environ.get("DEBUG", "").split(",") if name]
+    root = logging.getLogger()
+    for earlier in list(root.handlers):
+        if isinstance(earlier.formatter, _Formatter):
+            root.removeHandler(earlier)
+            earlier.close()
     handler = logging.StreamHandler(stream)
-    handler.setFormatter(_Formatter(coloured=stream.isatty() and not environ.get("NO_COLOR"), located="DEBUG" in environ))
-    bao_base = logging.getLogger("bao_base")
-    for earlier in list(bao_base.handlers):
-        bao_base.removeHandler(earlier)
-        earlier.close()
-    bao_base.addHandler(handler)
-    bao_base.propagate = False
+    coloured = stream.isatty() and not environ.get("NO_COLOR")
+    handler.setFormatter(_Formatter(coloured=coloured, located="DEBUG" in environ))
+    root.addHandler(handler)
     level = verbosity(environ)
-    bao_base.setLevel(logging.WARNING if level < 0 else logging.INFO - 2 * min(level, 4))
+    root.setLevel(logging.WARNING if level < 0 else logging.INFO - 2 * min(level, 4))
     for name, logger in logging.root.manager.loggerDict.items():
         if name.startswith("bao_base.") and isinstance(logger, logging.Logger):
             logger.setLevel(logging.NOTSET)
     for name in debug:
         if name == "all":
-            bao_base.setLevel(logging.DEBUG)
+            root.setLevel(logging.DEBUG)
         else:
             logging.getLogger(f"bao_base.{name.replace('-', '_')}").setLevel(logging.DEBUG)
 
@@ -128,7 +131,7 @@ def copy_to_file(environ: Mapping[str, str], path: Path) -> None:
     without colour. Configuring again ends the copy."""
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(_Formatter(coloured=False, located="DEBUG" in environ))
-    logging.getLogger("bao_base").addHandler(handler)
+    logging.getLogger().addHandler(handler)
 
 
 class Failure(Exception):

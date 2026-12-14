@@ -5,9 +5,9 @@ version can be parked once the annotation naming it is deleted; any annotation t
 name its own family, and a version carries at most one.
 
 The harness builds the fixture families exactly as validate builds src (a fresh build-info), runs
-OpenZeppelin upgrades-core validate and `storage-successor --list` on it as validate does, then runs the
-production main on their output with `--scope` set to one fixture file — so each test audits one family
-in isolation, and the report format the script parses is the one OpenZeppelin actually writes.
+OpenZeppelin upgrades-core validate and `storage-successor --list` on it, then runs the check validate
+runs on their output with its scope set to one fixture file — so each test audits one family in
+isolation, and the report format the check parses is the one OpenZeppelin actually writes.
 
 Skipped if forge is unavailable.
 """
@@ -20,6 +20,7 @@ import sys
 
 import pytest
 
+from bao_base import log
 from bao_base import upgrade_references as mod
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]  # bao-base root
@@ -82,72 +83,56 @@ def inputs(forge_project):
 
 
 def audit(inputs, scope):
+    """The problems the check finds in the family `scope` names."""
     report, bao_links = inputs
-    return mod.main([str(report), "--bao-links", str(bao_links), "--scope", scope])
+    links = dict(line.split() for line in bao_links.read_text().splitlines() if line.strip())
+    return mod.check(report, links, scope).problems
 
 
-def failed_lines(output):
-    return [line for line in output.splitlines() if "✘" in line]
-
-
-def test_middle_version_without_annotation_passes(inputs, capsys):
+def test_middle_version_without_annotation_passes(inputs):
     # a parked predecessor leaves the middle version unannotated; only the latest must name one
-    assert audit(inputs, f"{FIXTURES}/MiddleUnannotated.sol") == 0
-    output = capsys.readouterr().out
-    assert failed_lines(output) == []
-    assert "MiddleUnannotated_v3 upgrades from MiddleUnannotated_v2" in output
+    assert audit(inputs, f"{FIXTURES}/MiddleUnannotated.sol") == []
 
 
-def test_latest_version_without_annotation_fails(inputs, capsys):
+def test_latest_version_without_annotation_fails(inputs):
     # the latest version's layout would never be checked against the version before it
-    assert audit(inputs, f"{FIXTURES}/LatestUnannotated.sol") == 1
-    failures = failed_lines(capsys.readouterr().out)
+    failures = audit(inputs, f"{FIXTURES}/LatestUnannotated.sol")
     assert len(failures) == 1
     assert "LatestUnannotated_v3: no @custom:oz-upgrades-from" in failures[0]
 
 
-def test_older_version_may_keep_its_annotation(inputs, capsys):
+def test_older_version_may_keep_its_annotation(inputs):
     # keeping an older version's annotation is allowed, as long as what it names still resolves
-    assert audit(inputs, f"{FIXTURES}/AllAnnotated.sol") == 0
-    output = capsys.readouterr().out
-    assert failed_lines(output) == []
-    assert "AllAnnotated_v2 upgrades from AllAnnotated_v1" in output
-    assert "AllAnnotated_v3 upgrades from AllAnnotated_v2" in output
+    assert audit(inputs, f"{FIXTURES}/AllAnnotated.sol") == []
 
 
-def test_annotation_naming_another_family_fails_on_any_version(inputs, capsys):
+def test_annotation_naming_another_family_fails_on_any_version(inputs):
     # the form check applies to every annotation present, not only the latest version's
-    assert audit(inputs, f"{FIXTURES}/ForeignMiddle.sol") == 1
-    failures = failed_lines(capsys.readouterr().out)
+    failures = audit(inputs, f"{FIXTURES}/ForeignMiddle.sol")
     assert len(failures) == 1
     assert "ForeignMiddle_v2: @custom:oz-upgrades-from references a non-ForeignMiddle_v* contract" in failures[0]
 
 
-def test_both_annotations_fail_on_any_version(inputs, capsys):
+def test_both_annotations_fail_on_any_version(inputs):
     # a version carries exactly one annotation, whichever version it is
-    assert audit(inputs, f"{FIXTURES}/BothMiddle.sol") == 1
-    failures = failed_lines(capsys.readouterr().out)
+    failures = audit(inputs, f"{FIXTURES}/BothMiddle.sol")
     assert len(failures) == 1
     assert "BothMiddle_v2: declares BOTH" in failures[0]
 
 
-def test_contract_outside_scope_is_not_audited(inputs, capsys):
+def test_contract_outside_scope_is_not_audited(inputs):
     # validate scopes the audit to src/, so a fixture's unannotated latest version is not audited there
-    assert audit(inputs, "src/") == 0
-    assert failed_lines(capsys.readouterr().out) == []
+    assert audit(inputs, "src/") == []
 
 
-def test_single_version_family_needs_no_annotation(inputs, capsys):
+def test_single_version_family_needs_no_annotation(inputs):
     # a first version has no predecessor to name
-    assert audit(inputs, f"{FIXTURES}/SingleVersion.sol") == 0
-    assert failed_lines(capsys.readouterr().out) == []
+    assert audit(inputs, f"{FIXTURES}/SingleVersion.sol") == []
 
 
 def test_report_whose_count_disagrees_with_its_lines_is_refused(tmp_path):
     # a change in the report's format must stop the audit, not leave it reading nothing and passing
     report = tmp_path / "oz-validate.txt"
     report.write_text(" ✔  src/Foo_v2.sol:Foo_v2\n\nSUCCESS (2 upgradeable contracts detected, 2 passed, 0 failed)\n")
-    bao_links = tmp_path / "bao-upgrade-links.txt"
-    bao_links.write_text("")
-    with pytest.raises(SystemExit, match="reports 2 upgradeable contracts but 1 contract lines"):
-        mod.main([str(report), "--bao-links", str(bao_links), "--scope", "src/"])
+    with pytest.raises(log.Failure, match="reports 2 upgradeable contracts but 1 contract lines"):
+        mod.check(report, {}, "src/")

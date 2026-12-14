@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -53,6 +54,8 @@ from typing import Any
 
 from bao_base import anvil_fork, bao_base_run, etherscan_report, log, state_findings
 from bao_base.forge_config import forge_config
+
+LOGGER = logging.getLogger(__name__)
 
 # anvil's first development account: a local run without --account sends as it, unlocked.
 ANVIL_SENDER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -103,16 +106,6 @@ class Invocation:
         return "local" if self.local else self.network
 
 
-class ArgumentParser(argparse.ArgumentParser):
-    """argparse that fails the way the rest of this runner does: one ❌ line, exit 1.
-
-    argparse's own default is a usage dump and exit 2, which reads as a different class of problem
-    from the runner's own validation failures when both reach the same terminal."""
-
-    def error(self, message: str) -> None:  # type: ignore[override]
-        sys.exit(f"❌ {message}")
-
-
 def parse_arguments(argv: list[str]) -> Invocation:
     """The command line, as an `Invocation`.
 
@@ -124,7 +117,7 @@ def parse_arguments(argv: list[str]) -> Invocation:
     else:
         passthrough = ()
 
-    parser = ArgumentParser(
+    parser = argparse.ArgumentParser(
         prog="run-script",
         description="Run a Solidity script with standardised environment and forge arguments.",
         epilog=(
@@ -147,9 +140,9 @@ def parse_arguments(argv: list[str]) -> Invocation:
 
     parsed = parser.parse_args(argv)
     if parsed.timestamp and not parsed.local:
-        sys.exit("❌ --timestamp requires --local")
+        parser.error("--timestamp requires --local")
     if parsed.broadcast and not parsed.local and not parsed.account:
-        sys.exit("❌ --account required: a broadcast that is not --local signs with a keystore account")
+        parser.error("--account required: a broadcast that is not --local signs with a keystore account")
 
     return Invocation(
         script_name=parsed.script_name,
@@ -239,7 +232,7 @@ def tree_refusal(invocation: Invocation, status: str) -> str | None:
     if not invocation.broadcast or invocation.local or not status.strip():
         return None
     return (
-        f"❌ a broadcast to {invocation.network} is refused: the tree has uncommitted changes, so no commit holds"
+        f"a broadcast to {invocation.network} is refused: the tree has uncommitted changes, so no commit holds"
         f" the code it would deploy:\n{status.rstrip()}"
     )
 
@@ -303,7 +296,7 @@ def this_runs_record(folder: Path, since_ms: int) -> tuple[Path, dict[str, Any]]
     if not records:
         return None
     if len(records) > 1:
-        sys.exit(f"❌ forge wrote more than one record since the run started: {', '.join(map(str, records))}")
+        raise log.Failure(f"forge wrote more than one record since the run started: {', '.join(map(str, records))}")
     return records[0], json.loads(records[0].read_text())
 
 
@@ -311,7 +304,7 @@ def _cast(arguments: list[str], failure: str) -> str:
     """What `cast <arguments>` printed. A cast that fails stops the run, with `failure` and cast's own error."""
     done = subprocess.run(["cast", *arguments], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ {failure}: {done.stderr.strip() or f'cast exited {done.returncode}'}")
+        raise log.Failure(f"{failure}: {done.stderr.strip() or f'cast exited {done.returncode}'}")
     return done.stdout.strip()
 
 
@@ -320,32 +313,27 @@ def _git(arguments: list[str]) -> str:
     error."""
     done = subprocess.run(["git", *arguments], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ git {' '.join(arguments)} failed: {done.stderr.strip() or f'git exited {done.returncode}'}")
+        raise log.Failure(
+            f"git {' '.join(arguments)} failed: {done.stderr.strip() or f'git exited {done.returncode}'}"
+        )
     return done.stdout
-
-
-def _banner(lines: list[str]) -> None:
-    rule = "=" * 54
-    print(rule, file=sys.stderr)
-    for line in lines:
-        print(line, file=sys.stderr)
-    print(rule, file=sys.stderr)
 
 
 def main(argv: list[str]) -> list[Path]:
     """Run the script `argv` names, and return the batch files the run saved, in the order saved, by their path from
-    here. A run that fails stops the process."""
+    here. A run that fails raises a Failure: before anything is deployed, at once; after, at its end, the deploy's
+    state and batches kept and its next steps named."""
     if not Path("foundry.toml").is_file():
-        sys.exit("❌ Run from project root")
+        raise log.Failure("Run from project root")
 
     invocation = parse_arguments(argv)
     if not invocation.script_path.is_file():
-        sys.exit(f"❌ Script not found: {invocation.script_path}")
+        raise log.Failure(f"Script not found: {invocation.script_path}")
 
     status = _git(["status", "--porcelain", "--ignore-submodules=none"])
     refusal = tree_refusal(invocation, status)
     if refusal is not None:
-        sys.exit(refusal)
+        raise log.Failure(refusal)
     commit = source_commit(status, _git(["rev-parse", "HEAD"]).strip())
 
     now = datetime.now(timezone.utc)
@@ -356,9 +344,9 @@ def main(argv: list[str]) -> list[Path]:
     if invocation.local:
         refusal = anvil_fork.local_state_refusal(state_dir, Path.cwd() / "deployments" / invocation.network)
         if refusal is not None:
-            sys.exit(refusal)
+            raise log.Failure(refusal)
         anvil_fork.stamp_blocks_apart("local")
-        print(f"  Local node: each new block is stamped {anvil_fork.BLOCK_SECONDS} s after the last", file=sys.stderr)
+        LOGGER.info(f"Local node: each new block is stamped {anvil_fork.BLOCK_SECONDS} s after the last")
         # BaoFactory's owner pays for what is sent as it on the node: the operator grant below, and any
         # batch it signs. It is the owner the node's factory answers. It is funded by a transfer from the
         # node's first account, a transaction in a block of its own: a cheat such as anvil_setBalance
@@ -383,7 +371,7 @@ def main(argv: list[str]) -> list[Path]:
             f"the transfer to {owner} from {ANVIL_SENDER} was refused",
         )
         balance = _cast(["balance", owner, "--ether", "--rpc-url", "local"], f"the balance of {owner} was not read")
-        print(f"  Local node: the factory owner {owner} holds {balance} ETH", file=sys.stderr)
+        LOGGER.info(f"Local node: the factory owner {owner} holds {balance} ETH")
         if not invocation.account:
             # BaoFactory deploys only for its owner or an operator, and only its owner can set an
             # operator: the node sends as the owner with no key. FactoryDeployer refuses a run with less
@@ -404,37 +392,37 @@ def main(argv: list[str]) -> list[Path]:
                 ],
                 f"the operator grant to {ANVIL_SENDER} was refused",
             )
-            print(f"  Local node: the sender {ANVIL_SENDER} is a BaoFactory operator for a year", file=sys.stderr)
+            LOGGER.info(f"Local node: the sender {ANVIL_SENDER} is a BaoFactory operator for a year")
 
     command = forge_command(invocation)
     config = forge_config(Path.cwd())
     gas = script_gas_limit(config)
-    _banner(
-        [
-            f"  RUN SCRIPT: {invocation.script_name}",
-            f"  Salt:       {invocation.salt}",
-            f"  Network:    {invocation.network} ({invocation.rpc_url}, chainId: {chain_id})",
-            f"  Broadcast:  {invocation.broadcast}",
-            f"  Local:      {invocation.local}",
-            f"  Commit:     {commit or 'none: the tree has uncommitted changes'}",
-        ]
-        + ([f"  Account:    {invocation.account}"] if invocation.account else [])
-        + [
-            f"  Gas:        {gas}: forge's {config['gas_limit']}, and memory to its limit, "
-            f"{config['memory_limit']} bytes",
-            f"  forge args: {' '.join(command[5:])}",
-        ]
+    LOGGER.info(
+        "\n".join(
+            [
+                f"RUN SCRIPT: {invocation.script_name}",
+                f"Salt:       {invocation.salt}",
+                f"Network:    {invocation.network} ({invocation.rpc_url}, chainId: {chain_id})",
+                f"Broadcast:  {invocation.broadcast}",
+                f"Local:      {invocation.local}",
+                f"Commit:     {commit or 'none: the tree has uncommitted changes'}",
+                *([f"Account:    {invocation.account}"] if invocation.account else []),
+                f"Gas:        {gas}: forge's {config['gas_limit']}, and memory to its limit, "
+                f"{config['memory_limit']} bytes",
+                f"forge args: {' '.join(command[5:])}",
+            ]
+        )
     )
 
     environment = solidity_environment(invocation, state_dir, now, commit)
     pending = Path(environment["DEPLOY_STATE_FILE_WRITE"])
     final = Path(environment["DEPLOY_STATE_FILE_READ"])
     if pending.is_file():
-        print("  State:      cleaning up stale .pending from prior run", file=sys.stderr)
+        LOGGER.info("State:      cleaning up stale .pending from prior run")
         pending.unlink()
     pending_batches = Path(environment["SAFE_BATCH_DIR"])
     if pending_batches.is_dir():
-        print(f"  Batches:    cleaning up stale {pending_batches.name} from prior run", file=sys.stderr)
+        LOGGER.info(f"Batches:    cleaning up stale {pending_batches.name} from prior run")
         shutil.rmtree(pending_batches)
 
     started = time.monotonic()
@@ -454,22 +442,23 @@ def main(argv: list[str]) -> list[Path]:
         statuses.get(transaction.get("hash")) == "0x1" for transaction in record["transactions"]
     )
     if completed.returncode != 0 and not mined:
+        left = []
         if pending.is_file():
-            print(f"  State:      .pending left for debugging at {pending}", file=sys.stderr)
+            left.append(f"State:      .pending left for debugging at {pending}")
         if pending_batches.is_dir():
-            print(f"  Batches:    left for debugging in {pending_batches}", file=sys.stderr)
-        _banner(["  FAILED"])
-        sys.exit(1)
+            left.append(f"Batches:    left for debugging in {pending_batches}")
+        raise log.Failure("\n".join([f"forge exited {completed.returncode}", *left]))
+    # what fails the run once it has deployed, said at its end, after what it kept and what comes next
+    failures = []
     if completed.returncode != 0:
-        print(
-            f"  forge exited {completed.returncode} once every transaction it sent was mined ({where}): the run"
-            " deployed, so its state and batches are kept",
-            file=sys.stderr,
+        failures.append(
+            f"forge exited {completed.returncode} once every transaction it sent was mined ({where}): the run"
+            " deployed, so its state and batches are kept"
         )
 
     settled = promote_or_discard(pending, final, invocation.broadcast)
     if settled:
-        print(f"  State:      {settled}", file=sys.stderr)
+        LOGGER.info(f"State:      {settled}")
 
     # The batches the run saved, moved into the batch folder, each keeping the time it was saved at
     batch_folder = state_dir / "batch"
@@ -480,26 +469,23 @@ def main(argv: list[str]) -> list[Path]:
         pending_batches.rmdir()
 
     elapsed = int(time.monotonic() - started)
-    outcome = f"DEPLOYED, then forge exited {completed.returncode}: see above" if completed.returncode else "COMPLETE"
-    _banner([f"  {outcome}", f"  Elapsed:    {elapsed // 60}m {elapsed % 60}s"])
+    outcome = f"DEPLOYED, then forge exited {completed.returncode}" if completed.returncode else "COMPLETE"
+    LOGGER.info(f"{outcome}\nElapsed:    {elapsed // 60}m {elapsed % 60}s")
 
     # The transactions this run sent, for a person to look at (`cast receipt`).
     if invocation.broadcast:
         sent: list[str] = []
         for number, transaction in enumerate(record["transactions"], start=1):
             if transaction.get("hash") is None:
-                sys.exit(f"❌ forge's record {where} names transaction {number} with no hash")
+                raise log.Failure(f"forge's record {where} names transaction {number} with no hash")
             sent.append(transaction["hash"])
         if sent:
-            print(f"\n  Deploy transactions: {','.join(sent)}", file=sys.stderr)
+            LOGGER.info(f"Deploy transactions: {','.join(sent)}")
         else:
-            print(
-                f"\n  Deploy transactions: none: forge recorded no transaction of this run in {folder}", file=sys.stderr
-            )
+            LOGGER.info(f"Deploy transactions: none: forge recorded no transaction of this run in {folder}")
 
     # After a live broadcast that deployed, what the explorer holds verified, forge's `--verify` having submitted each
     # contract: the report beside the state file, updated where it does not show a contract verified
-    reported = True
     if invocation.broadcast and not invocation.local:
         root = Path.cwd()
         fetch = etherscan_report.fetch_for(root, invocation.network)
@@ -507,10 +493,9 @@ def main(argv: list[str]) -> list[Path]:
             report = etherscan_report.write(
                 root, invocation.network, invocation.salt, False, fetch, datetime.now(timezone.utc)
             )
-            print(f"\n  Verification report: {report}", file=sys.stderr)
+            LOGGER.info(f"Verification report: {report}")
         except (etherscan_report.ReportRefused, state_findings.EtherscanRefused) as refused:
-            print(f"\n  ❌ the verification report is not written: {refused}", file=sys.stderr)
-            reported = False
+            failures.append(f"the verification report is not written: {refused}")
 
     # The batches this run saved, each named <script>_<this run's timestamp>_<suffix>.json, in the
     # order the run wrote them. A dry run's can call contracts that were never deployed: they are
@@ -519,24 +504,28 @@ def main(argv: list[str]) -> list[Path]:
     saved = sorted(batch_folder.glob(pattern), key=lambda path: path.stat().st_mtime_ns)
     files = [str(path.relative_to(Path.cwd())) for path in saved]
     if files and not invocation.broadcast:
-        print("\n  Saved by a dry run, for review: nothing was deployed", file=sys.stderr)
-        print("\n".join(f"    {file}" for file in files), file=sys.stderr)
+        LOGGER.info(
+            "\n".join(["Saved by a dry run, for review: nothing was deployed", *(f"  {file}" for file in files)])
+        )
     if files and invocation.broadcast and invocation.local:
-        print("\n  Next, on the node, as each batch's signer, in this order:", file=sys.stderr)
-        for file in files:
-            print(
-                f"    {bao_base_run.typed(['run-batch', file, '--network', invocation.network, '--local'])}",
-                file=sys.stderr,
-            )
+        commands = [
+            bao_base_run.typed(["run-batch", file, "--network", invocation.network, "--local"]) for file in files
+        ]
+        LOGGER.info(
+            "\n".join(["Next, on the node, as each batch's signer, in this order:", *(f"  {run}" for run in commands)])
+        )
     if files and invocation.broadcast and not invocation.local:
-        print("\n  Next, for the signers to execute in the Safe app, in this order:", file=sys.stderr)
-        print("\n".join(f"    {file}" for file in files), file=sys.stderr)
-    if completed.returncode != 0 or not reported:
-        sys.exit(1)
+        LOGGER.info(
+            "\n".join(
+                ["Next, for the signers to execute in the Safe app, in this order:", *(f"  {file}" for file in files)]
+            )
+        )
+    if failures:
+        raise log.Failure("\n".join(failures))
     return [Path(file) for file in files]
 
 
 @log.entry_point
 def run_command_line() -> None:
-    """`run run-script`: the script the command line's arguments name. A run that fails stops the process."""
+    """`run run-script`: the script the command line's arguments name. A run that fails raises a Failure."""
     main(sys.argv[1:])

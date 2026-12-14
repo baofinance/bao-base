@@ -21,7 +21,7 @@ import sys
 
 from bao_base import log
 
-LOGGER = logging.getLogger("bao_base.test_duration")
+LOGGER = logging.getLogger(__name__)
 
 # forge prints a duration as a run of magnitude-ordered parts, e.g. "1s 234ms 567µs".
 _UNIT_MS = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1e3, "m": 6e4, "h": 3.6e6}

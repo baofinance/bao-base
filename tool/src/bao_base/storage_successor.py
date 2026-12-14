@@ -58,20 +58,23 @@ Given a build env (the fresh build-info directory validate produced, plus the pr
 The comparison functions take plain storageLayout dicts + a declarations map, so the rule is unit-testable
 with synthetic inputs; `main` is exercised end-to-end by building `.sol` fixtures and running this script.
 
-Exit 0 if every link is a documented byte-compatible successor (or there are none); 1 otherwise.
+`checks` gives three checks: the links, the hardcoded namespace slots, and the tags. validate runs them with its
+others, and `main` reports them alone. Exit 0 if every check passes; 1 otherwise.
 """
 
 import argparse
 import glob
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
 
-from rich.console import Console
-
 from bao_base import log
+from bao_base.checks import Check, report
+
+LOGGER = logging.getLogger(__name__)
 
 _NAMESPACE = re.compile(r"custom:storage-location\s+erc7201:(\S+)")
 # A declaration is a tag and its arguments, alone to the end of their line. A use of a tag that is not one is
@@ -590,12 +593,12 @@ def root_storage(build_infos, known):
     known_source, known_name = known.rsplit(":", 1)
     compiled = [build_info for build_info in build_infos if "output" in build_info]
     if not compiled:
-        sys.exit("storage-successor: no build-info holds compiled output")
+        raise log.Failure("no build-info holds compiled output")
     lines = []
     known_layouts = []
     for build_info in compiled:
         if "storageLayout" not in build_info["input"]["settings"]["outputSelection"]["*"]["*"]:
-            sys.exit("storage-successor: a build-info did not ask solc for storageLayout")
+            raise log.Failure("a build-info did not ask solc for storageLayout")
         for source, contracts in build_info["output"]["contracts"].items():
             is_known_source = os.path.realpath(source) == os.path.realpath(known_source)
             for name, contract in contracts.items():
@@ -606,12 +609,9 @@ def root_storage(build_infos, known):
                 for entry in storage:
                     lines.append(f"{source}:{name} {entry['label']} slot {entry['slot']} offset {entry['offset']}")
     if not known_layouts:
-        sys.exit(f"storage-successor: no build-info holds {known}")
+        raise log.Failure(f"no build-info holds {known}")
     if not any(known_layouts):
-        sys.exit(
-            f"storage-successor: the build-info lists no root variables for {known}, given as a contract that "
-            "declares them"
-        )
+        raise log.Failure(f"the build-info lists no root variables for {known}, given as a contract that declares them")
     return lines
 
 
@@ -778,7 +778,9 @@ def _cast_erc7201(namespace, cache):
     if namespace not in cache:
         result = subprocess.run(["cast", "index-erc7201", namespace], capture_output=True, text=True)
         if result.returncode != 0:
-            sys.exit(f"storage-successor: `cast index-erc7201 {namespace}` failed\n{result.stderr}")
+            raise log.Failure(
+                "\n".join([f"cast index-erc7201 {namespace} exited {result.returncode}", *result.stderr.splitlines()])
+            )
         cache[namespace] = _norm_slot(result.stdout)
     return cache[namespace]
 
@@ -988,7 +990,8 @@ def _inject_layouts(jobs, root):
     )
     if build.returncode != 0:
         laid_out = ", ".join(f"{path}:{contract}.{struct}" for _idx, path, contract, struct in jobs)
-        sys.exit(f"storage-successor: the probe laying out {laid_out} did not build\n{build.stdout}\n{build.stderr}")
+        said = [*build.stdout.splitlines(), *build.stderr.splitlines()]
+        raise log.Failure("\n".join([f"the probe laying out {laid_out} did not build", *said]))
     layouts = {}
     for idx, name in names.items():
         with open(os.path.join(out_dir, "BaoInjectProbe.sol", f"{name}.json")) as f:
@@ -1091,7 +1094,7 @@ def check_builds(build_infos, root):
     return checked, failures
 
 
-def _compiled_build_infos(build_info_dir):
+def compiled_build_infos(build_info_dir):
     """Every build-info in the folder that holds compiled output, in file-name order. forge writes one for each
     compiler version a build uses, so a link may be in any of them, and one with no compiled output for each later
     `forge inspect`, which is passed over. forge removes the old files when it rebuilds (seen with `--force`, as
@@ -1099,7 +1102,7 @@ def _compiled_build_infos(build_info_dir):
     pass having checked nothing."""
     files = sorted(glob.glob(os.path.join(build_info_dir, "*.json")))
     if not files:
-        sys.exit(f"storage-successor: no build-info json in {build_info_dir}")
+        raise log.Failure(f"no build-info json in {build_info_dir}")
     compiled = []
     for path in files:
         with open(path) as f:
@@ -1107,7 +1110,7 @@ def _compiled_build_infos(build_info_dir):
         if "output" in build_info:
             compiled.append(build_info)
     if not compiled:
-        sys.exit(f"storage-successor: no build-info in {build_info_dir} holds compiled output")
+        raise log.Failure(f"no build-info in {build_info_dir} holds compiled output")
     return compiled
 
 
@@ -1116,10 +1119,81 @@ def _once(items):
     return list(dict.fromkeys(items))
 
 
+def links(build_infos):
+    """(successor, predecessor) by name for each `@custom:bao-upgrades-from` link, without the probe build."""
+    return [
+        (succ, pred)
+        for _succ_path, succ, pred in _once(
+            (succ_path, succ, pred) for b in build_infos for succ_path, succ, _pred_path, pred in _pairs(b)
+        )
+    ]
+
+
+def initializable(build_infos):
+    """'<source>:<Name>' for each contract that inherits OpenZeppelin's Initializable, once."""
+    return _once(contract for b in build_infos for contract in initializable_contracts(b))
+
+
+def checks(build_infos, root):
+    """The three checks of the build-infos: each link's successor, each hardcoded namespace slot, and each bao tag.
+    The probe that lays the linked structs out is built in the project at `root`. A link that passes is said at
+    INFO1."""
+    checked, failures = check_builds(build_infos, root)
+    failed = {f"{succ} <- {pred} [{ns or '-'}]": errs for succ, pred, ns, errs in failures}
+    for link in checked:
+        if link not in failed:
+            LOGGER.log(log.INFO1, f"{link}: a documented byte-compatible successor")
+    slot_errors = _once(error for b in build_infos for error in slot_getter_errors(b))
+    bad_tags = _once(tag for b in build_infos for tag in unrecognized_bao_tags(b))
+    malformed = _once(found for b in build_infos for found in malformed_bao_tags(b))
+    return [
+        Check(
+            name="each @custom:bao-upgrades-from link is a documented byte-compatible successor",
+            why=(
+                "OpenZeppelin cannot verify a field widened in place inside a namespaced struct, so a contract that "
+                "carries @custom:bao-upgrades-from has its storage compared with its predecessor's here"
+            ),
+            cost=(
+                "the upgrade moves or misreads bytes its predecessor wrote, under a proxy that holds users' state; "
+                "document each change with its @custom:bao-* tag, or undo it"
+            ),
+            problems=[
+                "\n".join([f"{link}: not a documented byte-compatible successor", *(f"  {e}" for e in errs)])
+                for link, errs in failed.items()
+            ],
+        ),
+        Check(
+            name="each hardcoded namespace slot is its namespace's ERC-7201 slot",
+            why="a getter that sets a namespace's `.slot` from a constant must set the slot ERC-7201 gives its name",
+            cost=(
+                "a wrong slot reads and writes storage outside the namespace; set the constant to what "
+                "`cast index-erc7201 <namespace>` gives"
+            ),
+            problems=[f"{where}: {message}" for where, message in slot_errors],
+        ),
+        Check(
+            name="each @custom:bao-* tag is one storage-successor reads, written as it reads it",
+            why="solc accepts any @custom: tag, and storage-successor passes over a tag it does not read",
+            cost=(
+                "the change the tag documents goes unchecked, or is reported as undocumented with the tag in plain "
+                "sight"
+            ),
+            problems=[
+                *(
+                    f"{where}: unrecognized tag @custom:{tag} (a misspelling, or a bao tag with no implementation)"
+                    for where, tag in bad_tags
+                ),
+                *(f"{where}: {message}" for where, message in malformed),
+            ],
+        ),
+    ]
+
+
 @log.entry_point
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Verify @custom:bao-upgrades-from storage links are documented byte-compatible successors."
+        prog="storage-successor",
+        description="Verify @custom:bao-upgrades-from storage links are documented byte-compatible successors.",
     )
     parser.add_argument("build_info_dir", help="the fresh build-info directory (validate's, or the test build's)")
     parser.add_argument("--root", default=".", help="project root (for the probe build)")
@@ -1148,59 +1222,21 @@ def main(argv=None):
         parser.error("--list-root-storage needs --known-root-variables")
 
     # every compiled build-info, not the latest: a repository using two solc versions has contracts in separate files
-    build_infos = _compiled_build_infos(args.build_info_dir)
+    build_infos = compiled_build_infos(args.build_info_dir)
     if args.list_root_storage:
         for line in root_storage(build_infos, args.known_root_variables):
             print(line)
         return 0
     if args.list:
-        links = _once((succ_path, succ, pred) for b in build_infos for succ_path, succ, _pred_path, pred in _pairs(b))
-        for _succ_path, succ, pred in links:
+        for succ, pred in links(build_infos):
             print(f"{succ} {pred}")
         return 0
     if args.list_initializable:
-        for contract in _once(contract for b in build_infos for contract in initializable_contracts(b)):
+        for contract in initializable(build_infos):
             print(contract)
         return 0
-
-    checked, failures = check_builds(build_infos, args.root)
-    # one ✓/✗ line per link, matching the rich style doctor uses (markup=False: link strings
-    # contain "[namespace]" which rich would otherwise read as markup)
-    console = Console()
-    details = {f"{s} <- {p} [{ns or '-'}]": errs for s, p, ns, errs in failures}
-    if not checked:
-        console.print("✓ no @custom:bao-upgrades-from storage links to check", style="green", markup=False)
-    for link in checked:
-        errs = details.get(link)
-        if errs:
-            console.print(f"✗ {link} — not a documented byte-compatible successor", style="bold red", markup=False)
-            for e in errs:
-                console.print(f"    {e}", style="red", markup=False)
-        else:
-            console.print(f"✓ {link}", style="green", markup=False)
-
-    # every hardcoded namespace slot getter must set its `.slot` to the namespace's canonical ERC-7201 slot
-    slot_errors = _once(error for b in build_infos for error in slot_getter_errors(b))
-    for where, message in slot_errors:
-        console.print(f"✗ {where} — {message}", style="bold red", markup=False)
-    if not slot_errors:
-        console.print("✓ hardcoded namespace slots verify against their ERC-7201 hashes", style="green", markup=False)
-
-    # every @custom:bao-* tag must be one the tool recognizes (a misspelled tag would be silently skipped)
-    bad_tags = _once(tag for b in build_infos for tag in unrecognized_bao_tags(b))
-    for where, tag in bad_tags:
-        console.print(
-            f"✗ {where} — unrecognized tag @custom:{tag} (typo, or a bao tag with no implementation)",
-            style="bold red",
-            markup=False,
-        )
-
-    # every use of a recognized tag must be read as the declaration it is meant to be
-    malformed = _once(report for b in build_infos for report in malformed_bao_tags(b))
-    for where, message in malformed:
-        console.print(f"✗ {where} — {message}", style="bold red", markup=False)
-
-    return 1 if (failures or slot_errors or bad_tags or malformed) else 0
+    report(checks(build_infos, args.root))
+    return 0
 
 
 if __name__ == "__main__":

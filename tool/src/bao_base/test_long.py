@@ -24,7 +24,7 @@ from pathlib import Path
 
 from bao_base import log, logged_run
 
-LOGGER = logging.getLogger("bao_base.test_long")
+LOGGER = logging.getLogger(__name__)
 
 DEFAULT_FUZZ_RUNS = "5000"
 

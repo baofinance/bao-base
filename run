@@ -27,7 +27,7 @@ sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
 
 from bao_base import log  # noqa: E402 (found through the folder the line above adds)
 
-LOGGER = logging.getLogger("bao_base.run")
+LOGGER = logging.getLogger(__name__)
 
 # A bash tool runs after what its functions come from. It is not run under `||` or `if`, so `set -e` stops it at its
 # first failing command. bin/run/logging reads `args`, which the tool sets itself, and its stack trace reads the

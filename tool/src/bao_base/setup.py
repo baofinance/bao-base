@@ -22,7 +22,7 @@ from pathlib import Path
 
 from bao_base import BAO_BASE, log
 
-LOGGER = logging.getLogger("bao_base.setup")
+LOGGER = logging.getLogger(__name__)
 
 
 @log.entry_point

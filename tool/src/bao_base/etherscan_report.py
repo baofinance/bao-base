@@ -32,7 +32,7 @@ from typing import Any
 
 from bao_base import log, state_findings
 
-LOGGER = logging.getLogger("bao_base.etherscan_report")
+LOGGER = logging.getLogger(__name__)
 
 # Each network's explorer, whose pages the report links
 EXPLORERS = {

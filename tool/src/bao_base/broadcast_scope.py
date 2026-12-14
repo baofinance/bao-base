@@ -14,20 +14,22 @@ The fix is always the same shape: create the configs BEFORE `vm.startBroadcast()
 values, and leave only the deployment calls inside the broadcast.
 
 `violations` is pure — source text in, (line number, line) pairs out — so the rule is unit-testable
-without a filesystem (tests/bin/test_broadcast_scope.py). `main` walks the roots, honours the
-`--ignore` paths validate passes it from `.validate-ignore`, and reports.
+without a filesystem (tests/bin/test_broadcast_scope.py). `check` walks the roots and passes over the
+files exempted in `.validate-ignore`, which validate gives it; `main` reports the check.
 
 Exit 0 if no config object is created inside a broadcast; 1 otherwise.
 """
 
 import argparse
+import logging
 import pathlib
 import re
 import sys
 
-from rich.console import Console
-
 from bao_base import log
+from bao_base.checks import Check, report
+
+LOGGER = logging.getLogger(__name__)
 
 _START_BROADCAST = re.compile(r"vm\.startBroadcast\s*\(")
 _STOP_BROADCAST = re.compile(r"vm\.stopBroadcast\s*\(")
@@ -138,38 +140,41 @@ def violations(source):
     return found
 
 
+def check(roots: list[str], ignore: list[str]) -> Check:
+    """The check that no `.sol` file under `roots` creates a config object inside a broadcast, with each line that does
+    as a problem. A file in `ignore` is passed over, and said so."""
+    ignored = {str(pathlib.Path(path)) for path in ignore}
+    problems = []
+    for root in roots:
+        for path in sorted(pathlib.Path(root).rglob("*.sol")):
+            if str(path) in ignored:
+                LOGGER.info(f"{path}: broadcast-scope check ignored via .validate-ignore")
+                continue
+            for lineno, line in violations(path.read_text(encoding="utf-8")):
+                problems.append(f"{path}:{lineno}: {line.strip()}")
+    return Check(
+        name="no config object is created inside a vm.startBroadcast() region",
+        why=(
+            "a config object is an input the script reads, which nothing on chain refers to, and "
+            "vm.startBroadcast() records every contract the script creates until vm.stopBroadcast()"
+        ),
+        cost=(
+            "a --broadcast run deploys each such config as a real transaction, and spends gas on contracts only the "
+            "script reads; create the configs before vm.startBroadcast(), and leave only the deployment calls inside"
+        ),
+        problems=problems,
+    )
+
+
 @log.entry_point
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="reject config objects created inside a forge broadcast")
+    parser = argparse.ArgumentParser(
+        prog="broadcast-scope", description="reject config objects created inside a forge broadcast"
+    )
     parser.add_argument("roots", nargs="*", default=["src", "script", "test"], help="directories to scan")
     parser.add_argument("--ignore", action="append", default=[], help="a file exempted via .validate-ignore")
     args = parser.parse_args(argv)
-
-    console = Console()
-    ignored = {str(pathlib.Path(path)) for path in args.ignore}
-
-    failed = False
-    for root in args.roots:
-        for path in sorted(pathlib.Path(root).rglob("*.sol")):
-            if str(path) in ignored:
-                console.print(
-                    f"⚠ {path}: broadcast-scope check ignored via .validate-ignore", style="dim", markup=False
-                )
-                continue
-            for lineno, line in violations(path.read_text(encoding="utf-8")):
-                console.print(f"✗ {path}:{lineno}: {line.strip()}", style="bold red", markup=False)
-                failed = True
-
-    if failed:
-        console.print(
-            "config objects created inside a broadcast are deployed as real transactions — create them before "
-            "vm.startBroadcast(), keep the results, and leave only the deployment calls inside the broadcast",
-            style="bold red",
-            markup=False,
-        )
-        return 1
-
-    console.print("✓ no config objects created inside a broadcast", style="green", markup=False)
+    report([check(args.roots, args.ignore)])
     return 0
 
 

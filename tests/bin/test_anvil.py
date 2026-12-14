@@ -163,7 +163,7 @@ def test_a_block_number_forks_at_it(tmp_path):
 
     assert done.returncode == 0, done.stderr
     assert forked_at(commands) == ["--fork-block-number", "26204584"]
-    assert "Forking mainnet at block 26204584" in done.stdout.splitlines(), done.stdout
+    assert "INFO  Forking mainnet at block 26204584" in done.stderr.splitlines(), done.stderr
 
 
 def test_latest_forks_the_head(tmp_path):
@@ -178,7 +178,7 @@ def test_latest_forks_the_head(tmp_path):
 
         assert done.returncode == 0, done.stderr
         assert forked_at(commands) == fork_point, arguments
-        assert said in done.stdout.splitlines(), done.stdout
+        assert f"INFO  {said}" in done.stderr.splitlines(), done.stderr
 
 
 def test_before_a_block_forks_the_block_before_it(tmp_path):
@@ -186,7 +186,7 @@ def test_before_a_block_forks_the_block_before_it(tmp_path):
 
     assert done.returncode == 0, done.stderr
     assert forked_at(commands) == ["--fork-block-number", "26204583"]
-    assert "Forking mainnet at block 26204583, the block before 26204584" in done.stdout.splitlines(), done.stdout
+    assert "INFO  Forking mainnet at block 26204583, the block before 26204584" in done.stderr.splitlines(), done.stderr
 
 
 def test_a_named_block_is_read_from_the_registry(tmp_path):
@@ -214,7 +214,8 @@ def test_a_registry_forge_refuses_stops_the_run_with_forges_error(tmp_path):
 
     assert done.returncode == 1
     assert (
-        f"❌ forge script script/ForkBlocks.s.sol failed: Error: script failed: {refusal}" in done.stderr.splitlines()
+        f"      forge script script/ForkBlocks.s.sol failed: Error: script failed: {refusal}"
+        in done.stderr.splitlines()
     ), done.stderr
     assert commands == [LISTING]
 
@@ -224,7 +225,7 @@ def test_a_name_in_a_repo_without_the_listing_script_is_refused_naming_none(tmp_
 
     assert done.returncode == 1
     assert (
-        "❌ 'btc-steth-exploit' is not a transaction hash or a transaction the fork-block registry names (none)"
+        "      'btc-steth-exploit' is not a transaction hash or a transaction the fork-block registry names (none)"
         in done.stderr.splitlines()
     ), done.stderr
     assert commands == []
@@ -246,18 +247,18 @@ def test_a_transaction_means_the_state_before_it(tmp_path):
         assert forked_at(commands) == ["--fork-transaction-hash", PREVIOUS], spec
         assert ["cast", "tx", transaction, "blockNumber", "--rpc-url", "mainnet"] in commands, commands
         assert (
-            f"Forking mainnet after transaction {PREVIOUS}, just ahead of transaction {transaction}"
-            in done.stdout.splitlines()
-        ), done.stdout
+            f"INFO  Forking mainnet after transaction {PREVIOUS}, just ahead of transaction {transaction}"
+            in done.stderr.splitlines()
+        ), done.stderr
 
     done, _, commands = run(tmp_path / "first", *ON_MAINNET, "--tx", HASH, index=0)
 
     assert done.returncode == 0, done.stderr
     assert forked_at(commands) == ["--fork-block-number", str(TRANSACTION_BLOCK - 1)]
     assert (
-        f"Forking mainnet at block {TRANSACTION_BLOCK - 1}, the end of the block before transaction {HASH}"
-        in done.stdout.splitlines()
-    ), done.stdout
+        f"INFO  Forking mainnet at block {TRANSACTION_BLOCK - 1}, the end of the block before transaction {HASH}"
+        in done.stderr.splitlines()
+    ), done.stderr
 
 
 def test_after_a_transaction_applies_it(tmp_path):
@@ -266,7 +267,7 @@ def test_after_a_transaction_applies_it(tmp_path):
     assert done.returncode == 0, done.stderr
     assert forked_at(commands) == ["--fork-transaction-hash", LISTED_TRANSACTION]
     assert [command for command in commands if command[0] == "cast"] == []
-    assert f"Forking mainnet after transaction {LISTED_TRANSACTION}" in done.stdout.splitlines(), done.stdout
+    assert f"INFO  Forking mainnet after transaction {LISTED_TRANSACTION}" in done.stderr.splitlines(), done.stderr
 
 
 # ── What a run needs ──────────────────────────────────────────────────────────────────────────────
@@ -277,15 +278,15 @@ def test_a_block_or_a_transaction_is_required(tmp_path):
         done, _, commands = run(tmp_path / str(case), *ON_MAINNET, *arguments)
 
         assert done.returncode == 1, arguments
-        assert "❌ give --block or --tx, one of them: the node forks at it" in done.stderr.splitlines(), done.stderr
+        assert "      give --block or --tx, one of them: the node forks at it" in done.stderr.splitlines(), done.stderr
         assert commands == [], arguments
 
 
 def test_a_network_is_required(tmp_path):
     done, _, commands = run(tmp_path, "--block", "latest", "--state", "keep")
 
-    assert done.returncode == 1
-    assert "❌ the following arguments are required: --network" in done.stderr.splitlines(), done.stderr
+    assert done.returncode == 2
+    assert "anvil: error: the following arguments are required: --network" in done.stderr.splitlines(), done.stderr
     assert commands == []
 
 
@@ -294,7 +295,7 @@ def test_a_value_that_is_not_a_block_day_date_or_time_is_refused(tmp_path):
 
     assert done.returncode == 1
     assert (
-        "❌ 'someday' is not a block number, latest, a block the fork-block registry names (shared-fork-block, "
+        "      'someday' is not a block number, latest, a block the fork-block registry names (shared-fork-block, "
         "usd-oracles-live, factory), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, Jul-4-2026) or a time "
         "(2025-12-01T12:00:00Z)"
     ) in done.stderr.splitlines(), done.stderr
@@ -304,7 +305,7 @@ def test_a_value_that_is_not_a_block_day_date_or_time_is_refused(tmp_path):
 
     assert done.returncode == 1
     assert (
-        "❌ '0x1234' is not a transaction hash or a transaction the fork-block registry names (btc-steth-exploit, "
+        "      '0x1234' is not a transaction hash or a transaction the fork-block registry names (btc-steth-exploit, "
         "eur-steth-exploit)"
     ) in done.stderr.splitlines(), done.stderr
     assert commands == [LISTING]
@@ -371,9 +372,9 @@ def test_a_plain_date_starts_at_six_in_the_morning_local_time(tmp_path):
         assert done.returncode == 0, done.stderr
         found_block_from(commands, start_of_day("Europe/London", datetime(2026, 7, 4).date()))
         assert (
-            f"Forking mainnet at block {FOUND_BLOCK}, the last block before 2026-07-04 06:00 +0100"
-            in done.stdout.splitlines()
-        ), done.stdout
+            f"INFO  Forking mainnet at block {FOUND_BLOCK}, the last block before 2026-07-04 06:00 +0100"
+            in done.stderr.splitlines()
+        ), done.stderr
 
 
 def test_a_time_keeps_its_time(tmp_path):
@@ -387,7 +388,7 @@ def test_a_time_in_the_future_is_refused(tmp_path):
     done, _, commands = run(tmp_path, *ON_MAINNET, "--block", "2099-01-01", zone="Europe/London")
 
     assert done.returncode == 1
-    assert "❌ 2099-01-01 06:00 +0000 is in the future" in done.stderr.splitlines(), done.stderr
+    assert "      2099-01-01 06:00 +0000 is in the future" in done.stderr.splitlines(), done.stderr
     assert commands == []
 
 
@@ -420,7 +421,7 @@ def test_a_node_that_mines_on_a_timer_is_never_started(tmp_path):
 
         assert done.returncode == 1, given
         assert (
-            "❌ --block-time: a node that mines on a timer can mine a block while run-batch sends a batch, and "
+            "      --block-time: a node that mines on a timer can mine a block while run-batch sends a batch, and "
             "run-batch refuses one"
         ) in done.stderr.splitlines(), done.stderr
         assert commands == [], given
@@ -463,8 +464,8 @@ def test_keep_leaves_the_local_state_folder_as_it_is(tmp_path):
 def test_the_folder_changed_is_named_by_its_full_path(tmp_path):
     done, local, _ = run(tmp_path, "--network", "mainnet", "--block", "latest", "--state", "copy")
 
-    copied = f"Made {local}/ a copy of {local.parents[1] / 'mainnet'}/'s 1 state files, its batch folder cleared"
-    assert copied in done.stdout.splitlines(), done.stdout
+    copied = f"INFO  Made {local}/ a copy of {local.parents[1] / 'mainnet'}/'s 1 state files, its batch folder cleared"
+    assert copied in done.stderr.splitlines(), done.stderr
 
 
 def test_without_state_the_question_is_asked_and_nothing_starts_without_an_answer(tmp_path):
@@ -483,8 +484,8 @@ def test_without_state_the_question_is_asked_and_nothing_starts_without_an_answe
 
     for case, (answer, refusal) in enumerate(
         (
-            ("", "❌ no answer: the node was not started. --state empty|copy|keep answers without asking"),
-            ("yes\n", "❌ 'yes' is not empty, copy or keep: the node was not started"),
+            ("", "      no answer: the node was not started. --state empty|copy|keep answers without asking"),
+            ("yes\n", "      'yes' is not empty, copy or keep: the node was not started"),
         )
     ):
         done, local, commands = run(tmp_path / str(case), "--network", "mainnet", "--block", "latest", answer=answer)
@@ -556,7 +557,7 @@ def test_a_local_folder_recording_contracts_the_node_lacks_is_refused_naming_eac
     refusal, local, _ = _describes(tmp_path, monkeypatch, set())
 
     assert refusal == (
-        f"❌ {local}/ does not describe the local node, which holds no code at these contracts it records:\n"
+        f"{local}/ does not describe the local node, which holds no code at these contracts it records:\n"
         f"  harbor_v1.state.json: the proxy SILVER::emptier at {EMPTIER_PROXY}\n"
         f"  harbor_v1.state.json: the implementation Minter_v2_Emptier(2026-12) at {EMPTIER}\n"
         f"  harbor_v1.state.json: the library EmptierLib at {EMPTIER_LIBRARY}\n"

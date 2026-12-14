@@ -386,11 +386,11 @@ def test_a_rerun_that_passed_is_reported_at_the_end(tmp_path):
     passed = _results(**{"test/A.t.sol:A": {"test_a()": None}, "test/B.t.sol:B": {"test_b()": None}})
     seen = _forge_saw(tmp_path, "test", status=1, results=results, rerun_results=passed)
     lines = seen["stderr"].splitlines()
-    summary = lines.index("the provider failed 2 tests in 2 suites; re-run once:")
+    summary = lines.index("INFO  the provider failed 2 tests in 2 suites; re-run once:")
     assert lines[summary + 1 :] == [
-        f"  test/A.t.sol:A setUp(): {_A_PROVIDERS_ERROR}",
-        f"  test/B.t.sol:B test_b(): {_A_READ_FAILED}",
-        "re-run: all passed",
+        f"      test/A.t.sol:A setUp(): {_A_PROVIDERS_ERROR}",
+        f"      test/B.t.sol:B test_b(): {_A_READ_FAILED}",
+        "INFO  re-run: all passed",
     ], seen["stderr"]
 
 
@@ -400,10 +400,10 @@ def test_a_rerun_that_failed_names_what_still_fails(tmp_path):
     seen = _forge_saw(tmp_path, "test", status=1, results=results, rerun_status=1, rerun_results=still)
     assert seen["status"] == 1
     assert seen["stderr"].splitlines()[-4:] == [
-        "the provider failed 1 test in 1 suite; re-run once:",
-        f"  test/B.t.sol:B test_b(): {_A_READ_FAILED}",
-        "re-run: 1 still failed:",
-        f"  test/B.t.sol:B test_b(): {_A_PROVIDERS_ERROR}",
+        "INFO  the provider failed 1 test in 1 suite; re-run once:",
+        f"      test/B.t.sol:B test_b(): {_A_READ_FAILED}",
+        "INFO  re-run: 1 still failed:",
+        f"      test/B.t.sol:B test_b(): {_A_PROVIDERS_ERROR}",
     ], seen["stderr"]
 
 
@@ -416,11 +416,11 @@ def test_failures_not_rerun_are_named_with_the_providers_beside_them(tmp_path):
     )
     seen = _forge_saw(tmp_path, "test", status=1, results=results)
     assert seen["stderr"].splitlines()[-5:] == [
-        "not re-run: 2 failed for reasons not the provider's:",
-        f"  test/C.t.sol:C test_c(): {_AN_ASSERTION}",
-        f"  test/C.t.sol:C test_d(): {_A_REVERT}",
-        "beside 1 the provider failed:",
-        f"  test/A.t.sol:A test_a(): {_A_PROVIDERS_ERROR}",
+        "INFO  not re-run: 2 failed for reasons not the provider's:",
+        f"      test/C.t.sol:C test_c(): {_AN_ASSERTION}",
+        f"      test/C.t.sol:C test_d(): {_A_REVERT}",
+        "INFO  beside 1 the provider failed:",
+        f"      test/A.t.sol:A test_a(): {_A_PROVIDERS_ERROR}",
     ], seen["stderr"]
 
 
@@ -431,7 +431,7 @@ def test_a_failed_run_that_left_no_results_says_so(tmp_path):
     stale.write_text(json.dumps(_results(**{"test/A.t.sol:A": {"setUp()": _A_PROVIDERS_ERROR}})))
     seen = _forge_saw(tmp_path, "test", status=1)
     assert len(seen["calls"]) == 1
-    assert seen["stderr"].splitlines()[-1] == "no results file; nothing re-run", seen["stderr"]
+    assert seen["stderr"].splitlines()[-1] == "INFO  no results file; nothing re-run", seen["stderr"]
 
 
 def test_a_clean_run_prints_no_summary(tmp_path):
@@ -696,8 +696,9 @@ def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
     assert call["listing"].splitlines()[0] == "proxy\tGOLD::pool\t0x00000000000000000000000000000000000000A1"
     assert call["env"]["BAO_CHECK_FOLDER"] == f"{folder}/checks"
     lines = seen["stderr"].splitlines()
-    assert f"verify-script {_SCRIPT}: {_SCRIPT}_Deploy, read on local" in lines, lines
-    assert f"  listing:    {folder}/listing.tsv, from deployments/local/mainnet/harbor_v1.state.json" in lines, lines
+    assert f"INFO  verify-script {_SCRIPT}: {_SCRIPT}_Deploy, read on local" in lines, lines
+    listing = f"INFO  listing:    {folder}/listing.tsv, from deployments/local/mainnet/harbor_v1.state.json"
+    assert listing in lines, lines
 
 
 # verify-script names the block it is given to the check, the block the deploy is checked at, and prints it; without
@@ -708,10 +709,12 @@ def test_verify_script_names_the_block_it_is_given_to_the_check(tmp_path):
     refused = _verify_run(tmp_path / "refused", "verify-script", [_SCRIPT, *_ON_THE_NODE, "--block", "latest"])
 
     assert named["calls"][0]["env"]["BAO_CHECK_BLOCK"] == "90"
-    assert "  block:      90" in named["stderr"].splitlines(), named["stderr"]
+    assert "INFO  block:      90" in named["stderr"].splitlines(), named["stderr"]
     assert "BAO_CHECK_BLOCK" not in unnamed["calls"][0]["env"]
     assert refused["calls"] == []
-    assert "❌ --block takes a block number, not 'latest'" in refused["stderr"], refused["stderr"]
+    assert refused["status"] == 2
+    refusal = "verify-script: error: argument --block: takes a block number, not 'latest'"
+    assert refusal in refused["stderr"].splitlines(), refused["stderr"]
 
 
 # A check on a node its state folder does not describe stops before forge runs, naming the contract the folder records
@@ -723,7 +726,7 @@ def test_verify_on_a_node_its_state_folder_does_not_describe_stops_before_forge(
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], local_state=local_state)
 
     assert seen["status"] == 1
-    assert f"  harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in seen["stderr"].splitlines(), seen[
+    assert f"        harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in seen["stderr"].splitlines(), seen[
         "stderr"
     ]
     assert seen["casts"] == [["code", emptier, "--rpc-url", "local"]]
@@ -740,7 +743,7 @@ def test_verify_script_on_a_network_reads_its_state_folder_and_bao_bases(tmp_pat
     assert call["env"]["BAO_CHECK_NODE"] == "mainnet"
     assert "proxy\tbao::factory\t0x00000000000000000000000000000000000000B1" in call["listing"].splitlines()
     sources = "deployments/mainnet/harbor_v1.state.json, lib/bao-base/deployments/mainnet/state.json"
-    assert f"  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
+    assert f"INFO  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
 
 
 # verify-script names the last batch the deploy's run saved (`script_deploy.deployed`), the batch its transactions
@@ -760,7 +763,7 @@ def test_verify_script_names_the_last_batch_the_deploys_run_saved(tmp_path):
     assert seen["status"] == 0, seen["stderr"]
     last = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
     assert seen["calls"][0]["env"]["BAO_CHECK_BATCH_FILE"] == last
-    assert f"  batch file: {last}" in seen["stderr"].splitlines()
+    assert f"INFO  batch file: {last}" in seen["stderr"].splitlines()
 
 
 def test_verify_script_names_no_batch_when_the_deploys_run_saved_none(tmp_path):
@@ -769,7 +772,7 @@ def test_verify_script_names_no_batch_when_the_deploys_run_saved_none(tmp_path):
 
     assert seen["status"] == 0, seen["stderr"]
     assert "BAO_CHECK_BATCH_FILE" not in seen["calls"][0]["env"]
-    assert "  batch file: none: the deploy's run saved none" in seen["stderr"].splitlines(), seen["stderr"]
+    assert "INFO  batch file: none: the deploy's run saved none" in seen["stderr"].splitlines(), seen["stderr"]
 
 
 # verify-script gives the check the transactions of the script's deploy the node holds (`script_deploy.deployed`), in
@@ -787,10 +790,10 @@ def test_verify_script_gives_the_check_the_deploys_transactions_in_the_order_sen
     lines = seen["stderr"].splitlines()
     record = f"broadcast/{_SCRIPT}.s.sol/1/run-{_RECORDED_MS}.json"
     assert (
-        f"  deploy:     {record}, the newest of forge's 1 records of the script's broadcasts whose every transaction "
-        f"the node holds a receipt of, the last in block {_DEPLOY_BLOCK}"
+        f"INFO  deploy:     {record}, the newest of forge's 1 records of the script's broadcasts whose every "
+        f"transaction the node holds a receipt of, the last in block {_DEPLOY_BLOCK}"
     ) in lines, lines
-    assert f"  transactions: {folder}/transactions.tsv, 2 transactions" in lines, lines
+    assert f"INFO  transactions: {folder}/transactions.tsv, 2 transactions" in lines, lines
 
 
 # A deploy that sent nothing (forge holds no record of the script; its deploy is its saved batches, at the block stamped
@@ -807,7 +810,7 @@ def test_verify_script_gives_the_check_no_transaction_for_a_deploy_that_sent_not
     folder = f"tmp/verify/{_SCRIPT}_Deploy"
     assert seen["calls"][0]["env"]["BAO_CHECK_TRANSACTIONS"] == f"{folder}/transactions.tsv"
     assert (seen["work"] / folder / "transactions.tsv").read_text() == ""
-    assert f"  transactions: {folder}/transactions.tsv, 0 transactions" in seen["stderr"].splitlines()
+    assert f"INFO  transactions: {folder}/transactions.tsv, 0 transactions" in seen["stderr"].splitlines()
 
 
 # A node that holds no deploy of the script stops verify-script before forge runs, saying how that is known: a check of
@@ -817,8 +820,8 @@ def test_verify_script_stops_before_forge_when_the_node_holds_no_deploy_of_the_s
 
     assert seen["status"] == 1
     assert (
-        f"❌ local holds no deploy of {_SCRIPT}: forge holds no record of the script in broadcast/{_SCRIPT}.s.sol, a "
-        "broadcast or a dry run, and deployments/local/mainnet/batch holds no batch it saved"
+        f"      local holds no deploy of {_SCRIPT}: forge holds no record of the script in broadcast/{_SCRIPT}.s.sol, "
+        "a broadcast or a dry run, and deployments/local/mainnet/batch holds no batch it saved"
     ) in seen["stderr"].splitlines(), seen["stderr"]
     assert seen["calls"] == []
 
@@ -827,11 +830,10 @@ def test_verify_script_that_ran_no_test_fails_naming_the_contract(tmp_path):
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results={})
 
     assert seen["status"] == 1
-    assert (
-        f"❌ forge ran no test of {_SCRIPT}_Deploy in script/verify/: nothing was checked"
-        in seen["stderr"].splitlines()
-    )
-    assert f"  write: {_SCRIPT}_Deploy, a contract with a test, in script/verify/" in seen["stderr"].splitlines()
+    lines = seen["stderr"].splitlines()
+    error = lines.index(f"      forge ran no test of {_SCRIPT}_Deploy in script/verify/: nothing was checked")
+    assert lines[error - 1].startswith("ERROR "), seen["stderr"]
+    assert lines[error + 1] == f"      write: {_SCRIPT}_Deploy, a contract with a test, in script/verify/"
 
 
 # A check run that ran no test gives its caller, as the step that acts on it, the check contract to write.
@@ -843,20 +845,21 @@ def test_verify_script_that_ran_no_test_gives_the_contract_to_write_as_the_next_
 
 
 @pytest.mark.parametrize(
-    "arguments, refusal",
+    "arguments, status, refusal",
     [
-        ([_SCRIPT, "--network", "mainnet"], "❌ --salt is required"),
-        ([_SCRIPT, "--salt", "harbor_v1"], "❌ --network is required"),
+        ([_SCRIPT, "--network", "mainnet"], 2, "verify-script: error: the following arguments are required: --salt"),
+        ([_SCRIPT, "--salt", "harbor_v1"], 2, "verify-script: error: the following arguments are required: --network"),
         (
             [_SCRIPT, "--salt", "harbor_v2", "--network", "mainnet"],
-            "❌ deployments/mainnet/harbor_v2.state.json: no such file",
+            1,
+            "      deployments/mainnet/harbor_v2.state.json: no such file",
         ),
     ],
 )
-def test_verify_script_without_its_salt_its_network_or_the_state_file_is_refused(tmp_path, arguments, refusal):
+def test_verify_script_without_its_salt_its_network_or_the_state_file_is_refused(tmp_path, arguments, status, refusal):
     seen = _verify_run(tmp_path, "verify-script", arguments)
 
-    assert seen["status"] == 1
+    assert seen["status"] == status
     assert refusal in seen["stderr"].splitlines(), seen["stderr"]
     assert seen["calls"] == []
 
@@ -905,9 +908,9 @@ def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(
     )
     assert (seen["work"] / folder / "role-updates.tsv").read_text() == f"{_TARGET_A}\t{_SIGNER}\t3\n"
     lines = seen["stderr"].splitlines()
-    assert f"  execution:  {'0x' + 'a' * 64}, {'0x' + 'b' * 64}" in lines, lines
-    assert f"  transfers:  {folder}/transfers.tsv, 2 transfers" in lines, lines
-    assert f"  role updates: {folder}/role-updates.tsv, 1 role update" in lines, lines
+    assert f"INFO  execution:  {'0x' + 'a' * 64}, {'0x' + 'b' * 64}" in lines, lines
+    assert f"INFO  transfers:  {folder}/transfers.tsv, 2 transfers" in lines, lines
+    assert f"INFO  role updates: {folder}/role-updates.tsv, 1 role update" in lines, lines
     assert ["rpc", "eth_getBlockByNumber", "0x65", "true", "--rpc-url", "local"] in seen["casts"]
 
 
@@ -1045,8 +1048,8 @@ def test_verify_fails_without_an_approved_file_naming_the_move_that_approves_it(
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
-    assert "+  ['GOLD::pool', 'count()', '5', '7']," in lines, seen["stderr"]
-    assert f"  approve, once reviewed: mv {shown[0]} {shown[1]}" in lines, seen["stderr"]
+    assert "      +  ['GOLD::pool', 'count()', '5', '7']," in lines, seen["stderr"]
+    assert f"      approve, once reviewed: mv {shown[0]} {shown[1]}" in lines, seen["stderr"]
     assert not [line for line in lines if "difftool" in line], seen["stderr"]
 
 
@@ -1115,7 +1118,7 @@ def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
     assert (seen["work"] / ruled).read_text() == (
         "GOLD::pool\t.*\t.*\t.*\t2\nGOLD::pool\tcount()\t5\t7\nGOLD::pool\tupdatedAt\t(absent)\t<block time>\n"
     )
-    assert f"  ruled:      {ruled}" in seen["stderr"].splitlines(), seen["stderr"]
+    assert f"INFO  ruled:      {ruled}" in seen["stderr"].splitlines(), seen["stderr"]
 
 
 # A batch's received text holds its execution: each transfer and role update it logged, every address named, a
@@ -1193,7 +1196,7 @@ def test_verify_batch_gives_the_check_the_transaction_after_the_execution_in_its
 
     assert seen["status"] == 0, seen["stderr"]
     assert seen["calls"][0]["env"]["BAO_CHECK_FOLLOWING"] == following
-    assert f"  following:  {following}" in seen["stderr"].splitlines()
+    assert f"INFO  following:  {following}" in seen["stderr"].splitlines()
 
 
 # run-batch's execution is its block's every transaction: verify-batch names no following one, and drops one the
@@ -1211,7 +1214,7 @@ def test_verify_batch_names_no_following_transaction_when_the_execution_ends_its
 
     assert seen["status"] == 0, seen["stderr"]
     assert "BAO_CHECK_FOLLOWING" not in seen["calls"][0]["env"]
-    assert "  following:  none, the execution ends block 101" in seen["stderr"].splitlines()
+    assert "INFO  following:  none, the execution ends block 101" in seen["stderr"].splitlines()
 
 
 def test_verify_batch_stops_before_forge_when_the_block_holds_no_execution_of_the_batch(tmp_path):
@@ -1227,8 +1230,8 @@ def test_verify_batch_stops_before_forge_when_the_block_holds_no_execution_of_th
 
     assert seen["status"] == 1
     assert (
-        f"❌ block 101 on local holds no execution of {file}'s 2 calls: it holds 2 transactions, none of them the Safe's "
-        "execution of those calls, and not exactly those calls from one sender"
+        f"      block 101 on local holds no execution of {file}'s 2 calls: it holds 2 transactions, none of them the "
+        "Safe's execution of those calls, and not exactly those calls from one sender"
     ) in seen["stderr"].splitlines(), seen["stderr"]
     assert seen["calls"] == []
 
@@ -1261,7 +1264,7 @@ def test_verify_batch_on_a_network_finds_the_safes_execution_among_the_blocks_tr
     assert seen["status"] == 0, seen["stderr"]
     assert seen["calls"][0]["env"]["BAO_CHECK_NODE"] == "mainnet"
     assert seen["calls"][0]["argv"][-1] == "^Upgrade_MarketsToV3_mainnet_Batch$"
-    assert f"  execution:  {execution}" in seen["stderr"].splitlines()
+    assert f"INFO  execution:  {execution}" in seen["stderr"].splitlines()
     assert ["rpc", "eth_getTransactionReceipt", execution, "--rpc-url", "mainnet"] in seen["casts"]
 
 
@@ -1279,22 +1282,28 @@ def test_verify_batch_stops_when_the_execution_reverted(tmp_path):
 
     assert seen["status"] == 1
     assert (
-        f"❌ transaction {'0x' + 'b' * 64}, of the batch's execution in block 101, reverted"
+        f"      transaction {'0x' + 'b' * 64}, of the batch's execution in block 101, reverted"
         in seen["stderr"].splitlines()
     )
     assert seen["calls"] == []
 
 
 @pytest.mark.parametrize(
-    "arguments, refusal",
+    "arguments, status, refusal",
     [
-        (["--network", "mainnet", "--local"], "❌ --block is required"),
-        (["--local", "--block", "101"], "❌ --network is required"),
-        (["--network", "mainnet", "--local", "--block", "latest"], "❌ --block takes a block number, not 'latest'"),
-        (["--network", "mainnet", "--local", "--block", "102"], "local holds no block 102"),
+        (["--network", "mainnet", "--local"], 2, "verify-batch: error: the following arguments are required: --block"),
+        (["--local", "--block", "101"], 2, "verify-batch: error: the following arguments are required: --network"),
+        (
+            ["--network", "mainnet", "--local", "--block", "latest"],
+            2,
+            "verify-batch: error: argument --block: takes a block number, not 'latest'",
+        ),
+        (["--network", "mainnet", "--local", "--block", "102"], 1, "local holds no block 102"),
     ],
 )
-def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_refused(tmp_path, arguments, refusal):
+def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_refused(
+    tmp_path, arguments, status, refusal
+):
     batch, node = _local_execution()
     seen = _verify_run(
         tmp_path,
@@ -1304,7 +1313,7 @@ def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_ref
         node=node,
     )
 
-    assert seen["status"] == 1
+    assert seen["status"] == status
     # a refusal is a line of its own, or the text of an error record, indented under its level
     assert refusal in [line.strip() for line in seen["stderr"].splitlines()], seen["stderr"]
     assert seen["calls"] == []
@@ -1320,7 +1329,7 @@ def test_verify_batch_refuses_a_file_not_named_as_run_script_names_a_batch(tmp_p
 
     assert seen["status"] == 1
     assert (
-        "❌ Deploy.json is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json"
+        "      Deploy.json is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json"
         in seen["stderr"].splitlines()
     )
     assert (seen["calls"], seen["casts"]) == ([], [])

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import shutil
@@ -47,6 +48,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from bao_base import log
+
+LOGGER = logging.getLogger(__name__)
 
 # the script printing the repo's fork-block registry, as one line of JSON in what forge's --json prints
 FORK_BLOCK_LISTING = Path("script") / "ForkBlocks.s.sol"
@@ -70,7 +73,7 @@ def _cast(arguments: list[str]) -> str:
     """What `cast <arguments>` printed. A cast that fails stops the run, with cast's own error."""
     done = subprocess.run(["cast", *arguments], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        sys.exit(f"❌ cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
+        raise log.Failure(f"cast {' '.join(arguments)} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
     return done.stdout.strip()
 
 
@@ -109,7 +112,7 @@ def local_state_refusal(local: Path, source: Path) -> str | None:
         return None
     return "\n".join(
         [
-            f"❌ {local.resolve()}/ does not describe the local node, which holds no code at these contracts it "
+            f"{local.resolve()}/ does not describe the local node, which holds no code at these contracts it "
             "records:",
             *missing,
             f"  To start a node this folder describes: from {Path.cwd()}, bao-base's `run anvil --network {local.name} "
@@ -128,25 +131,20 @@ def _fork_block_registry() -> tuple[dict[str, int], dict[str, str]]:
         ["forge", "script", str(FORK_BLOCK_LISTING), "--json"], capture_output=True, text=True, check=False
     )
     if done.returncode != 0:
-        sys.exit(f"❌ forge script {FORK_BLOCK_LISTING} failed: {done.stderr.strip() or f'exit {done.returncode}'}")
+        raise log.Failure(
+            f"forge script {FORK_BLOCK_LISTING} failed: {done.stderr.strip() or f'exit {done.returncode}'}"
+        )
     registry = json.loads(json.loads(done.stdout)["logs"][0])
     return registry["blocks"], registry["transactions"]
-
-
-class _ArgumentParser(argparse.ArgumentParser):
-    """argparse that fails as the rest of anvil does: one ❌ line, exit 1."""
-
-    def error(self, message: str) -> None:  # type: ignore[override]
-        sys.exit(f"❌ {message}")
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> None:
     """Start anvil at the fork point `argv`, by default the command line's arguments, names, once the local state
-    folder describes it. Returns only on a refusal, which exits."""
+    folder describes it: the process becomes anvil. A refusal raises a Failure."""
     if not Path("foundry.toml").is_file():
-        sys.exit("❌ Run from project root")
-    parser = _ArgumentParser(
+        raise log.Failure("Run from project root")
+    parser = argparse.ArgumentParser(
         prog="anvil", allow_abbrev=False, description="A local node forked from a network at a block or a transaction."
     )
     parser.add_argument("--network", required=True, help="the foundry.toml alias of the network forked, e.g. mainnet")
@@ -160,12 +158,12 @@ def main(argv: list[str] | None = None) -> None:
     network = arguments.network
 
     if any(word.split("=", 1)[0] in TIMER_OPTIONS for word in passthrough):
-        sys.exit(
-            "❌ --block-time: a node that mines on a timer can mine a block while run-batch sends a batch, and "
+        raise log.Failure(
+            "--block-time: a node that mines on a timer can mine a block while run-batch sends a batch, and "
             "run-batch refuses one"
         )
     if (arguments.block is None) == (arguments.transaction is None):
-        sys.exit("❌ give --block or --tx, one of them: the node forks at it")
+        raise log.Failure("give --block or --tx, one of them: the node forks at it")
 
     if arguments.transaction is not None:
         spec = arguments.transaction
@@ -174,8 +172,8 @@ def main(argv: list[str] | None = None) -> None:
             _, transactions = _fork_block_registry()
             transaction = transactions.get(spec, spec)
             if not TRANSACTION_HASH.fullmatch(transaction):
-                sys.exit(
-                    f"❌ '{spec}' is not a transaction hash or a transaction the fork-block registry names "
+                raise log.Failure(
+                    f"'{spec}' is not a transaction hash or a transaction the fork-block registry names "
                     f"({', '.join(transactions) or 'none'})"
                 )
         if arguments.around == "after":
@@ -226,8 +224,8 @@ def main(argv: list[str] | None = None) -> None:
                 # neither a day, a date nor a time: a name, which only the registry can resolve
                 blocks, _ = _fork_block_registry()
                 if spec not in blocks:
-                    sys.exit(
-                        f"❌ '{spec}' is not a block number, latest, a block the fork-block registry names "
+                    raise log.Failure(
+                        f"'{spec}' is not a block number, latest, a block the fork-block registry names "
                         f"({', '.join(blocks) or 'none'}), today, yesterday, today-N, a date (2026-07-04, 4-Jul-2026, "
                         "Jul-4-2026) or a time (2025-12-01T12:00:00Z)"
                     )
@@ -235,7 +233,7 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 when = when.astimezone()  # a time that names no zone is local time
                 if when.timestamp() > time.time():
-                    sys.exit(f"❌ {when:%Y-%m-%d %H:%M %z} is in the future")
+                    raise log.Failure(f"{when:%Y-%m-%d %H:%M %z} is in the future")
                 block = int(_cast(["find-block", str(int(when.timestamp())), "--rpc-url", network]))
                 found = f", the last block before {when:%Y-%m-%d %H:%M %z}"
         if block is None and arguments.around == "before":
@@ -250,7 +248,7 @@ def main(argv: list[str] | None = None) -> None:
             )
         else:
             fork, point = ["--fork-block-number", str(block)], f"at block {block}{found}"
-    print(f"Forking {network} {point}")
+    LOGGER.info(f"Forking {network} {point}")
 
     local = (Path("deployments") / "local" / network).resolve()
     source = (Path("deployments") / network).resolve()
@@ -265,9 +263,9 @@ def main(argv: list[str] | None = None) -> None:
         given = sys.stdin.readline().strip()
         print()
         if not given:
-            sys.exit("❌ no answer: the node was not started. --state empty|copy|keep answers without asking")
+            raise log.Failure("no answer: the node was not started. --state empty|copy|keep answers without asking")
         if given not in ("empty", "copy", "keep"):
-            sys.exit(f"❌ '{given}' is not empty, copy or keep: the node was not started")
+            raise log.Failure(f"'{given}' is not empty, copy or keep: the node was not started")
         answer = given
     if answer in ("empty", "copy"):
         for file in local.glob("*.json"):
@@ -279,11 +277,11 @@ def main(argv: list[str] | None = None) -> None:
         copied = sorted(source.glob("*.json"))
         for file in copied:
             shutil.copy2(file, local / file.name)
-        print(f"Made {local}/ a copy of {source}/'s {len(copied)} state files, its batch folder cleared")
+        LOGGER.info(f"Made {local}/ a copy of {source}/'s {len(copied)} state files, its batch folder cleared")
     if answer == "empty":
-        print(f"Emptied {local}/ of its state files and its batch folder")
+        LOGGER.info(f"Emptied {local}/ of its state files and its batch folder")
     if answer == "keep":
-        print(f"Kept {local}/ as it is")
+        LOGGER.info(f"Kept {local}/ as it is")
 
     pacing = [] if any(word.split("=", 1)[0] in PACING_OPTIONS for word in passthrough) else list(PACING)
     sys.stdout.flush()

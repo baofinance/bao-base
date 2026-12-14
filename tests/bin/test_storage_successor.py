@@ -21,6 +21,7 @@ import os
 
 import pytest
 
+from bao_base import log
 from bao_base import storage_successor as mod
 
 
@@ -1646,25 +1647,29 @@ def _main(capsys, *argv):
     return code, " ".join(capsys.readouterr().out.split())
 
 
-def test_links_are_read_from_every_compiled_build_info(tmp_path, capsys):
+def _found(folder):
+    """The problems the checks find in the build-infos in `folder`, as one line of single spaces."""
+    found = mod.checks(mod.compiled_build_infos(folder), ".")
+    return " ".join(" ".join(problem for check in found for problem in check.problems).split())
+
+
+def test_links_are_read_from_every_compiled_build_info(tmp_path):
     # one compiled build-info for each compiler version: a link in the older one is checked as well
     older = _sources({"src/A_v2.sol": [_linked(1, "A_v2", "src/A_v1.sol:A_v1")]})
     newer = _sources({"src/B_v2.sol": [_linked(1, "B_v2", "src/B_v1.sol:B_v1")]})
-    code, out = _main(capsys, _folder(tmp_path, older, newer))
-    assert code == 1
+    out = _found(_folder(tmp_path, older, newer))
     assert "A_v2 <- A_v1" in out and "predecessor A_v1 (src/A_v1.sol) not in build" in out, out
     assert "B_v2 <- B_v1" in out and "predecessor B_v1 (src/B_v1.sol) not in build" in out, out
 
 
-def test_a_contract_in_two_build_infos_is_checked_once(tmp_path, capsys):
+def test_a_contract_in_two_build_infos_is_checked_once(tmp_path):
     # a file with a pragma range, compiled in both compilations
     both = _sources({"src/A_v2.sol": [_linked(1, "A_v2", "src/A_v1.sol:A_v1")]})
-    code, out = _main(capsys, _folder(tmp_path, both, both))
-    assert code == 1
+    out = _found(_folder(tmp_path, both, both))
     assert out.count("A_v2 <- A_v1") == 1, out
 
 
-def test_the_successor_is_the_contract_that_carries_the_reference(tmp_path, capsys, laid_out):
+def test_the_successor_is_the_contract_that_carries_the_reference(tmp_path, laid_out):
     # another contract of the successor's name comes first in the build and declares the predecessor's namespace
     build_info = _sources(
         {
@@ -1673,13 +1678,12 @@ def test_the_successor_is_the_contract_that_carries_the_reference(tmp_path, caps
             "src/Pool_v3.sol": [_linked(3, "Pool_v3", "src/Pool_v2.sol:Pool_v2")],
         }
     )
-    code, out = _main(capsys, _folder(tmp_path, build_info))
-    assert code == 1
+    out = _found(_folder(tmp_path, build_info))
     assert "namespace fx.a gone" in out, out
     assert laid_out == [], laid_out
 
 
-def test_the_predecessor_is_the_contract_at_the_referenced_path(tmp_path, capsys, laid_out):
+def test_the_predecessor_is_the_contract_at_the_referenced_path(tmp_path, laid_out):
     # two contracts of the predecessor's name: the reference names the second by its path
     build_info = _sources(
         {
@@ -1688,21 +1692,19 @@ def test_the_predecessor_is_the_contract_at_the_referenced_path(tmp_path, capsys
             "src/Pool_v3.sol": [_linked(3, "Pool_v3", "src/Pool_v2.sol:Pool_v2")],
         }
     )
-    code, out = _main(capsys, _folder(tmp_path, build_info))
-    assert code == 1
+    out = _found(_folder(tmp_path, build_info))
     assert "namespace fx.a gone" in out and "fx.b" not in out, out
 
 
-def test_a_predecessor_in_another_build_info_is_found(tmp_path, capsys, laid_out):
+def test_a_predecessor_in_another_build_info_is_found(tmp_path, laid_out):
     # a successor moved to another compiler version than its predecessor's
     older = _sources({"src/Pool_v2.sol": [_linked(1, "Pool_v2", None, "fx.a")]})
     newer = _sources({"src/Pool_v3.sol": [_linked(1, "Pool_v3", "src/Pool_v2.sol:Pool_v2")]})
-    code, out = _main(capsys, _folder(tmp_path, older, newer))
-    assert code == 1
+    out = _found(_folder(tmp_path, older, newer))
     assert "namespace fx.a gone" in out and "not in build" not in out, out
 
 
-def test_each_side_is_laid_out_from_its_own_build_info(tmp_path, capsys, laid_out):
+def test_each_side_is_laid_out_from_its_own_build_info(tmp_path, laid_out):
     # syntax-tree ids are numbered for each compilation: the two sides' structs are found each in its own build-info
     older = _sources({"src/Pool_v2.sol": [_linked(1, "Pool_v2", None, "fx.a")]})
     newer = _sources(
@@ -1711,26 +1713,24 @@ def test_each_side_is_laid_out_from_its_own_build_info(tmp_path, capsys, laid_ou
             "src/Pool_v3.sol": [_linked(2, "Pool_v3", "src/Pool_v2.sol:Pool_v2", "fx.a")],
         }
     )
-    code, _out = _main(capsys, _folder(tmp_path, older, newer))
-    assert code == 0
+    assert _found(_folder(tmp_path, older, newer)) == ""
     assert [job[1:] for job in laid_out] == [("src/Pool_v2.sol", "Pool_v2", "S"), ("src/Pool_v3.sol", "Pool_v3", "S")]
 
 
-def test_build_infos_without_compiled_output_are_passed_over(tmp_path, capsys):
+def test_build_infos_without_compiled_output_are_passed_over(tmp_path):
     # forge writes one with no compiled output after `forge inspect`, after the compiled one
     compiled, _contract = _build_info_with_struct_doc("@custom:bao-added")
-    code, out = _main(capsys, _folder(tmp_path, compiled, _NO_COMPILED_OUTPUT))
-    assert code == 1
+    out = _found(_folder(tmp_path, compiled, _NO_COMPILED_OUTPUT))
     assert "bao-added not of the form" in out, out
 
 
-def test_no_compiled_build_info_stops_the_run(tmp_path):
+def test_no_compiled_build_info_stops_the_run(tmp_path, capsys):
     # nothing was read, which must not look like a build with nothing to check
     folder = _folder(tmp_path, _NO_COMPILED_OUTPUT, _NO_COMPILED_OUTPUT)
     for argv in ([folder], [folder, "--list"], [folder, "--list-initializable"]):
-        with pytest.raises(SystemExit) as stop:
-            mod.main(argv)
-        assert stop.value.code == f"storage-successor: no build-info in {folder} holds compiled output", argv
+        assert mod.main(argv) == 1, argv
+        refusal = capsys.readouterr().err.splitlines()
+        assert refusal[-1] == f"      no build-info in {folder} holds compiled output", (argv, refusal)
 
 
 def test_lists_and_reports_read_every_compiled_build_info(tmp_path, capsys):
@@ -1746,9 +1746,8 @@ def test_lists_and_reports_read_every_compiled_build_info(tmp_path, capsys):
     folder = _folder(tmp_path, older, newer)
     assert _main(capsys, folder, "--list") == (0, "A_v2 A_v1 B_v2 B_v1")
     assert _main(capsys, folder, "--list-initializable") == (0, "src/Init.sol:Initializable")
-    code, out = _main(capsys, folder)
-    assert code == 1
-    assert "Bad — 1 use(s) of @custom:bao-added" in out, out
+    out = _found(folder)
+    assert "Bad: 1 use(s) of @custom:bao-added" in out, out
 
 
 def test_unrecognized_bao_tag_is_flagged_recognized_ones_ignored():
@@ -1928,16 +1927,16 @@ def test_build_info_without_compiled_output_is_passed_over():
 @pytest.mark.parametrize("build_infos", [[], [_NO_COMPILED_OUTPUT]])
 def test_no_compiled_output_anywhere_is_an_error(build_infos):
     # nothing was read, which must not look like a build with no root variables
-    with pytest.raises(SystemExit) as refused:
+    with pytest.raises(log.Failure) as refused:
         mod.root_storage(build_infos, _KNOWN)
-    assert refused.value.code == "storage-successor: no build-info holds compiled output"
+    assert str(refused.value) == "no build-info holds compiled output"
 
 
 def test_build_that_did_not_ask_for_storage_layouts_is_an_error():
     # every contract would have no layout, which must not look like a build with no root variables
-    with pytest.raises(SystemExit) as refused:
+    with pytest.raises(log.Failure) as refused:
         mod.root_storage([_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": []}, requested=("abi",))], _KNOWN)
-    assert refused.value.code == "storage-successor: a build-info did not ask solc for storageLayout"
+    assert str(refused.value) == "a build-info did not ask solc for storageLayout"
 
 
 def test_the_known_contract_is_left_out_of_the_listing():
@@ -1949,18 +1948,17 @@ def test_the_known_contract_is_left_out_of_the_listing():
 
 def test_a_build_without_the_known_contract_is_an_error():
     # without it, a build with no layouts at all could not be told from one with no root variables
-    with pytest.raises(SystemExit) as refused:
+    with pytest.raises(log.Failure) as refused:
         mod.root_storage([_compiled({"src/A.sol:A": []})], _KNOWN)
-    assert refused.value.code == f"storage-successor: no build-info holds {_KNOWN}"
+    assert str(refused.value) == f"no build-info holds {_KNOWN}"
 
 
 def test_a_build_listing_no_root_variables_for_the_known_contract_is_an_error():
     # forge asked solc for layouts and wrote none: every contract would look free of root variables
-    with pytest.raises(SystemExit) as refused:
+    with pytest.raises(log.Failure) as refused:
         mod.root_storage([_compiled({_KNOWN: [], "src/A.sol:A": []})], _KNOWN)
-    assert refused.value.code == (
-        f"storage-successor: the build-info lists no root variables for {_KNOWN}, "
-        "given as a contract that declares them"
+    assert str(refused.value) == (
+        f"the build-info lists no root variables for {_KNOWN}, given as a contract that declares them"
     )
 
 

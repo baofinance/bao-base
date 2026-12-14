@@ -67,7 +67,7 @@ from bao_base import columns, compare, log
 from bao_base.forge_test_runs import GAS_BUILD
 from bao_base.provider_failures import reads_as_the_providers
 
-LOGGER = logging.getLogger("bao_base.gas_usd")
+LOGGER = logging.getLogger(__name__)
 
 _GAS_REPORT = Path("regression/gas.txt")
 # the state mutabilities of a function a transaction pays to run

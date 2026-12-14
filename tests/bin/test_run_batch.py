@@ -6,6 +6,7 @@ The pure parts (`read_batch`, `send_command`, `block_problem`) are asserted as v
 the commands it sent, and what it printed.
 """
 
+import itertools
 import json
 import os
 import subprocess
@@ -116,6 +117,14 @@ def sent(commands: list[list[str]]) -> list[str]:
     return [command[1] for command in commands if command[0] == "send"]
 
 
+def _error(stderr: str) -> list[str]:
+    """The lines of the one error record `stderr` holds, without their indentation."""
+    lines = stderr.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith("ERROR ")]
+    assert len(starts) == 1, stderr
+    return [line[6:] for line in itertools.takewhile(lambda line: line.startswith(" " * 6), lines[starts[0] + 1 :])]
+
+
 # ── The pure parts ────────────────────────────────────────────────────────────────────────────────
 
 
@@ -162,7 +171,7 @@ def test_each_batch_is_mined_into_one_block_with_its_calls_in_order(tmp_path):
         assert node["block"] == 101, count
         assert mined(node, 101) == [(OWNER, target(i), FIRST_NONCE + i - 1) for i in range(1, count + 1)]
         calls = "1 call" if count == 1 else f"{count} calls"
-        assert f"  COMPLETE: block 101 holds the batch's {calls}" in done.stderr.splitlines(), done.stderr
+        assert f"INFO  COMPLETE: block 101 holds the batch's {calls}" in done.stderr.splitlines(), done.stderr
 
 
 def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
@@ -177,9 +186,9 @@ def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
         assert done.returncode == 0, done.stderr
         assert len(node["blocks"]["101"]) == count
         lines = done.stderr.splitlines()
-        assert f"  Transactions: {','.join(node['blocks']['101'])}" in lines, done.stderr
+        assert f"      Transactions: {','.join(node['blocks']['101'])}" in lines, done.stderr
         runner = os.path.relpath(BAO_BASE / "run", case)
-        assert f"  Its check:    {runner} verify-batch {file} --network mainnet --local --block 101" in lines, lines
+        assert f"      Its check:    {runner} verify-batch {file} --network mainnet --local --block 101" in lines, lines
 
 
 def test_the_node_stamps_blocks_12_seconds_apart_before_the_batch_is_sent(tmp_path):
@@ -219,8 +228,8 @@ def test_two_files_are_refused(tmp_path):
     second = batch_file(tmp_path, "b", range(3, 4))
     done, node, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 3)), second])
 
-    assert done.returncode == 1
-    assert f"❌ unrecognized arguments: {second}" in done.stderr.splitlines(), done.stderr
+    assert done.returncode == 2
+    assert f"run-batch: error: unrecognized arguments: {second}" in done.stderr.splitlines(), done.stderr
     assert commands == []
     assert node["block"] == 100
 
@@ -229,7 +238,7 @@ def test_a_file_that_is_not_there_or_holds_no_call_is_refused(tmp_path):
     missing = tmp_path / "missing.json"
     empty = batch_file(tmp_path, "empty", range(0))
     for case, (file, refusal) in enumerate(
-        ((missing, f"❌ {missing}: no such file"), (empty, f"❌ {empty} holds no calls"))
+        ((missing, f"      {missing}: no such file"), (empty, f"      {empty} holds no calls"))
     ):
         folder = tmp_path / str(case)
         folder.mkdir()
@@ -248,8 +257,8 @@ def test_without_local_nothing_is_sent_and_the_safe_app_is_named(tmp_path):
 
     assert done.returncode == 1
     assert (
-        f"❌ on mainnet the Safe's signers execute the batch, from {file} loaded in the Safe app; --local executes it "
-        "on the local node"
+        f"      on mainnet the Safe's signers execute the batch, from {file} loaded in the Safe app; --local executes "
+        "it on the local node"
     ) in done.stderr.splitlines(), done.stderr
     assert commands == []
     assert node["block"] == 100
@@ -260,7 +269,7 @@ def test_a_batch_for_another_chain_than_the_nodes_is_refused(tmp_path):
     done, node, commands = run(tmp_path, [file], chain_id="8453")
 
     assert done.returncode == 1
-    assert f"❌ {file} is for chain 1, and the local node is chain 8453" in done.stderr.splitlines(), done.stderr
+    assert f"      {file} is for chain 1, and the local node is chain 8453" in done.stderr.splitlines(), done.stderr
     assert commands == [["chain-id"]]
     assert node["block"] == 100
 
@@ -280,7 +289,8 @@ def test_a_batch_on_a_node_its_state_folder_does_not_describe_is_not_sent(tmp_pa
     done, node, commands = run(tmp_path, [file])
 
     assert done.returncode == 1
-    assert f"  harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in done.stderr.splitlines(), done.stderr
+    lines = done.stderr.splitlines()
+    assert f"        harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in lines, done.stderr
     assert commands == [["chain-id"], ["code", emptier]]
     assert node["block"] == 100
 
@@ -288,8 +298,8 @@ def test_a_batch_on_a_node_its_state_folder_does_not_describe_is_not_sent(tmp_pa
 def test_without_a_network_nothing_runs(tmp_path):
     done, _, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 2))], network=None)
 
-    assert done.returncode == 1
-    assert "❌ the following arguments are required: --network" in done.stderr, done.stderr
+    assert done.returncode == 2
+    assert "run-batch: error: the following arguments are required: --network" in done.stderr, done.stderr
     assert commands == []
 
 
@@ -302,12 +312,11 @@ def test_a_call_refused_at_its_estimate_leaves_nothing_of_the_batch_applied(tmp_
     assert (node["block"], node["blocks"], node["pending"]) == (100, {}, [])
     assert node["nonces"][OWNER] == FIRST_NONCE
     assert sent(commands) == [target(2), target(3)]
-    lines = done.stderr.splitlines()
-    assert (
-        f"  FAILED: call 2 of 3, to {target(3)}, was refused: Error: Failed to estimate gas: server returned an error "
-        f"response: error code 3: {REVERT_REASON}"
-    ) in lines, done.stderr
-    assert "  Nothing of the batch is applied: the node is back at block 100." in lines, done.stderr
+    assert _error(done.stderr) == [
+        f"call 2 of 3, to {target(3)}, was refused: Error: Failed to estimate gas: server returned an error "
+        f"response: error code 3: {REVERT_REASON}",
+        "Nothing of the batch is applied: the node is back at block 100.",
+    ]
 
 
 def test_a_call_that_fails_in_the_block_leaves_nothing_of_the_batch_applied(tmp_path):
@@ -317,9 +326,10 @@ def test_a_call_that_fails_in_the_block_leaves_nothing_of_the_batch_applied(tmp_
     assert node["block"] == 100
     assert "101" not in node["blocks"]
     assert node["nonces"][OWNER] == FIRST_NONCE
-    lines = done.stderr.splitlines()
-    assert f"  FAILED: call 2 of 3, to {target(3)}, failed in block 101" in lines, done.stderr
-    assert "  Nothing of the batch is applied: the node is back at block 100." in lines, done.stderr
+    assert _error(done.stderr) == [
+        f"call 2 of 3, to {target(3)}, failed in block 101",
+        "Nothing of the batch is applied: the node is back at block 100.",
+    ]
 
 
 def test_a_block_that_does_not_hold_exactly_the_batch_leaves_nothing_applied(tmp_path):
@@ -336,7 +346,7 @@ def test_a_block_that_does_not_hold_exactly_the_batch_leaves_nothing_applied(tmp
 
         assert done.returncode == 1, setting
         assert (node["block"], node["blocks"], node["pending"]) == (100, {}, []), setting
-        assert f"  FAILED: {problem}" in done.stderr.splitlines(), done.stderr
+        assert _error(done.stderr)[0] == problem, done.stderr
 
 
 def test_the_mining_mode_is_restored_whatever_happens(tmp_path):
@@ -357,10 +367,10 @@ def test_a_node_that_mines_on_a_timer_is_refused(tmp_path):
     done, node, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 2))], automine=False, interval=3)
 
     assert done.returncode == 1
-    assert (
-        "❌ the local node mines a block every 3 seconds (anvil_getIntervalMining): a batch is mined into one block only "
+    assert _error(done.stderr) == [
+        "the local node mines a block every 3 seconds (anvil_getIntervalMining): a batch is mined into one block only "
         "on a node that mines when told to"
-    ) in done.stderr.splitlines(), done.stderr
+    ]
     assert sent(commands) == []
     assert node["automine"] is False
     assert [command for command in commands if command[:2] == ["rpc", "evm_setAutomine"]] == []
@@ -380,12 +390,11 @@ def test_a_first_target_without_an_owner_is_refused(tmp_path):
     done, node, commands = run(tmp_path, [file], ownerless=[target(1)])
 
     assert done.returncode == 1
-    lines = done.stderr.splitlines()
-    assert (
-        f"❌ {target(1)}, the first call's target in {file}, did not answer owner(): Error: could not decode output; "
-        "did you specify the wrong function return data type?"
-    ) in lines, done.stderr
-    assert "   --from <address> names the batch's signer" in lines, done.stderr
+    assert _error(done.stderr) == [
+        f"{target(1)}, the first call's target in {file}, did not answer owner(): Error: could not decode output; "
+        "did you specify the wrong function return data type?",
+        "--from <address> names the batch's signer",
+    ]
     assert sent(commands) == []
     assert node["automine"] is True
 
@@ -393,6 +402,6 @@ def test_a_first_target_without_an_owner_is_refused(tmp_path):
 def test_without_a_file_nothing_runs(tmp_path):
     done, _, commands = run(tmp_path, [])
 
-    assert done.returncode == 1
-    assert "❌ the following arguments are required: file" in done.stderr, done.stderr
+    assert done.returncode == 2
+    assert "run-batch: error: the following arguments are required: file" in done.stderr, done.stderr
     assert commands == []

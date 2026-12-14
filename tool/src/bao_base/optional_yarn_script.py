@@ -20,7 +20,7 @@ from pathlib import Path
 
 from bao_base import log
 
-LOGGER = logging.getLogger("bao_base.optional_yarn_script")
+LOGGER = logging.getLogger(__name__)
 
 
 @log.entry_point

@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from bao_base import storage_successor
+from bao_base import log, storage_successor
 
 FIXTURES = "test/fixtures/BaoUpgradeFixtures.sol"
 GOOD = "test/fixtures/BaoUpgradeGood.sol"
@@ -52,7 +52,7 @@ def mixed(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    build_infos = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
+    build_infos = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     checked, failures = mod.check_builds(build_infos, str(forge_project))
     return checked, {succ: errs for succ, pred, ns, errs in failures}
 
@@ -63,7 +63,7 @@ def mixed_build(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
+    [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     return mod, build_info
 
 
@@ -228,7 +228,7 @@ def slot_errors(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
+    [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     return {where: msg for where, msg in mod.slot_getter_errors(build_info)}
 
 
@@ -255,7 +255,7 @@ def test_misspelled_bao_tag_is_rejected(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
+    [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     tags = {tag for _where, tag in mod.unrecognized_bao_tags(build_info)}
     assert "bao-renamd-from" in tags, "a misspelled @custom:bao-* tag was not caught"
     assert not (
@@ -278,7 +278,7 @@ def test_tags_that_are_not_read_as_they_stand_are_rejected(forge_project):
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    [build_info] = mod._compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
+    [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     reported = sorted(where for where, _message in mod.malformed_bao_tags(build_info))
     assert reported == [
         "MalformedRekeyedTag.S",
@@ -302,7 +302,7 @@ def test_links_compiled_by_two_compiler_versions_are_each_checked(forge_project)
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    build_infos = mod._compiled_build_infos(
+    build_infos = mod.compiled_build_infos(
         str(build_info_dir(forge_project, "_bao_test_two_compilers", SOLC_0828, SOLC_0830))
     )
     assert sorted(build_info["solcVersion"] for build_info in build_infos) == ["0.8.28", "0.8.30"]
@@ -321,10 +321,10 @@ def test_a_link_across_two_compiler_versions_stops_the_run_naming_it(forge_proje
     if shutil.which("forge") is None:
         pytest.skip("forge not available")
     mod = storage_successor
-    build_infos = mod._compiled_build_infos(
+    build_infos = mod.compiled_build_infos(
         str(build_info_dir(forge_project, "_bao_test_across_compilers", SOLC_0828, ACROSS_COMPILERS))
     )
-    with pytest.raises(SystemExit) as stop:
+    with pytest.raises(log.Failure) as stop:
         mod.check_builds(build_infos, str(forge_project))
     message = str(stop.value)
     assert "the probe laying out" in message and "did not build" in message, message

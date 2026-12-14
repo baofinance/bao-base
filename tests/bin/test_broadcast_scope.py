@@ -198,3 +198,22 @@ def test_double_slash_inside_a_string_does_not_comment_out_the_rest_of_the_line(
         ]
     )
     assert lines_flagged(source) == [2]
+
+
+# ── the check, over the files of a repository ───────────────────────────────────────────────────
+
+
+def test_check_names_each_config_created_inside_a_broadcast_and_passes_over_an_ignored_file(tmp_path, monkeypatch):
+    # each creation in scope is a problem, named by file, line and the line's text; a file .validate-ignore exempts
+    # is not read
+    script = tmp_path / "script"
+    script.mkdir()
+    deploy = "vm.startBroadcast();\nConfigPeg_ETH config = new ConfigPeg_ETH();\nvm.stopBroadcast();\n"
+    (script / "Deploy.s.sol").write_text(deploy)
+    (script / "Exempt.s.sol").write_text(deploy)
+    monkeypatch.chdir(tmp_path)
+
+    found = mod.check(["script"], ["script/Exempt.s.sol"])
+
+    assert found.name == "no config object is created inside a vm.startBroadcast() region"
+    assert found.problems == ["script/Deploy.s.sol:2: ConfigPeg_ETH config = new ConfigPeg_ETH();"]

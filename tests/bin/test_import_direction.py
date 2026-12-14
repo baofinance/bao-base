@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from bao_base import log
 from bao_base.import_direction import Remapping, Violation, parse_remappings, violations
 
 IMPORT_DIRECTION = Path(sys.executable).parent / "bao-import-direction"
@@ -246,7 +247,7 @@ def test_parse_remappings_reads_forges_output():
 
 def test_parse_remappings_refuses_a_context_remapping():
     # a remapping limited to the files under a context is not read: it is refused, naming the line
-    with pytest.raises(ValueError, match="lib/dependency/:@x/=lib/x/src/"):
+    with pytest.raises(log.Failure, match="lib/dependency/:@x/=lib/x/src/"):
         parse_remappings("forge-std/=lib/forge-std/src/\nlib/dependency/:@x/=lib/x/src/\n")
 
 
@@ -254,7 +255,8 @@ def test_parse_remappings_refuses_a_context_remapping():
 
 
 def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess:
-    """Run import-direction in a repository holding `files`, with a stub forge first on PATH."""
+    """Run import-direction in a repository holding `files`, with a stub forge first on PATH. Its report is read as
+    wide as its lines run, so none is wrapped."""
     stub = tmp_path / "stub"
     stub.mkdir()
     forge = stub / "forge"
@@ -264,7 +266,7 @@ def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedPr
     return subprocess.run(
         [str(IMPORT_DIRECTION)],
         cwd=root,
-        env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"},
+        env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "COLUMNS": "1000"},
         capture_output=True,
         text=True,
     )
@@ -280,10 +282,12 @@ def test_the_command_fails_naming_each_import_into_a_test_folder(tmp_path):
         },
     )
 
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ src/ and script/ import nothing from a test/ folder" in lines, result.stdout + result.stderr
     assert (
-        ' ✘  script/Deploy.s.sol:4: imports "@dependency-test/Mock.sol", which is lib/dependency/test/Mock.sol, in a '
-        "test/ folder" in result.stdout.splitlines()
+        '    * script/Deploy.s.sol:4: imports "@dependency-test/Mock.sol", which is lib/dependency/test/Mock.sol, in '
+        "a test/ folder" in lines
     ), result.stdout + result.stderr
 
 
@@ -298,4 +302,4 @@ def test_the_command_passes_a_repository_whose_imports_run_one_way(tmp_path):
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "SUCCESS: (src/ and script/ import nothing from a test/ folder)" in result.stdout.splitlines()
+    assert result.stdout.splitlines() == ["✓ src/ and script/ import nothing from a test/ folder"], result.stdout

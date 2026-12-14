@@ -3,14 +3,19 @@
 A message is its level's name, padded to five and coloured on a terminal, then the text. BAO_BASE_VERBOSITY sets
 which levels show: INFO and above at 0, INFO1 to INFO4 as it rises to 4, only WARN and ERROR below 0. DEBUG names
 the modules whose debug messages show. An error says where it was logged, and so does every message while DEBUG is
-set. Only bao-base's own messages are shown: a library's keep Python's defaults.
+set. The handler is the root logger's, as Python's logging HOWTO configures an application: every module's logger is
+`logging.getLogger(__name__)`, and a library's messages show the same way.
 
 A level's colour is its style in the palette every tool's output shares, shown as rich shows a result in that style.
 A tool's main wears `entry_point`, which configures the logging and reports a Failure as one error, with exit status 1.
 """
 
+import ast
 import io
 import logging
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from rich.color import ColorSystem
@@ -118,8 +123,59 @@ def test_no_colour_with_NO_COLOR_set():
     assert "\x1b" not in written({"NO_COLOR": "1"}, (logging.INFO, "hello"), stream=Terminal())
 
 
-def test_a_librarys_info_messages_are_not_shown():
-    assert written({}, (logging.INFO, "hello"), logger="some_library") == ""
+def test_a_librarys_warning_shows_as_bao_bases():
+    # The handler is the root logger's, so a library's message takes the form a tool's does.
+    assert written({}, (logging.WARNING, "hello"), logger="some_library") == "WARN  hello\n"
+
+
+def test_a_handler_another_put_on_the_root_stays_and_receives_bao_bases_messages():
+    # pytest's log capture keeps a handler of its own on the root logger: configuring replaces only bao-base's.
+    received = []
+
+    class Recording(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            received.append(record.getMessage())
+
+    other = Recording()
+    logging.getLogger().addHandler(other)
+    try:
+        written({}, (logging.INFO, "first"))
+        written({}, (logging.INFO, "second"))
+    finally:
+        logging.getLogger().removeHandler(other)
+
+    assert received == ["first", "second"]
+
+
+def test_every_module_names_its_logger_after_itself():
+    # Each module's logger is the HOWTO's `logging.getLogger(__name__)`: no module types a logger's name, so none can
+    # name one the configuration does not reach.
+    package = Path(log.__file__).parent
+    named = [
+        f"{path.name}:{node.lineno}: {ast.unparse(node)}"
+        for path in sorted(package.glob("*.py"))
+        if path.name != "log.py"
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func).endswith("getLogger")
+        and ast.unparse(node) != "logging.getLogger(__name__)"
+    ]
+
+    assert named == []
+
+
+def test_a_tool_run_by_python_m_reports_a_failure_as_one_error_record(tmp_path):
+    # Run by `python -m`, a tool's module is `__main__`, and its error shows as it does when `run` starts the tool.
+    missing = tmp_path / "Missing.sol"
+
+    done = subprocess.run(
+        [sys.executable, "-m", "bao_base.solidity_functions", str(missing)], capture_output=True, text=True
+    )
+
+    lines = done.stderr.splitlines()
+    assert done.returncode == 1, done.stderr
+    assert lines[0].startswith("ERROR ") and lines[0].endswith(":"), done.stderr
+    assert lines[1:] == [f"      not a file: {missing}"], done.stderr
 
 
 def test_configured_twice_each_message_is_written_once():

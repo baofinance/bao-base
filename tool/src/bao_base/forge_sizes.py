@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from bao_base import log
 from bao_base.forge_test_runs import verbosity
 
-LOGGER = logging.getLogger("bao_base.forge_sizes")
+LOGGER = logging.getLogger(__name__)
 
 BUILD = "out/_sizes"
 CACHE = "cache/_sizes"

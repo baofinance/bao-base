@@ -9,6 +9,7 @@ were handed, which tested the stubs as much as the runner.
 """
 
 import contextlib
+import itertools
 import json
 import os
 import pathlib
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from bao_base import run_script
+from bao_base import log, run_script
 
 NOW = datetime(2026, 8, 25, 12, 30, 45, tzinfo=timezone.utc)
 
@@ -239,7 +240,7 @@ def test_a_live_broadcast_from_a_changed_tree_is_refused_naming_each_change():
     # No commit holds the code it would deploy: a submodule moved or edited counts as a change.
     refusal = run_script.tree_refusal(_invocation(broadcast=True, account="deployer"), _CHANGED)
     assert refusal == (
-        "❌ a broadcast to mainnet is refused: the tree has uncommitted changes, so no commit holds the code it would"
+        "a broadcast to mainnet is refused: the tree has uncommitted changes, so no commit holds the code it would"
         " deploy:\n M src/minter/Minter_v4.sol\n M lib/bao-base"
     )
 
@@ -315,37 +316,44 @@ def test_nothing_is_settled_when_the_script_wrote_no_state(tmp_path):
     ],
     ids=["network missing", "salt missing", "script name missing"],
 )
-def test_a_missing_requirement_names_itself(argv, expected):
+def test_a_missing_requirement_names_itself(argv, expected, capsys):
     # --network names the RPC, the state folder and the script's NETWORK: without it the deployment would target
     # whatever the RPC defaulted to.
     with pytest.raises(SystemExit) as raised:
         run_script.parse_arguments(argv)
-    assert expected in str(raised.value)
+    assert raised.value.code == 2
+    assert expected in capsys.readouterr().err
 
 
-def test_a_broadcast_not_on_a_local_node_needs_an_account():
+def test_a_broadcast_not_on_a_local_node_needs_an_account(capsys):
     # A broadcast that is not local is signed with a keystore account; a dry run sends nothing, and a local node's
     # sender is impersonated.
     with pytest.raises(SystemExit) as raised:
         run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--broadcast"])
-    assert "❌ --account required: a broadcast that is not --local signs with a keystore account" == str(raised.value)
+    assert raised.value.code == 2
+    assert (
+        "run-script: error: --account required: a broadcast that is not --local signs with a keystore account"
+        in capsys.readouterr().err.splitlines()
+    )
     for accepted in (["--broadcast", "--account", "deployer"], [], ["--local", "--broadcast"]):
         run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", *accepted])
 
 
-def test_timestamp_without_local_is_refused():
+def test_timestamp_without_local_is_refused(capsys):
     # It names a subdirectory of the local state directory, which only exists in local mode; accepted
     # silently it would write state somewhere no later run reads.
     with pytest.raises(SystemExit) as raised:
         run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--timestamp"])
-    assert "--timestamp requires --local" in str(raised.value)
+    assert raised.value.code == 2
+    assert "run-script: error: --timestamp requires --local" in capsys.readouterr().err.splitlines()
 
 
-def test_an_unknown_option_is_refused_rather_than_forwarded_to_forge():
+def test_an_unknown_option_is_refused_rather_than_forwarded_to_forge(capsys):
     # Forwarding it would surface as a forge error about a flag the caller never typed at forge.
     with pytest.raises(SystemExit) as raised:
         run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--wat"])
-    assert "--wat" in str(raised.value)
+    assert raised.value.code == 2
+    assert "run-script: error: unrecognized arguments: --wat" in capsys.readouterr().err.splitlines()
 
 
 def test_everything_after_the_separator_is_left_for_forge():
@@ -559,9 +567,9 @@ def test_a_failed_run_keeps_its_pending_file_and_exits_non_zero(project, tmp_pat
     pending, _ = _state_files(tmp_path)
     project.returncode = 1
     project.pending_written = "partial"
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
-    assert raised.value.code == 1
+    assert str(raised.value) == f"forge exited 1\nState:      .pending left for debugging at {pending}"
     assert pending.read_text() == "partial"
 
 
@@ -609,10 +617,10 @@ def test_a_failed_run_leaves_its_batches_out_of_the_batch_folder(project, tmp_pa
     project.returncode = 1
     project.batches = ("GOLD@harbor_multisig",)
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet")
 
-    assert raised.value.code == 1
+    assert str(raised.value) == f"forge exited 1\nBatches:    left for debugging in {pending}"
     assert not folder.exists()
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
     assert [file.name for file in pending.iterdir()] == [f"Deploy_Thing_mainnet_{timestamp}_GOLD@harbor_multisig.json"]
@@ -629,10 +637,13 @@ def test_a_run_forge_fails_after_its_broadcast_is_mined_keeps_its_state_and_batc
     project.batches = ("SILVER@harbor_multisig",)
     project.recorded = ("0xaa", "0xbb")
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
-    assert raised.value.code == 1
+    assert str(raised.value) == (
+        "forge exited 1 once every transaction it sent was mined "
+        "(broadcast/Deploy_Thing_mainnet.s.sol/1/run-latest.json): the run deployed, so its state and batches are kept"
+    )
     assert final.read_text() == "deployed"
     assert not pending.exists()
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
@@ -654,10 +665,9 @@ def test_a_run_forge_fails_before_its_broadcast_is_mined_keeps_its_state_and_bat
     project.recorded = ("0xaa", "0xbb")
     project.receipts = receipts
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure, match="^forge exited 1\n"):
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
-    assert raised.value.code == 1
     assert (pending.read_text(), final.exists(), folder.exists()) == ("partial", False, False)
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
     names = [file.name for file in pending_batches.iterdir()]
@@ -673,7 +683,7 @@ def test_a_live_broadcast_that_deployed_writes_the_verification_report(project, 
     project.pending_written = "deployed"
     project.recorded = ("0xaa",)
 
-    with pytest.raises(SystemExit) if returncode else contextlib.nullcontext():
+    with pytest.raises(log.Failure) if returncode else contextlib.nullcontext():
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
     assert project.reports == [(tmp_path, "mainnet", "harbor_v1", False, True)]
@@ -688,7 +698,7 @@ def test_a_local_broadcast_or_a_dry_run_writes_no_verification_report(project, a
 
 
 # A report Etherscan refuses fails the run, after the deploy's state and batches are kept and the next steps named.
-def test_a_refused_verification_report_fails_the_run_after_the_deploy_is_kept(project, tmp_path, capsys):
+def test_a_refused_verification_report_fails_the_run_after_the_deploy_is_kept(project, tmp_path, logged):
     project.report_refusal = run_script.state_findings.EtherscanRefused("Etherscan getsourcecode 0xa1")
     pending, final = _state_files(tmp_path)
     _, folder = _batch_folders(tmp_path)
@@ -696,14 +706,12 @@ def test_a_refused_verification_report_fails_the_run_after_the_deploy_is_kept(pr
     project.batches = ("GOLD@harbor_multisig",)
     project.recorded = ("0xaa",)
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
-    assert raised.value.code == 1
+    assert str(raised.value) == "the verification report is not written: Etherscan getsourcecode 0xa1"
     assert (final.read_text(), pending.exists(), len(list(folder.iterdir()))) == ("deployed", False, 1)
-    errors = capsys.readouterr().err
-    assert "Next, for the signers" in errors
-    assert "❌ the verification report is not written: Etherscan getsourcecode 0xa1" in errors, errors
+    assert "INFO  Next, for the signers" in logged.readouterr().err
 
 
 def test_a_stale_pending_batch_folder_is_removed_before_forge_runs(project, tmp_path):
@@ -748,16 +756,16 @@ def test_an_unreachable_rpc_stops_before_forge_runs(project, monkeypatch):
     # Nothing downstream is meaningful without a chain id, and running forge anyway would fail with
     # forge's own error rather than the one naming the RPC that could not be reached.
     project.rpc_fails = True
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet")
     assert "RPC failed" in str(raised.value)
     assert not any(command[0] == "forge" for command in project.calls)
 
 
 def test_a_script_that_does_not_exist_stops_before_any_process_starts(project):
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         run_script.main(["Deploy_Missing_mainnet", "--salt", "s", "--network", "mainnet"])
-    assert "script/Deploy_Missing_mainnet.s.sol" in str(raised.value)
+    assert str(raised.value) == "Script not found: script/Deploy_Missing_mainnet.s.sol"
     assert project.calls == []
 
 
@@ -765,9 +773,9 @@ def test_running_outside_a_project_root_is_refused(tmp_path, monkeypatch):
     # Every path it builds is relative to the working directory, so from the wrong one it would
     # compose a command that is wrong rather than one that fails.
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         run_script.main(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet"])
-    assert "project root" in str(raised.value)
+    assert str(raised.value) == "Run from project root"
 
 
 # ── main: what a local run does to the node before forge runs ─────────────────────────────────────
@@ -846,11 +854,11 @@ def test_a_local_run_has_the_node_stamp_blocks_12_seconds_apart_before_it_sends(
 
 def test_a_refused_funding_stops_the_run_before_forge(project, monkeypatch):
     project.transfer_fails = True
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
     assert str(raised.value) == (
-        f"❌ the transfer to {NODE_FACTORY_OWNER} from {run_script.ANVIL_SENDER} was refused: "
+        f"the transfer to {NODE_FACTORY_OWNER} from {run_script.ANVIL_SENDER} was refused: "
         "Error: insufficient funds for gas * price + value"
     )
     assert _position(project.calls, "forge") == -1, project.calls
@@ -880,12 +888,12 @@ def test_a_local_run_makes_its_sender_an_operator_as_the_factory_s_owner_before_
     assert int(arguments[3]) > margin_days * 24 * 60 * 60, command
 
 
-def test_a_local_run_says_what_it_did_to_the_node(project, monkeypatch, capsys):
+def test_a_local_run_says_what_it_did_to_the_node(project, monkeypatch, logged):
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    printed = capsys.readouterr().err.splitlines()
-    assert f"  Local node: the factory owner {NODE_FACTORY_OWNER} holds 1.000000000000000000 ETH" in printed
-    assert f"  Local node: the sender {run_script.ANVIL_SENDER} is a BaoFactory operator for a year" in printed
+    printed = logged.readouterr().err.splitlines()
+    assert f"INFO  Local node: the factory owner {NODE_FACTORY_OWNER} holds 1.000000000000000000 ETH" in printed
+    assert f"INFO  Local node: the sender {run_script.ANVIL_SENDER} is a BaoFactory operator for a year" in printed
 
 
 def test_a_local_run_with_an_account_sets_no_operator(project, monkeypatch):
@@ -915,7 +923,7 @@ def test_a_local_run_on_a_node_its_state_folder_does_not_describe_stops_before_a
         )
     project.without_code = {minter, emptier.lower()}
 
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(log.Failure) as stopped:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
     assert f"  harbor_v1.state.json: the implementation Minter_v2_Emptier at {emptier}" in str(stopped.value), str(
@@ -938,22 +946,22 @@ def test_a_run_on_a_network_leaves_the_node_alone(project, monkeypatch):
 
 def test_a_factory_that_does_not_answer_stops_the_run_before_forge(project, monkeypatch):
     project.owner_fails = True
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
     assert str(raised.value).startswith(
-        f"❌ BaoFactory {run_script.BAO_FACTORY} did not answer owner() on the local node: Error: could not decode"
+        f"BaoFactory {run_script.BAO_FACTORY} did not answer owner() on the local node: Error: could not decode"
     ), raised.value
     assert _position(project.calls, "forge") == -1, project.calls
 
 
 def test_a_refused_operator_grant_stops_the_run_before_forge(project, monkeypatch):
     project.send_fails = True
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(log.Failure) as raised:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
     assert str(raised.value) == (
-        f"❌ the operator grant to {run_script.ANVIL_SENDER} was refused: Error: execution reverted: Unauthorized"
+        f"the operator grant to {run_script.ANVIL_SENDER} was refused: Error: execution reverted: Unauthorized"
     )
     assert _position(project.calls, "forge") == -1, project.calls
 
@@ -961,15 +969,24 @@ def test_a_refused_operator_grant_stops_the_run_before_forge(project, monkeypatc
 # ── main: the batches a run saved, for their signer ───────────────────────────────────────────────
 
 
-def _next_steps(printed):
-    """The lines a run ends with, from the one that says what comes next."""
+def _record(printed, start):
+    """The lines of the record in `printed` whose text starts with `start`, without their indentation; none when there
+    is no such record."""
     lines = printed.splitlines()
-    starts = [index for index, line in enumerate(lines) if line.startswith("  Next")]
-    return lines[starts[0] :] if starts else []
+    starts = [index for index, line in enumerate(lines) if line.startswith(f"INFO  {start}")]
+    if not starts:
+        return []
+    further = itertools.takewhile(lambda line: line.startswith(" " * 6), lines[starts[0] + 1 :])
+    return [line[6:] for line in [lines[starts[0]], *further]]
+
+
+def _next_steps(printed):
+    """The record that says what comes next, a line each."""
+    return _record(printed, "Next")
 
 
 def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_saved(
-    project, tmp_path, monkeypatch, capsys
+    project, tmp_path, monkeypatch, logged
 ):
     # Two batches, saved in an order their names do not sort in. An earlier run's batch of the same script and another
     # script's are in the folder too, and are not named. Each command is bao-base's run-batch, by its path from here,
@@ -981,9 +998,9 @@ def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_s
     project.batches = ("seed@harbor_multisig", "configure@harbor_multisig")
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    steps = _next_steps(capsys.readouterr().err)
+    steps = _next_steps(logged.readouterr().err)
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
-    assert steps[0] == "  Next, on the node, as each batch's signer, in this order:", steps
+    assert steps[0] == "Next, on the node, as each batch's signer, in this order:", steps
     commands = [line.split() for line in steps[1:]]
     assert len(commands) == 2, steps
     for (run, *arguments), batch in zip(commands, ("seed", "configure")):
@@ -997,14 +1014,14 @@ def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_s
         ], steps
 
 
-def test_a_run_on_a_network_ends_naming_each_batch_for_the_safe_app(project, monkeypatch, capsys):
+def test_a_run_on_a_network_ends_naming_each_batch_for_the_safe_app(project, monkeypatch, logged):
     project.batches = ("GOLD@harbor_multisig",)
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
     timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
-    assert _next_steps(capsys.readouterr().err) == [
-        "  Next, for the signers to execute in the Safe app, in this order:",
-        f"    deployments/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_GOLD@harbor_multisig.json",
+    assert _next_steps(logged.readouterr().err) == [
+        "Next, for the signers to execute in the Safe app, in this order:",
+        f"  deployments/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_GOLD@harbor_multisig.json",
     ]
 
 
@@ -1025,28 +1042,26 @@ def test_main_returns_the_batch_files_the_run_saved_in_order(project, tmp_path):
     ]
 
 
-def test_a_run_that_saved_no_batch_names_no_next_step(project, monkeypatch, capsys):
+def test_a_run_that_saved_no_batch_names_no_next_step(project, monkeypatch, logged):
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    assert _next_steps(capsys.readouterr().err) == []
+    assert _next_steps(logged.readouterr().err) == []
 
 
-def test_a_dry_run_lists_its_batches_for_review_with_no_next_step(project, monkeypatch, capsys):
+def test_a_dry_run_lists_its_batches_for_review_with_no_next_step(project, monkeypatch, logged):
     # A dry run deploys nothing, but its script saves its batches all the same: they can call contracts that were never
     # deployed, so they are listed to be read, not to be executed. On a local node and on a network.
     for case, arguments in enumerate((["--local"], [])):
         project.batches = (f"case{case}@harbor_multisig",)
         _invoke("--salt", "harbor_v1", "--network", "mainnet", *arguments)
 
-        printed = capsys.readouterr().err
+        printed = logged.readouterr().err
         timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
         folder = "deployments/local/mainnet" if arguments else "deployments/mainnet"
         assert _next_steps(printed) == [], printed
-        lines = printed.splitlines()
-        assert "  Saved by a dry run, for review: nothing was deployed" in lines, printed
-        start = lines.index("  Saved by a dry run, for review: nothing was deployed")
-        assert lines[start + 1 :] == [
-            f"    {folder}/batch/Deploy_Thing_mainnet_{timestamp}_case{case}@harbor_multisig.json"
+        assert _record(printed, "Saved by a dry run") == [
+            "Saved by a dry run, for review: nothing was deployed",
+            f"  {folder}/batch/Deploy_Thing_mainnet_{timestamp}_case{case}@harbor_multisig.json",
         ], printed
 
 
@@ -1056,28 +1071,28 @@ _DEPLOYED = ("0x" + "a" * 64, "0x" + "b" * 64)
 
 
 def _deploy_lines(printed):
-    return [line for line in printed.splitlines() if line.startswith("  Deploy transactions:")]
+    return [line for line in printed.splitlines() if line.startswith("INFO  Deploy transactions:")]
 
 
 @pytest.mark.parametrize("arguments", [["--local"], ["--account", "deployer"]])
-def test_a_broadcast_prints_the_deploys_transactions(project, monkeypatch, capsys, arguments):
+def test_a_broadcast_prints_the_deploys_transactions(project, monkeypatch, logged, arguments):
     # forge's record of the run names them in the order sent; they print comma-separated, for `cast receipt`. On a
     # local node and on a network.
     project.recorded = _DEPLOYED
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", *arguments)
 
-    assert _deploy_lines(capsys.readouterr().err) == [f"  Deploy transactions: {','.join(_DEPLOYED)}"]
+    assert _deploy_lines(logged.readouterr().err) == [f"INFO  Deploy transactions: {','.join(_DEPLOYED)}"]
 
 
-def test_the_record_is_read_from_the_broadcast_folder_forge_resolves(project, monkeypatch, capsys):
+def test_the_record_is_read_from_the_broadcast_folder_forge_resolves(project, monkeypatch, logged):
     project.broadcast_folder = "elsewhere"
     project.recorded = _DEPLOYED
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    assert _deploy_lines(capsys.readouterr().err) == [f"  Deploy transactions: {','.join(_DEPLOYED)}"]
+    assert _deploy_lines(logged.readouterr().err) == [f"INFO  Deploy transactions: {','.join(_DEPLOYED)}"]
 
 
-def test_a_record_an_earlier_run_left_is_not_this_runs(project, tmp_path, monkeypatch, capsys):
+def test_a_record_an_earlier_run_left_is_not_this_runs(project, tmp_path, monkeypatch, logged):
     # A run that sends no transaction writes no record: the one in the folder is an earlier run's, and is not printed.
     earlier = "0x" + "e" * 64
     folder = tmp_path / "broadcast" / "Deploy_Thing_mainnet.s.sol" / "1"
@@ -1085,20 +1100,21 @@ def test_a_record_an_earlier_run_left_is_not_this_runs(project, tmp_path, monkey
     (folder / "run-latest.json").write_text(json.dumps({"transactions": [{"hash": earlier}], "timestamp": 1}))
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    printed = capsys.readouterr().err
+    printed = logged.readouterr().err
     assert _deploy_lines(printed) == [
-        "  Deploy transactions: none: forge recorded no transaction of this run in broadcast/Deploy_Thing_mainnet.s.sol/1"
+        "INFO  Deploy transactions: none: forge recorded no transaction of this run in "
+        "broadcast/Deploy_Thing_mainnet.s.sol/1"
     ], printed
     assert earlier not in printed
 
 
-def test_a_dry_run_prints_no_deploy_transactions(project, monkeypatch, capsys):
+def test_a_dry_run_prints_no_deploy_transactions(project, monkeypatch, logged):
     # forge records a dry run's transactions too, under dry-run/: none of them was sent. On a local node and on a network.
     project.recorded = _DEPLOYED
     for arguments in (["--local"], []):
         _invoke("--salt", "harbor_v1", "--network", "mainnet", *arguments)
 
-        assert _deploy_lines(capsys.readouterr().err) == []
+        assert _deploy_lines(logged.readouterr().err) == []
 
 
 def test_two_records_of_the_run_stop_it_naming_both(project, tmp_path, monkeypatch):
@@ -1108,22 +1124,22 @@ def test_two_records_of_the_run_stop_it_naming_both(project, tmp_path, monkeypat
     later = int(time.time() * 1000) + 60_000
     (folder / "deploy-latest.json").write_text(json.dumps({"transactions": [], "timestamp": later}))
     project.recorded = _DEPLOYED
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(log.Failure) as stopped:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
     assert str(stopped.value) == (
-        "❌ forge wrote more than one record since the run started: "
+        "forge wrote more than one record since the run started: "
         "broadcast/Deploy_Thing_mainnet.s.sol/1/deploy-latest.json, broadcast/Deploy_Thing_mainnet.s.sol/1/run-latest.json"
     )
 
 
 def test_a_recorded_transaction_with_no_hash_stops_the_run(project, monkeypatch):
     project.recorded = (_DEPLOYED[0], None)
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(log.Failure) as stopped:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
     assert str(stopped.value) == (
-        "❌ forge's record broadcast/Deploy_Thing_mainnet.s.sol/1/run-latest.json names transaction 2 with no hash"
+        "forge's record broadcast/Deploy_Thing_mainnet.s.sol/1/run-latest.json names transaction 2 with no hash"
     )
 
 
@@ -1133,10 +1149,10 @@ def test_a_recorded_transaction_with_no_hash_stops_the_run(project, monkeypatch)
 def test_a_live_broadcast_from_a_changed_tree_stops_before_anything_runs(project, monkeypatch):
     # Refused before the RPC is asked anything, and before forge runs.
     project.git_status = _CHANGED
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(log.Failure) as stopped:
         _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", "--account", "deployer")
 
-    assert str(stopped.value).startswith("❌ a broadcast to mainnet is refused")
+    assert str(stopped.value).startswith("a broadcast to mainnet is refused")
     assert [call[0] for call in project.calls] == ["git"]
 
 

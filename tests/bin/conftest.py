@@ -10,10 +10,33 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, log
 
 # The folder of the environment's commands, which holds each tool's entry point, `bao-<name>`.
 _ENTRY_POINTS = Path(sys.executable).parent
+
+
+class _StandardError:
+    """The standard error current at each write. pytest's capsys gives each phase of a test a stream of its own, and
+    closes the one a fixture saw in the setup phase before the test runs."""
+
+    def write(self, text: str) -> int:
+        return sys.stderr.write(text)
+
+    def flush(self) -> None:
+        sys.stderr.flush()
+
+    def isatty(self) -> bool:
+        return sys.stderr.isatty()
+
+
+@pytest.fixture
+def logged(capsys):
+    """`capsys`, with bao-base's messages shown on the standard error it reads as an entry point shows them at the
+    default verbosity: for a test that calls a function below a tool's entry point and reads what it said."""
+    log.configure({}, _StandardError())
+    return capsys
+
 
 # A stand-in for a command a tool runs. It runs under this interpreter by its absolute path, so it never finds itself
 # on PATH, and appends each call's arguments to its record as one JSON line.
