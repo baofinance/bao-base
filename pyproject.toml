@@ -6,6 +6,10 @@ requires-python = ">=3.9,<3.14"
 
 dependencies = [
   "ruff==0.15.22",
+  # lint-bash's shellcheck and shfmt: each package is a wheel holding the tool, so every computer and CI run the
+  # same version, and nothing is downloaded when lint-bash runs.
+  "shellcheck-py==0.11.0.1",
+  "shfmt-py==4.3.0",
   # Core data utilities
   "pandas~=2.2.3",
   "tabulate~=0.9.0",
@@ -59,6 +63,7 @@ bao-fmt-sol = "bao_base.fmt_sol:main"
 bao-gas = "bao_base.forge_test_runs:run_gas"
 bao-gas-usd = "bao_base.gas_usd:main"
 bao-import-direction = "bao_base.import_direction:main"
+bao-lint-bash = "bao_base.lint_bash:main"
 bao-lint-python = "bao_base.lint_python:main"
 bao-lint-sol = "bao_base.lint_sol:main"
 bao-optional-yarn-script = "bao_base.optional_yarn_script:main"
