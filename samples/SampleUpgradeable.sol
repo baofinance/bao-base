@@ -13,10 +13,10 @@ contract SampleUpgradeable is Initializable, Ownable, UUPSUpgradeable {
     //------------------------------------------------------------------------------------
 
     // cast index-erc7201 bao.storage.SampleUpgradeable
-    bytes32 private constant _SAMPLE_UPGRADEABLE = 0x2a0a4f18e92346647b28b178305e236e1a4a051a6459d8e156d492b387236500;
+    bytes32 private constant _SAMPLE_UPGRADEABLE = 0xadde7f9c58e17d37b79d3d42bcf3cc2ef93806a57482261bf94ec0236d2ae000;
 
     // the storage layout with the @custom:storage storage location directive
-    /// @custom:storage-location erc7201:_SAMPLE_UPGRADEABLE
+    /// @custom:storage-location erc7201:bao.storage.SampleUpgradeable
     struct SampleUpgradeableStorage {
         // put your state storage here, just like you would in a normal contract, e.g.
         uint256 myValue;
