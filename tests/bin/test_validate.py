@@ -185,9 +185,9 @@ def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path):
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "✗ every reinitializer in src/ carries an access check" in lines, result.stdout + result.stderr
-    assert (
-        "    * src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check" in lines
-    ), result.stdout + result.stderr
+    assert "    * src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check" in lines, (
+        result.stdout + result.stderr
+    )
 
 
 def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):

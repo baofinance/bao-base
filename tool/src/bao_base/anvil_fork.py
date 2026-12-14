@@ -112,8 +112,7 @@ def local_state_refusal(local: Path, source: Path) -> str | None:
         return None
     return "\n".join(
         [
-            f"{local.resolve()}/ does not describe the local node, which holds no code at these contracts it "
-            "records:",
+            f"{local.resolve()}/ does not describe the local node, which holds no code at these contracts it records:",
             *missing,
             f"  To start a node this folder describes: from {Path.cwd()}, bao-base's `run anvil --network {local.name} "
             "... --state copy`",

@@ -313,9 +313,7 @@ def _git(arguments: list[str]) -> str:
     error."""
     done = subprocess.run(["git", *arguments], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise log.Failure(
-            f"git {' '.join(arguments)} failed: {done.stderr.strip() or f'git exited {done.returncode}'}"
-        )
+        raise log.Failure(f"git {' '.join(arguments)} failed: {done.stderr.strip() or f'git exited {done.returncode}'}")
     return done.stdout
 
 

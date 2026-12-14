@@ -446,7 +446,7 @@ def complete(
     created: Callable[[str, str, str], str | None],
     history: Callable[[str, str, int], History],
     verified: Callable[[str, str, int], tuple[str, str] | None],
-    run:Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> list[str]:
     """Each state file under `root` completed with what `baselines` prove and the proxies' events, and the problems
     that stopped an entry. `created(address, network, estimate)` finds a contract's creation; `history(proxy, network,

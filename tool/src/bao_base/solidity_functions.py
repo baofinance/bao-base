@@ -26,6 +26,7 @@ Usage:
   --all          include internal/private/declaration-only functions
   --min-lines N  hide functions whose body span is below N lines
 """
+
 from __future__ import annotations
 
 import argparse
@@ -47,28 +48,55 @@ def blank_comments_and_strings(src: str) -> str:
         nxt = src[i + 1] if i + 1 < n else ""
         if state == "code":
             if c == "/" and nxt == "/":
-                state = "line_comment"; out.append("  "); i += 2; continue
+                state = "line_comment"
+                out.append("  ")
+                i += 2
+                continue
             if c == "/" and nxt == "*":
-                state = "block_comment"; out.append("  "); i += 2; continue
+                state = "block_comment"
+                out.append("  ")
+                i += 2
+                continue
             if c == '"':
-                state = "string"; out.append(" "); i += 1; continue
+                state = "string"
+                out.append(" ")
+                i += 1
+                continue
             if c == "'":
-                state = "char"; out.append(" "); i += 1; continue
-            out.append(c); i += 1; continue
+                state = "char"
+                out.append(" ")
+                i += 1
+                continue
+            out.append(c)
+            i += 1
+            continue
         if state == "line_comment":
-            out.append("\n" if c == "\n" else " "); i += 1
+            out.append("\n" if c == "\n" else " ")
+            i += 1
             if c == "\n":
                 state = "code"
             continue
         if state == "block_comment":
             if c == "*" and nxt == "/":
-                state = "code"; out.append("  "); i += 2; continue
-            out.append("\n" if c == "\n" else " "); i += 1; continue
+                state = "code"
+                out.append("  ")
+                i += 2
+                continue
+            out.append("\n" if c == "\n" else " ")
+            i += 1
+            continue
         if c == "\\":
-            out.append("  "); i += 2; continue
+            out.append("  ")
+            i += 2
+            continue
         if (state == "string" and c == '"') or (state == "char" and c == "'"):
-            state = "code"; out.append(" "); i += 1; continue
-        out.append("\n" if c == "\n" else " "); i += 1; continue
+            state = "code"
+            out.append(" ")
+            i += 1
+            continue
+        out.append("\n" if c == "\n" else " ")
+        i += 1
+        continue
     return "".join(out)
 
 
@@ -107,7 +135,7 @@ def find_functions(src: str):
         k = j + 1
         while k < len(code) and code[k] not in "{;":
             k += 1
-        header = code[m.start():k]
+        header = code[m.start() : k]
         is_decl = k >= len(code) or code[k] == ";"
         if is_decl:
             end_off = k
@@ -127,11 +155,18 @@ def find_functions(src: str):
         scope = ""
         for sm in scope_re.finditer(code, 0, m.start()):
             scope = sm.group(2)
-        funcs.append({
-            "name": name, "vis": vis, "is_decl": is_decl, "scope": scope,
-            "start_off": m.start(), "end_off": end_off,
-            "start_line": line_of(m.start(), line_starts), "end_line": line_of(end_off, line_starts),
-        })
+        funcs.append(
+            {
+                "name": name,
+                "vis": vis,
+                "is_decl": is_decl,
+                "scope": scope,
+                "start_off": m.start(),
+                "end_off": end_off,
+                "start_line": line_of(m.start(), line_starts),
+                "end_line": line_of(end_off, line_starts),
+            }
+        )
     return funcs
 
 
@@ -150,7 +185,7 @@ def resolve_link_placeholders(bytecode_hex: str, artifact_path: Path) -> tuple[s
     resolved, count = LINK_PLACEHOLDER.subn("0" * 40, bytecode_hex)
     stray = re.search(r"[^0-9a-fA-F]", resolved)
     if stray is not None:
-        context = resolved[max(0, stray.start() - 20):stray.start() + 20]
+        context = resolved[max(0, stray.start() - 20) : stray.start() + 20]
         raise log.Failure(
             f"{artifact_path}: deployedBytecode is not hexadecimal at character "
             f"{stray.start()} ({stray.group()!r}), after replacing {count} library placeholder(s). "
@@ -165,23 +200,23 @@ def opcode_offsets(bytecode_hex: str):
     i = 0
     while i < len(b):
         op = b[i]
-        ln = 1 + (op - 0x5f) if 0x60 <= op <= 0x7f else 1
+        ln = 1 + (op - 0x5F) if 0x60 <= op <= 0x7F else 1
         yield ln
         i += ln
 
 
 def parse_source_map(sm: str):
-    s = l = f = 0
+    start = length = source_index = 0
     entries = []
     for e in sm.split(";"):
         parts = e.split(":")
         if len(parts) > 0 and parts[0] != "":
-            s = int(parts[0])
+            start = int(parts[0])
         if len(parts) > 1 and parts[1] != "":
-            l = int(parts[1])
+            length = int(parts[1])
         if len(parts) > 2 and parts[2] != "":
-            f = int(parts[2])
-        entries.append((s, l, f))
+            source_index = int(parts[2])
+        entries.append((start, length, source_index))
     return entries
 
 
@@ -253,12 +288,16 @@ def main() -> int:
         func_bytes, overhead, total, links = attribute_bytecode(funcs, artifact)
         rows = [(func_bytes[id(fn)], fn) for fn in funcs if keep(fn) and not fn["is_decl"]]
         rows.sort(key=lambda r: r[0], reverse=True)
-        print(f"# {args.file} :: {contract} — actual deployed bytecode attribution (total {total} bytes, "
-              f"EIP-170 limit 24576)")
+        print(
+            f"# {args.file} :: {contract} — actual deployed bytecode attribution (total {total} bytes, "
+            f"EIP-170 limit 24576)"
+        )
         if links:
-            print(f"# links {len(links)} external librar{'y' if len(links) == 1 else 'ies'}: "
-                  f"{', '.join(links)}. Each call site below counts only its DELEGATECALL stub; the "
-                  f"library bodies deploy separately and are not in this total.")
+            print(
+                f"# links {len(links)} external librar{'y' if len(links) == 1 else 'ies'}: "
+                f"{', '.join(links)}. Each call site below counts only its DELEGATECALL stub; the "
+                f"library bodies deploy separately and are not in this total."
+            )
         print(f"{'bytes':>7}  {'visibility':<10} {'lines@':<12} name")
         for size, fn in rows:
             qual = f"{fn['scope']}.{fn['name']}" if fn["scope"] else fn["name"]

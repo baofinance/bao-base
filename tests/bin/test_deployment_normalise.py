@@ -9,7 +9,6 @@ are historical, from a path this repo never had, which is harbor's `src/BaoPause
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest

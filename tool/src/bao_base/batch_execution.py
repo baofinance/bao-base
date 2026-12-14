@@ -160,11 +160,12 @@ def transfers(receipts: list[dict]) -> list[str]:
     """The ERC-20 `Transfer` logs of `receipts`, in order, a line each, its fields `TRANSFER_FIELDS`, tab-separated."""
     lines = []
     for receipt in receipts:
-        for log in receipt["logs"]:
-            topics = [topic.lower() for topic in log["topics"]]
+        for receipt_log in receipt["logs"]:
+            topics = [topic.lower() for topic in receipt_log["topics"]]
             if len(topics) == 3 and topics[0] == TRANSFER:
                 parties = ["0x" + topics[1][-40:], "0x" + topics[2][-40:]]
-                lines.append("\t".join([log["address"].lower(), *parties, str(int(log["data"], 16))]))
+                amount = str(int(receipt_log["data"], 16))
+                lines.append("\t".join([receipt_log["address"].lower(), *parties, amount]))
     return lines
 
 
@@ -172,10 +173,11 @@ def role_updates(receipts: list[dict]) -> list[str]:
     """The `RolesUpdated` logs of `receipts`, in order, a line each, its fields `ROLE_UPDATE_FIELDS`, tab-separated."""
     lines = []
     for receipt in receipts:
-        for log in receipt["logs"]:
-            topics = [topic.lower() for topic in log["topics"]]
+        for receipt_log in receipt["logs"]:
+            topics = [topic.lower() for topic in receipt_log["topics"]]
             if len(topics) == 3 and topics[0] == ROLES_UPDATED:
-                lines.append("\t".join([log["address"].lower(), "0x" + topics[1][-40:], str(int(topics[2], 16))]))
+                holder = "0x" + topics[1][-40:]
+                lines.append("\t".join([receipt_log["address"].lower(), holder, str(int(topics[2], 16))]))
     return lines
 
 

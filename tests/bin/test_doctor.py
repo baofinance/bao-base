@@ -2110,6 +2110,7 @@ def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_pa
 
 # ── ruff's settings extend bao-base's ──────────────────────────────────────────────────────────────────
 
+
 def _consumer(tmp_path: pathlib.Path, pyproject: str | None) -> pathlib.Path:
     """A repository declaring bao-base at lib/bao-base, as a consumer does, with `pyproject` as its pyproject.toml."""
     repo = tmp_path / "consumer"
@@ -2545,9 +2546,7 @@ def test_doctor_root_stops_for_a_dependency_not_checked_out(tmp_path, monkeypatc
 
     error = capsys.readouterr().err.splitlines()
     assert error[0].startswith("ERROR "), error
-    assert error[1:] == [
-        "      lib/dep is not checked out. To check it out: git submodule update --init --recursive"
-    ]
+    assert error[1:] == ["      lib/dep is not checked out. To check it out: git submodule update --init --recursive"]
     assert checked == []
     assert not (clone / "lib" / "dep" / ".git").exists()
 

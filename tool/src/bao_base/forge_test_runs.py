@@ -638,9 +638,7 @@ def verify_batch(argv: Sequence[str]) -> Verified:
         raise log.Failure(f"{file}: no such file")
     script = batch_execution.script_of(file)
     if script is None:
-        raise log.Failure(
-            f"{file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json"
-        )
+        raise log.Failure(f"{file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json")
     content = json.loads(file.read_text())
     salt = content.get("meta", {}).get("name")
     if not salt:

@@ -31,8 +31,6 @@ FIXTURES = "test/fixtures/upgrade-references"
 WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
 
 
-
-
 @pytest.fixture(scope="module")
 def inputs(forge_project):
     """The OpenZeppelin report and bao-link list for a fresh build of every fixture family, built in a project

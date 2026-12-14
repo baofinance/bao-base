@@ -49,7 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("-d", "--debug", action="store_true", help="list the steps a run would run, and run none")
     resume = parser.add_mutually_exclusive_group()
-    resume.add_argument("-r", "--retry", action="store_true", help="carry on the stopped run from the step that stopped")
+    resume.add_argument(
+        "-r", "--retry", action="store_true", help="carry on the stopped run from the step that stopped"
+    )
     resume.add_argument("-s", "--skip", action="store_true", help="carry on the stopped run from the step after it")
     arguments = parser.parse_args(argv)
 
@@ -87,7 +89,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"the run to resume was started as '{stopped_run}', so it cannot be resumed as '{action_argument}'"
                 )
             else:
-                LOGGER.error(f"the run to resume was started with no action, so it cannot be resumed as '{action_argument}'")
+                LOGGER.error(
+                    f"the run to resume was started with no action, so it cannot be resumed as '{action_argument}'"
+                )
             return 1
         # carrying on covers what the stopped run covered, so a bare --retry needs no argument back
         action_argument = stopped_run or None
@@ -149,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
                     LOGGER.error(f"blank line after '{MARKER}' in {action_yml}")
                     return 1
                 if not is_replayable(command):
-                    LOGGER.error(f"'{MARKER}' not followed by a yarn script or a bao-base 'run' target (got: {command})")
+                    LOGGER.error(
+                        f"'{MARKER}' not followed by a yarn script or a bao-base 'run' target (got: {command})"
+                    )
                     return 1
                 steps.append(command)
                 marked = False
@@ -165,7 +171,9 @@ def main(argv: list[str] | None = None) -> int:
         start = 0
         if resuming and action == stopped_action:
             if stopped_step >= len(steps):
-                LOGGER.error(f"the run to resume stopped at step {stopped_step + 1} of {action}, which has {len(steps)}")
+                LOGGER.error(
+                    f"the run to resume stopped at step {stopped_step + 1} of {action}, which has {len(steps)}"
+                )
                 return 1
             start = stopped_step
             if arguments.skip:

@@ -154,7 +154,13 @@ def entry_point(main: Callable[..., int | None]) -> Callable[..., int | None]:
             logger = logging.getLogger(main.__module__)
             logger.handle(
                 logger.makeRecord(
-                    logger.name, logging.ERROR, raised.filename, raised.lineno or 0, str(failure), None, None,
+                    logger.name,
+                    logging.ERROR,
+                    raised.filename,
+                    raised.lineno or 0,
+                    str(failure),
+                    None,
+                    None,
                     raised.name,
                 )
             )

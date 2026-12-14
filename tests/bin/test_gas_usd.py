@@ -194,9 +194,7 @@ def _run(
         "STUB_CAST_RECORD": str(record),
         "STUB_CAST_CHAIN": str(described),
     }
-    ran = subprocess.run(
-        [str(_GAS_USD)], cwd=work, env=env, capture_output=True, text=True, check=False
-    )
+    ran = subprocess.run([str(_GAS_USD)], cwd=work, env=env, capture_output=True, text=True, check=False)
     calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
     return ran, calls
 

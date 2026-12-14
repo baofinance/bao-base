@@ -118,9 +118,7 @@ def test_run_starts_the_tool_unbuffered(tmp_path):
     uv.write_text(f'#!/usr/bin/env bash\nprintf %s "${{PYTHONUNBUFFERED-unset}}" >"{seen}"\n')
     uv.chmod(0o755)
 
-    result = run_script(
-        "validate", path=f"{stub_dir}{os.pathsep}{os.environ['PATH']}", env={"PYTHONUNBUFFERED": ""}
-    )
+    result = run_script("validate", path=f"{stub_dir}{os.pathsep}{os.environ['PATH']}", env={"PYTHONUNBUFFERED": ""})
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert seen.read_text() == "1"
@@ -268,7 +266,7 @@ def test_an_interrupt_is_left_to_the_tool(tmp_path):
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
     uv = stub_dir / "uv"
-    body = "trap 'echo interrupted; exit 3' INT\n" f'touch "{ready}"\n' "while true; do sleep 0.1; done\n"
+    body = f"trap 'echo interrupted; exit 3' INT\ntouch \"{ready}\"\nwhile true; do sleep 0.1; done\n"
     uv.write_text("#!/usr/bin/env bash\n" + body)
     uv.chmod(0o755)
     process = subprocess.Popen(

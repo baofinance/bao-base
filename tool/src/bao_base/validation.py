@@ -376,7 +376,9 @@ def main(argv: list[str] | None = None) -> int:
                 "with the predecessor it names"
             ),
             cost="an unsafe implementation, or one whose storage moves, goes behind a proxy that holds users' state",
-            problems=[f"upgrades-core exited {process.returncode}; its report is {REPORT}"] if process.returncode else [],
+            problems=[f"upgrades-core exited {process.returncode}; its report is {REPORT}"]
+            if process.returncode
+            else [],
         )
     )
 
@@ -434,9 +436,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 LOGGER.warning(f"Couldn't locate runtime inside creation for {contract}; scanning full creation code")
                 constructor = creation
-            disassembly = _output(
-                ["cast", "disassemble", constructor], f"cast disassemble of {contract}'s constructor"
-            )
+            disassembly = _output(["cast", "disassemble", constructor], f"cast disassemble of {contract}'s constructor")
             writes = sum(1 for line in disassembly.split("\n") if _SSTORE.search(line))
             if is_beacon:
                 if writes == 0:

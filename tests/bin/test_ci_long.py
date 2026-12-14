@@ -61,7 +61,9 @@ def test_CI_still_runs_when_test_long_fails_and_the_run_fails(bao_base):
     assert result.stderr.splitlines()[-2].startswith("ERROR "), result.stderr
     assert result.stderr.splitlines()[-1] == "      CI-long: test-long exit 1, CI exit 0"
     (log_name,) = bao_base.logs()
-    assert (bao_base.work / "tmp" / log_name).read_text().splitlines()[-1] == "      CI-long: test-long exit 1, CI exit 0"
+    assert (bao_base.work / "tmp" / log_name).read_text().splitlines()[
+        -1
+    ] == "      CI-long: test-long exit 1, CI exit 0"
 
 
 def test_a_CI_failure_fails_the_run(bao_base):

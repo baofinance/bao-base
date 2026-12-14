@@ -340,8 +340,7 @@ FORMATTED = (
     "  *)\n    echo other\n    ;;\nesac\n"
 )
 UNFORMATTED = (
-    BASH + 'if true; then\n    echo yes\nfi\ncase "$1" in\nstart)\n  echo start\n  ;;\n'
-    "*)\n  echo other\n  ;;\nesac\n"
+    BASH + 'if true; then\n    echo yes\nfi\ncase "$1" in\nstart)\n  echo start\n  ;;\n*)\n  echo other\n  ;;\nesac\n'
 )
 
 

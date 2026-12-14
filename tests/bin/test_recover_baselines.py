@@ -19,7 +19,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -1485,7 +1484,7 @@ def test_one_contract_type_is_located_once_however_many_are_deployed(tmp_path, m
     pending = {f"1/0x{index:040x}": recover._Wanted(Entry("Token"), b"", 1, DEPLOYED, b"") for index in range(5)}
     pending["1/0xffff"] = recover._Wanted(Entry("Other"), b"", 1, DEPLOYED, b"")
 
-    recover._try_commit(tmp_path, "c0ffee", pending,{})
+    recover._try_commit(tmp_path, "c0ffee", pending, {})
 
     assert asked == [[("Other", "src/Token.sol"), ("Token", "src/Token.sol")]], "one call, each question once"
 
@@ -1581,7 +1580,7 @@ def test_a_source_in_a_dependency_pinning_the_deployed_compiler_is_built(tmp_pat
     }
 
     with pytest.raises(RuntimeError, match="^exported$"):
-        recover._try_commit(repo, head, pending,recover.checkouts_by_repository(repo))
+        recover._try_commit(repo, head, pending, recover.checkouts_by_repository(repo))
 
     assert exported == [head]
 
@@ -1611,7 +1610,7 @@ def test_one_source_is_read_once_for_its_pin_however_many_contracts_it_built(tmp
     }
     pending["1/0xffff"] = recover._Wanted(Located("Other", "src/Other.sol"), built_by_0_8_30, 1, DEPLOYED, b"")
 
-    recover._try_commit(tmp_path, "c0ffee", pending,{})
+    recover._try_commit(tmp_path, "c0ffee", pending, {})
 
     assert sorted(read) == ["lib/dep/Token.sol", "src/Other.sol"], read
     assert exported == [], "and every one of them is still ruled out by what was read"
@@ -2641,9 +2640,7 @@ def test_a_rebuild_that_does_not_reproduce_the_recorded_hash_is_reported(tmp_pat
     write_baselines(repo, add({}, recorded_baseline(repo, scratch, head, "f" * 64)))
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, reprove=True) != 0, (
-        "a record that no longer rebuilds is a failure, not a note"
-    )
+    assert recover.run(repo, reprove=True) != 0, "a record that no longer rebuilds is a failure, not a note"
 
     printed = "\n".join(caplog.messages)
     assert ADDRESS_A in printed.lower()
@@ -2694,9 +2691,7 @@ def test_a_selector_that_names_nothing_still_reports_what_is_wrong(tmp_path, mon
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    assert recover.run(repo, only=f"mainnet/{ADDRESS_A}") == 1, (
-        "a selector naming nothing is still a mistyped argument"
-    )
+    assert recover.run(repo, only=f"mainnet/{ADDRESS_A}") == 1, "a selector naming nothing is still a mistyped argument"
 
     printed = "\n".join(caplog.messages)
     assert NO_ADDRESS in printed, "and the run still says what it knows is wrong"
@@ -2908,9 +2903,7 @@ def test_verify_reports_a_record_regeneration_would_change(tmp_path, monkeypatch
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, regenerate=True) == 1, (
-        "a record regeneration would change is a failure, not a note"
-    )
+    assert recover.run(repo, regenerate=True) == 1, "a record regeneration would change is a failure, not a note"
 
     printed = "\n".join(caplog.messages)
     assert "regeneration would change" in printed
@@ -2929,9 +2922,7 @@ def test_verify_says_an_unreadable_record_would_be_replaced(tmp_path, monkeypatc
     recover = load_recover_baselines()
     driven(recover, monkeypatch, repo, deployed_a)
 
-    assert recover.run(repo, regenerate=True) == 1, (
-        "a record that cannot be read is a failure, and a repairable one"
-    )
+    assert recover.run(repo, regenerate=True) == 1, "a record that cannot be read is a failure, and a repairable one"
 
     printed = "\n".join(caplog.messages)
     assert "cannot be read" in printed and "would replace it" in printed

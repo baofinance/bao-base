@@ -21,7 +21,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from bao_base import BAO_BASE
 from bao_base.deployment_recovery import checkouts_by_repository, export_tree
 
 FOUNDRY_TOML = '[profile.default]\nsrc = "src"\nlibs = ["lib"]\nauto_detect_remappings = false\n'

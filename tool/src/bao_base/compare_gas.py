@@ -21,6 +21,7 @@ from bao_base import compare, log
 # so it matters whether or not the ratchet is on.
 GAS_POLICY = {"better": "lower", "abs": 500.0, "rel": 0.001, "display": "{:.3e}", "ratchet": True}
 
+
 @log.entry_point
 def main() -> None:
     compare.main(GAS_POLICY, "Gas regression merge with per-row tolerance and ratchet")

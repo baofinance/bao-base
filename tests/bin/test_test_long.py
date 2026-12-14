@@ -68,7 +68,9 @@ def test_every_seed_runs_after_the_first_fails_and_the_failure_names_it(bao_base
     assert result.stderr.splitlines()[-2].startswith("ERROR "), result.stderr
     assert result.stderr.splitlines()[-1] == "      test-long failed for --fuzz-seed: 1"
     (log_name,) = bao_base.logs()
-    assert (bao_base.work / "tmp" / log_name).read_text().splitlines()[-1] == "      test-long failed for --fuzz-seed: 1"
+    assert (bao_base.work / "tmp" / log_name).read_text().splitlines()[
+        -1
+    ] == "      test-long failed for --fuzz-seed: 1"
 
 
 def test_several_failing_seeds_are_all_named(bao_base):
