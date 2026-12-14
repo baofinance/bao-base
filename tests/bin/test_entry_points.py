@@ -25,10 +25,6 @@ def names_passed_to_run() -> list[str]:
     return sorted({name for text in texts for name in re.findall(r"/run\s+([A-Za-z][\w-]*)", text)})
 
 
-def is_bash_tool(path: Path) -> bool:
-    return path.is_file() and "bash" in path.read_text().partition("\n")[0]
-
-
 def test_every_entry_point_starts_with_bao():
     assert SCRIPTS, "pyproject.toml declares no entry point"
     assert [name for name in SCRIPTS if not name.startswith("bao-")] == []
@@ -51,8 +47,8 @@ def test_every_tool_of_bao_bases_wears_entry_point(name):
     assert started.__code__ is log.entry_point(lambda: None).__code__
 
 
-def test_every_name_bao_base_passes_to_run_is_an_entry_point_or_a_bash_tool():
+def test_every_name_bao_base_passes_to_run_is_an_entry_point():
     names = names_passed_to_run()
 
     assert names, "no `run <name>` found in package.json or .github"
-    assert [n for n in names if f"bao-{n}" not in SCRIPTS and not is_bash_tool(BAO_BASE / "bin" / n)] == []
+    assert [name for name in names if f"bao-{name}" not in SCRIPTS] == []

@@ -1,4 +1,4 @@
-"""Tests for bao_base.log: Python's logging, configured to show a message as bin/run/logging shows it.
+"""Tests for bao_base.log: Python's logging, configured to show bao-base's messages.
 
 A message is its level's name, padded to five and coloured on a terminal, then the text. BAO_BASE_VERBOSITY sets
 which levels show: INFO and above at 0, INFO1 to INFO4 as it rises to 4, only WARN and ERROR below 0. DEBUG names

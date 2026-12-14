@@ -1,4 +1,4 @@
-"""bao-base's messages, through Python's logging, shown as bin/run/logging shows them.
+"""bao-base's messages, through Python's logging.
 
 Each module logs to `logging.getLogger(__name__)`, as Python's logging HOWTO has a library do. `configure` gives the
 root logger the one handler, as the HOWTO has an application do, so a library's messages show the same way. It reads

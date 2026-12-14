@@ -213,12 +213,13 @@ def test_a_tool_that_succeeds_exits_zero():
 
 
 def test_an_unknown_name_is_reported():
-    # A name with neither an entry point nor a bash tool in bin/ fails, and the report names it. uv itself says
-    # nothing at the default verbosity, so `run` must.
+    # A name with no entry point fails, and the report names it and the file that declares the entry points. uv itself
+    # says nothing at the default verbosity, so `run` must.
     result = run_script("no-such-tool")
 
     assert result.returncode != 0
-    assert "no tool named no-such-tool" in result.stderr, result.stdout + result.stderr
+    report = f"no tool named no-such-tool: no entry point bao-no-such-tool in {BAO_BASE / 'pyproject.toml'}\n"
+    assert report in result.stderr, result.stdout + result.stderr
 
 
 def test_runs_lines_go_to_standard_error_with_the_time_taken():
@@ -257,77 +258,40 @@ def test_a_script_sees_one_uv_cache_wherever_its_children_run(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-# A name with a bash file in bin/ runs that file in a bash of its own, which loads bin/run/logging first. These tests
-# run a copy of the starter, in a folder holding a bash tool of the test's own.
-
-
-def bao_base_with_bash_tools(tmp_path: Path, tools: dict[str, str]) -> Path:
-    """A copy of bao-base's starter, what its bash path loads, and the package it logs with, holding the bash
-    `tools` in its bin/; and the path of its `run`."""
+def test_a_name_runs_its_entry_point_though_bin_holds_a_bash_file_of_that_name(tmp_path):
+    # Every name runs its entry point, `bao-<name>`: a bash file of that name in bin/ is not run in its place. The
+    # starter is a copy, with the package it logs with, in a folder whose bin/ holds a bash file of the test's own.
     root = tmp_path / "bao-base"
-    shutil.copytree(BAO_BASE / "bin" / "run", root / "bin" / "run")
     shutil.copytree(BAO_BASE / "tool" / "src" / "bao_base", root / "tool" / "src" / "bao_base")
     shutil.copy2(RUN, root / "run")
-    for name, body in tools.items():
-        tool = root / "bin" / name
-        tool.write_text("#!/usr/bin/env bash\n" + body)
-        tool.chmod(0o755)
-    return root / "run"
+    ran = tmp_path / "ran"
+    (root / "bin").mkdir()
+    bash_file = root / "bin" / "tool"
+    bash_file.write_text(f'#!/usr/bin/env bash\ntouch "{ran}"\n')
+    bash_file.chmod(0o755)
+    path, calls = stub_uv(tmp_path)
 
+    result = run_script("tool", path=path, cwd=tmp_path, run=root / "run")
 
-def test_a_bash_tool_stops_at_its_first_failing_command(tmp_path):
-    # A bash tool that sets -e stops at the first command that fails, and `run` passes its status on: a
-    # failure partway through is not lost behind the commands after it.
-    run = bao_base_with_bash_tools(tmp_path, {"failing": 'set -euo pipefail\nfalse\necho "after the failure"\n'})
-
-    result = run_script("failing", run=run, cwd=tmp_path)
-
-    assert "after the failure" not in result.stdout, result.stdout + result.stderr
-    assert result.returncode == 1, result.stdout + result.stderr
-
-
-def test_a_bash_tool_can_log_warn_and_error(tmp_path):
-    # A bash tool keeps the functions bin/run/logging gives it, and `error` still stops it.
-    body = 'log "a log line"\nwarn "a warning"\nerror "an error"\necho "after the error"\n'
-    run = bao_base_with_bash_tools(tmp_path, {"logging-tool": body})
-
-    result = run_script("logging-tool", run=run, cwd=tmp_path, env={"BAO_BASE_VERBOSITY": "0"})
-
-    output = result.stdout + result.stderr
-    assert result.returncode == 1, output
-    assert "a log line" in output, output
-    assert "a warning" in output, output
-    assert "an error" in output, output
-    assert "after the error" not in output
-
-
-def test_a_bash_tool_gets_its_arguments_unchanged(tmp_path):
-    run = bao_base_with_bash_tools(tmp_path, {"arguments": "printf '<%s>' \"$@\"\n"})
-
-    result = run_script("arguments", "a", "b c", "-v", "-q", run=run, cwd=tmp_path)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.endswith("<a><b c><-v><-q>"), result.stdout
-
-
-def test_a_bash_tool_finds_bao_bases_folders(tmp_path):
-    # The bash tools reach bao-base through BAO_BASE_DIR and BAO_BASE_BIN_DIR.
-    run = bao_base_with_bash_tools(tmp_path, {"folders": 'test -x "$BAO_BASE_DIR/run"\ntest -d "$BAO_BASE_BIN_DIR/run"\n'})
-
-    result = run_script("folders", run=run, cwd=tmp_path)
-
+    assert not ran.exists(), result.stdout + result.stderr
+    assert uv_runs(calls, tmp_path) == [(root.resolve(), ["bao-tool"])], result.stdout + result.stderr
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_an_interrupt_is_left_to_the_tool(tmp_path):
     # Ctrl-C reaches the tool and `run` alike. `run` waits for the tool to finish with it, and exits with the tool's
-    # status, without a traceback of its own.
+    # status, without a traceback of its own. The tool is the uv `run` starts: a stub that answers the interrupt.
     ready = tmp_path / "ready"
-    body = "trap 'echo interrupted; exit 3' INT\ntouch \"$1\"\nwhile true; do sleep 0.1; done\n"
-    run = bao_base_with_bash_tools(tmp_path, {"waiting": body})
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    uv = stub_dir / "uv"
+    body = "trap 'echo interrupted; exit 3' INT\n" f'touch "{ready}"\n' "while true; do sleep 0.1; done\n"
+    uv.write_text("#!/usr/bin/env bash\n" + body)
+    uv.chmod(0o755)
     process = subprocess.Popen(
-        [str(run), "waiting", str(ready)],
+        [str(RUN), "validate"],
         cwd=tmp_path,
+        env={**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

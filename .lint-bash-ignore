@@ -1,8 +1,0 @@
-# Files bin/lint-bash does not check. One path per line; a path that no longer exists is an error,
-# so this list cannot outlive what it excuses.
-#
-# bin/run/logging serves only the bash tools, and goes with them rather than being fixed. Every other
-# bash file in the repo is checked, and a NEW file is checked by default.
-#
-# Delete an entry when its file is deleted or fixed; delete this file when the list is empty.
-bin/run/logging
