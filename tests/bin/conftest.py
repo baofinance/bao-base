@@ -15,6 +15,45 @@ from bao_base import BAO_BASE
 # The folder of the environment's commands, which holds each tool's entry point, `bao-<name>`.
 _ENTRY_POINTS = Path(sys.executable).parent
 
+# A stand-in for a command a tool runs. It runs under this interpreter by its absolute path, so it never finds itself
+# on PATH, and appends each call's arguments to its record as one JSON line.
+_RECORDING_STUB = """#!{python}
+import json, sys
+with open({record!r}, "a") as record:
+    record.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit({exit_code})
+"""
+
+
+class RecordingStub:
+    """A command first on `environ`'s PATH that records the arguments of each call to it."""
+
+    def __init__(self, environ: dict[str, str], record: Path):
+        self.environ = environ
+        self._record = record
+
+    def calls(self) -> list[list[str]]:
+        """The arguments of each call, in order; none when it was not called."""
+        if not self._record.exists():
+            return []
+        return [json.loads(line) for line in self._record.read_text().splitlines()]
+
+
+@pytest.fixture
+def recording_stub(tmp_path):
+    """Makes a stub of the command `name` that exits with `exit_code`: `recording_stub("solhint", exit_code=1)`."""
+
+    def make(name: str, exit_code: int = 0) -> RecordingStub:
+        folder = tmp_path / f"stub-{name}"
+        folder.mkdir()
+        record = folder / "calls.jsonl"
+        command = folder / name
+        command.write_text(_RECORDING_STUB.format(python=sys.executable, record=str(record), exit_code=exit_code))
+        command.chmod(0o755)
+        return RecordingStub({**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}, record)
+
+    return make
+
 
 class GitRepo:
     """A throwaway git repo for driving a regression file into each state the ratchet distinguishes.

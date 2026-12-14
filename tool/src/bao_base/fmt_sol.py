@@ -1,0 +1,15 @@
+"""Format a project's Solidity with prettier: the files in `src/`, `test/` and `script/`, less what the project's
+.gitignore names, showing only prettier's warnings.
+
+`--write` applies the format and `--check` reports the files that differ from it. Every argument goes to prettier as
+typed. prettier is found on the PATH, which yarn starts with the project's node_modules/.bin.
+"""
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    command = ["prettier", "--log-level", "warn", "--ignore-path", ".gitignore", "{src,test,script}/**/*.sol", *argv]
+    return subprocess.run(command, check=False).returncode
