@@ -188,6 +188,12 @@ def refused(where: str, start: str, end: str, lost: list[str], forced: str) -> s
     )
 
 
+def settings_written_from(way: str) -> list[str]:
+    """The lines a run prints when it writes the settings of a repository it reaches from the folder typed in as
+    `git -C <way>`."""
+    return [line.replace("$ git ", f"$ git -C {way} ", 1) for line in WRITING_THE_SETTINGS]
+
+
 def a_clone_of(world: World, remote: str, name: str) -> Path:
     """A clone of `remote` outside the tree: the person's other clone on this computer. Returns its folder."""
     clone = world.root / name
@@ -195,10 +201,18 @@ def a_clone_of(world: World, remote: str, name: str) -> Path:
     return clone
 
 
+def a_clone_with_the_script(world: World, remote: str, name: str) -> Path:
+    """A clone of `remote` outside the tree, with its lib/bao-base checked out, so the script runs there by its path:
+    the person's other clone of a repository of their own. Returns its folder."""
+    clone = a_clone_of(world, remote, name)
+    git(clone, "submodule", "update", "-q", "--init", "--", "lib/bao-base")
+    return clone
+
+
 def made_elsewhere(world: World, remote: str, folder: Path, subject_line: str, dated: str | None = None) -> str:
     """A commit made on the folder's commit in a clone of `remote` outside the tree, then fetched into `folder` and
-    checked out there: how `--from` leaves a folder. No remote has it. `dated` sets the commit's time. Returns the
-    commit."""
+    checked out there: how `push` leaves a folder that follows no branch. No remote has it. `dated` sets the commit's
+    time. Returns the commit."""
     clone = world.root / f"work-{remote}-{subject_line.replace(' ', '-')}"
     git(world.root, "clone", "-q", str(world.remote(remote)), str(clone))
     git(clone, "checkout", "-q", "--detach", head(folder))

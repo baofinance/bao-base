@@ -40,8 +40,8 @@ Type each command in the repository's top folder. Every command on this page was
 ## `git dep`: these procedures as commands
 
 bao-base holds a script that runs procedures of this page, with the checks they ask you to make. It prints
-each git command that changes something before it runs it. It never commits, and it never pushes the
-repository you are in.
+each git command that changes something before it runs it. It never commits, and it never pushes to a
+remote.
 
 It is for what concerns the dependencies as such: the settings, the folders at every depth, and adding,
 moving and removing a dependency. It has no command for work inside a dependency. That is ordinary git in
@@ -63,6 +63,10 @@ the folder, and "Work in a dependency" says which two steps tie it back to this 
   alias, because git answers that one itself.
 - Typed inside a dependency folder, `git dep` runs that dependency's own copy of the script, and acts on that
   dependency.
+- A path typed after a command is read from the folder you type it in, as git reads one. Each path it
+  prints, in a line or in a command, is for typing there. In the top folder, that is the top folder.
+- `git -C <path> dep ...` is `git dep ...` typed in `<path>`: git's `-C` goes before `dep`. The commands it
+  prints are then for typing in `<path>`. git starts the script there, and leaves no sign of where you are.
 - When git answers `fatal: cannot exec 'lib/bao-base/bin/git-dep'`, the script is not there: `lib/bao-base`
   is empty, or is at a commit from before the script. Use the plain commands of this page.
 
@@ -337,10 +341,9 @@ git add lib/<name>
   branches of any remote, so it would let this repository's commit be pushed while the dependency's commit is
   on this computer alone.
 
-**As a command:** `git dep update <name> <version>`, where `<version>` is a tag or a commit,
-`git dep update <name>` for the newest commit of the branch the dependency follows, and
-`git dep update <name> [<version>] --from <folder>` for a commit that only this computer has. It moves the
-folder, back or forward, and prints a line that says which. It then moves the folders beneath it as
+**As a command:** `git dep update <name> <version>`, where `<version>` is a tag or a commit, and
+`git dep update <name>` for the newest commit of the branch the dependency follows. It moves the folder,
+back or forward, and prints a line that says which. It then moves the folders beneath it as
 `git dep update` does, stages `lib/<name>`, and writes the settings. It differs from the commands above in
 these ways:
 
@@ -354,18 +357,26 @@ these ways:
 - With no version, it stops for a dependency that has no `branch` line. git alone would move that one to the
   newest commit of its remote's default branch. Otherwise its version is `origin/<branch>`, `<branch>` from
   that line.
-- With `--from`, it fetches from `<folder>` with `git -C lib/<name> fetch <folder> <version>`, and moves to
-  the commit fetched. `<folder>` is named from this repository's top folder or given whole. `<version>` is read
-  in that clone, so a short hash, a tag or a branch of that clone serves. With no version, it is the commit
-  that clone is at. Where `<folder>` is not a clone, git's fetch says so. It fetches nothing beneath from
-  `<folder>`.
-- With `--from`, it stops after the fetch where `<folder>` holds anything not committed, and moves nothing.
-  That covers an edit, a file git does not track, and a folder beneath with a change or at another commit.
-  The fetch takes commits only, so that work would not come with it. It names `<folder>`, with the command
-  that lists the changes.
-- It stages `lib/<name>`, after `--from` too: git's push check holds this repository's push until a remote has
-  the commit.
+- It stages `lib/<name>`.
 - Its last line says whether a commit is left to you.
+
+**For a commit that only this computer has, as a command:** type `git dep push <folder>` in the other clone,
+where `<folder>` is the dependency's folder in this repository, read from where you type it. In the other
+clone, the script that runs is that clone's own copy. It does what the commands above do, in this order:
+
+- It stops first where the clone holds anything not committed: an edit, a file git does not track, or a
+  folder beneath with a change or at another commit. The fetch takes commits only, so that work would not come
+  with it. It gives the command that lists the changes.
+- It stops where `<folder>` is not a dependency folder that a `.gitmodules` lists, or is not checked out.
+- It fetches the commit the clone is at, with `git -C <folder> fetch <the clone> HEAD`. It fetches nothing
+  beneath from the clone.
+- It stops where that commit has no history in common with the folder's: it is another repository's commit.
+- Then it does what `git dep update <name>` does, in the repository that lists `<folder>`. It moves the folder,
+  then the folders beneath it, stages the folder, and writes the settings.
+- git's push check holds that repository's push until a remote has the commit.
+- git's own push to the other clone is no way round: by default git refuses to move a branch that the
+  receiving clone has checked out. The setting that allows it, `receive.denyCurrentBranch`, goes in the
+  receiving clone's config.
 
 ## A nested folder that a new version no longer uses
 

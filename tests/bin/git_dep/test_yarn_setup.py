@@ -14,7 +14,16 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from git_dep_world import BAO_BASE, THE_THREE, WRITING_THE_SETTINGS, git, own_setting, printed, typed
+from git_dep_world import (
+    BAO_BASE,
+    THE_THREE,
+    WRITING_THE_SETTINGS,
+    git,
+    own_setting,
+    printed,
+    settings_written_from,
+    typed,
+)
 
 SETUP = Path(sys.executable).parent / "bao-setup"
 # A repository's own Python environment, as uv reads it: the smallest one, which needs nothing downloaded.
@@ -101,7 +110,7 @@ def test_setup_brings_the_repositorys_own_environment_up_to_date(world, uv):
     # A pyproject.toml in the top folder means the repository has a Python environment of its own. After the
     # `git dep` step, `uv sync --locked` is run in the top folder, wherever setup is typed, with the uv that
     # `run` hands over. The environment `run` started the script in is another project's, and is not handed on:
-    # uv would warn that it is not this project's.
+    # uv would warn that it is not this project's. The `git dep` step prints its commands for typing in src.
     project = world.project
     (project / "pyproject.toml").write_text(PYPROJECT)
 
@@ -114,7 +123,7 @@ def test_setup_brings_the_repositorys_own_environment_up_to_date(world, uv):
         "VIRTUAL_ENV": None,
         "alias": "!lib/bao-base/bin/git-dep",
     }
-    assert printed(done) == WRITING_THE_SETTINGS
+    assert printed(done) == settings_written_from("..")
     assert done.stderr.splitlines() == ["INFO  $ uv sync --locked"]
 
 

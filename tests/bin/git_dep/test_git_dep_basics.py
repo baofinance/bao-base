@@ -13,6 +13,7 @@ from git_dep_world import (
     SCRIPT,
     WRITING_THE_SETTINGS,
     git,
+    head,
     own_setting,
     printed,
     setting,
@@ -98,9 +99,8 @@ def test_typed_inside_a_dependency_it_runs_that_dependencys_copy_and_acts_on_it(
 
 def test_help_lists_every_command_with_what_it_does(ready):
     # `help`, no command and `-h` print the same list: for each command, the way it is typed, then a line saying
-    # what it does. Last, where the commands act, and where the commands they print are typed: under
-    # `git -C`, git starts the script in the folder named, and the script cannot know where it was typed. It
-    # needs no repository.
+    # what it does. Last, where the commands act, where the paths typed are read from and where the paths printed are
+    # typed: the folder typed in, which under `git -C <path>` is <path>. It needs no repository.
     project = ready.project
 
     by_help = typed(project, "git dep help")
@@ -110,14 +110,15 @@ def test_help_lists_every_command_with_what_it_does(ready):
 
     _, listing, where = by_help.stdout.split("\n\n")
     assert where.splitlines() == [
-        "It acts on the repository of the folder it is typed in: a clone's top folder, or a dependency's folder.",
-        "Each command it prints is for typing in that repository's top folder.",
-        "Typed as git -C <folder> dep, that is the top folder of the repository at <folder>, not where it was typed.",
+        "It acts on the repository of the folder it is typed in. push acts on the repository that lists its <folder>.",
+        "A path typed after a command is read from the folder typed in, and each path it prints is for typing there.",
+        "Typed as git -C <path> dep, that folder is <path>: git's -C goes before dep.",
     ]
     listed = listing.splitlines()
     assert listed[0::2] == [
         "  setup",
-        "  update [<name> [<version>]] [--from <folder>]",
+        "  update [<name> [<version>]]",
+        "  push <folder>",
         "  status",
         "  add <url> [<name>] [--branch <branch> | --tag <tag>]",
         "  remove <name>",
@@ -147,8 +148,10 @@ def test_a_command_typed_with_h_says_how_it_is_typed_and_what_it_takes(tmp_path)
     [
         ("status now", "status", "unrecognized arguments: now"),
         ("setup now", "setup", "unrecognized arguments: now"),
-        ("update tool v1 v2", "update [<name> [<version>]] [--from <folder>]", "unrecognized arguments: v2"),
-        ("update --from lib/dep", "update [<name> [<version>]] [--from <folder>]", "--from needs a <name>"),
+        ("update tool v1 v2", "update [<name> [<version>]]", "unrecognized arguments: v2"),
+        ("update dep v1 --from lib/dep", "update [<name> [<version>]]", "unrecognized arguments: --from lib/dep"),
+        ("push", "push <folder>", "the following arguments are required: <folder>"),
+        ("push lib/dep lib/tool", "push <folder>", "unrecognized arguments: lib/tool"),
         ("add", "add <url> [<name>] [--branch <branch> | --tag <tag>]", "the following arguments are required: <url>"),
         (
             "add url --branch main --tag v1",
@@ -168,8 +171,8 @@ def test_a_command_typed_with_arguments_it_does_not_take_is_refused_with_how_it_
     tmp_path, typed_after_git_dep, form, said
 ):
     # Too many arguments, too few, or two that exclude each other: the answer is the way the command is typed,
-    # and status 2. It is checked before anything else, so it holds outside a repository too. `--from` names where
-    # a dependency's commit comes from, so `update` refuses it without a name.
+    # and status 2. It is checked before anything else, so it holds outside a repository too. `update` takes no
+    # `--from`: a commit from another clone is sent by `push`, typed in that clone.
     command = typed_after_git_dep.split()[0]
 
     refused = typed(tmp_path, f"{SCRIPT} {typed_after_git_dep}")
@@ -220,11 +223,25 @@ def test_an_unknown_command_is_refused_and_the_known_ones_are_named(ready):
     assert no_such_command.returncode == 2
     assert no_such_command.stderr.strip() == (
         "git dep: frobnicate is not one of its commands. "
-        "They are: setup, update, status, add, remove, cookbook, help"
+        "They are: setup, update, push, status, add, remove, cookbook, help"
     )
     assert no_such_argument.returncode == 2
     assert no_such_argument.stderr.splitlines()[-1] == "git dep status: error: unrecognized arguments: now"
     assert no_such_command.stdout == no_such_argument.stdout == ""
+    assert state(project) == before
+
+
+def test_minus_c_after_dep_is_refused_with_gits_form(ready):
+    # `-C` is git's, and goes before `dep`: git then starts the command as if typed in the folder named. After `dep`
+    # it would reach the script as a command, so the run ends with status 2 and git's form, and nothing changes.
+    project = ready.project
+    before = state(project)
+
+    refused = typed(project, "git dep -C lib/dep status")
+
+    assert refused.returncode == 2
+    assert refused.stderr.strip() == "git dep: -C goes before dep: git -C <path> dep <command>"
+    assert refused.stdout == ""
     assert state(project) == before
 
 
@@ -291,8 +308,10 @@ def test_outside_a_git_repository_a_command_that_needs_one_stops_with_gits_messa
     assert outside.stdout == ""
 
 
-def test_a_command_typed_in_a_subfolder_acts_on_the_whole_repository(ready):
-    # Through the alias git starts the script in the top folder. By path the script finds the top folder itself.
+def test_a_command_typed_in_a_subfolder_prints_paths_for_that_subfolder(ready):
+    # Typed in src, a command acts on the whole repository, and names each folder as a command typed in src reaches
+    # it. Through the alias git starts the script in the top folder, and says where it was typed. By path the script
+    # starts where it was typed.
     project = ready.project
     git(project / "lib" / "shared", "switch", "-q", "-c", "side")
 
@@ -305,7 +324,52 @@ def test_a_command_typed_in_a_subfolder_acts_on_the_whole_repository(ready):
         "lib/shared: on branch side, and follows no branch",
         "7 dependency folders: 2 named above",
     ]
-    assert through_the_alias.stdout == by_path.stdout == from_the_top.stdout
+    assert through_the_alias.stdout.splitlines() == [
+        "../lib/dep: on no branch, and follows main",
+        "../lib/shared: on branch side, and follows no branch",
+        "7 dependency folders: 2 named above",
+    ]
+    assert by_path.stdout == through_the_alias.stdout
+
+
+def test_a_name_is_read_from_the_folder_typed_in(ready):
+    # Typed in src, `../lib/tool` and `tool` name lib/tool: a path from src, or a folder in the repository's lib/. Each
+    # command printed is for typing in src. `lib/tool` read from src is no dependency, and each one is named from src.
+    project = ready.project
+    tool = head(project / "lib" / "tool")
+
+    for name in ("../lib/tool", "tool"):
+        done = typed(project / "src", f"git dep update {name} v1")
+
+        assert done.returncode == 0, done.stderr
+        assert printed(done)[:2] == ["$ git -C ../lib/tool fetch --tags", "$ git -C .. add lib/tool"], name
+        assert done.stdout.splitlines()[-1] == (
+            f"../lib/tool is at {tool[:10]}, the commit already recorded. Nothing is left to do."
+        )
+    refused = typed(project / "src", "git dep update lib/tool v1")
+    assert refused.returncode == 2
+    assert refused.stderr.strip() == (
+        "git dep: lib/tool is not a dependency of this repository. "
+        "They are: ../lib/bao-base, ../lib/dep, ../lib/shared, ../lib/tool"
+    )
+
+
+def test_under_git_minus_c_paths_are_read_from_and_printed_for_that_folder(ready):
+    # `git -C src dep` is `git dep` typed in src, as git's -C has every git command: the name is read from src, and
+    # each path printed is for typing in src.
+    project = ready.project
+    git(project / "lib" / "shared", "switch", "-q", "-c", "side")
+
+    status = typed(project, "git -C src dep status")
+    done = typed(project, "git -C src dep update ../lib/tool v2")
+
+    assert status.stdout.splitlines() == [
+        "../lib/dep: on no branch, and follows main",
+        "../lib/shared: on branch side, and follows no branch",
+        "7 dependency folders: 2 named above",
+    ]
+    assert done.returncode == 0, done.stderr
+    assert printed(done)[:2] == ["$ git -C ../lib/tool fetch --tags", "$ git -C ../lib/tool checkout --detach v2"]
 
 
 @pytest.mark.parametrize("value", ["true", "false"])
@@ -341,7 +405,9 @@ def test_a_command_stops_when_submodule_recurse_is_set_whatever_its_value_and_wh
     assert typed(project, f"{BY_PATH} update").returncode == 0
 
 
-@pytest.mark.parametrize("command", ["setup", "update", "add {kit}", "update tool v2", "remove shared"])
+@pytest.mark.parametrize(
+    "command", ["setup", "update", "add {kit}", "update tool v2", "push lib/dep", "remove shared"]
+)
 def test_each_command_that_changes_something_first_checks_that_submodule_recurse_is_not_set(world, command):
     # The check comes before the command's first change: no git command is run, and nothing is changed.
     project = world.project

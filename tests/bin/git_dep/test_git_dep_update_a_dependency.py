@@ -1,5 +1,5 @@
 """`git dep update <name> [<version>]`: a dependency moved to a version, back or forward, or to the newest commit of
-the branch it follows, then staged. With `--from`, the commit is fetched from a clone on this computer.
+the branch it follows, then staged.
 
 A folder on a branch moves with its branch. A folder on no branch that follows a branch is put on it. A move that
 would leave commits on no branch, no tag and no remote is refused, with the git command that makes it anyway."""
@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import shlex
 
-import pytest
 from git_dep_world import (
+    BY_PATH,
     THE_THREE,
     WRITING_THE_SETTINGS,
-    a_clone_of,
+    a_clone_with_the_script,
     a_commit_in,
     at,
     branch,
@@ -437,73 +437,15 @@ def test_update_of_bao_base_itself_finishes_with_the_copy_that_started(ready):
     assert (the_next.returncode, the_next.stdout.strip()) == (3, "the newer copy ran")
 
 
-def test_update_from_a_clone_takes_its_commit_and_stages_it(ready):
-    # lib/dep/lib/shared, the copy of shared that lib/dep holds, has a commit no remote has. --from with no version
-    # fetches the commit that copy is at, moves lib/shared to it, and stages it: git's push check holds the
-    # project's push until a remote has the commit.
-    project = ready.project
-    shared, copy = project / "lib" / "shared", project / "lib" / "dep" / "lib" / "shared"
-    start = head(shared)
-    git(copy, "switch", "-q", "-c", "work")
-    work = a_commit_in(copy, "shared work")
-
-    done = typed(project, "git dep update shared --from lib/dep/lib/shared")
-
-    assert done.returncode == 0, done.stderr
-    assert (head(shared), recorded(project, "lib/shared")) == (work, work)
-    assert went("lib/shared", start, work, None, forward=1) in done.stdout.splitlines()
-    assert printed(done)[: -len(WRITING_THE_SETTINGS)] == [
-        "$ git -C lib/shared fetch ../dep/lib/shared HEAD",
-        f"$ git -C lib/shared checkout --detach {work}",
-        "$ git add lib/shared",
-    ]
-    assert done.stdout.splitlines()[-1] == f"lib/shared is at {work[:10]}, and staged. Left to do: commit."
-
-
-def test_update_from_a_clone_moves_a_followed_folder_forward_on_its_branch(ready):
-    # The person's other clone of dep, outside the tree, has a commit no remote has. lib/dep, on main, moves
-    # forward to it on main, as `git pull --ff-only` from that clone would move it.
+def test_update_with_no_version_refuses_to_move_back_past_a_pushed_commit(ready):
+    # lib/dep took a commit pushed from the other clone, which no remote has. With no version, the newest commit of
+    # the remote's main is older: moving there would leave the pushed commit on no branch, so the run refuses.
     project = ready.project
     dep = project / "lib" / "dep"
     git(dep, "switch", "-q", "main")
-    start = head(dep)
-    clone = a_clone_of(ready, "dep", "work-dep")
+    clone = a_clone_with_the_script(ready, "dep", "work-dep")
     work = a_commit_in(clone, "dep work")
-
-    done = typed(project, f"git dep update dep --from {shlex.quote(str(clone))}")
-
-    assert done.returncode == 0, done.stderr
-    assert (branch(dep), head(dep), recorded(project, "lib/dep")) == ("main", work, work)
-    assert went("lib/dep", start, work, "main", forward=1) in done.stdout.splitlines()
-    assert printed(done)[:2] == [
-        f"$ git -C lib/dep fetch {shlex.quote(str(clone))} HEAD",
-        f"$ git -C lib/dep merge --ff-only {work}",
-    ]
-
-
-def test_update_from_a_clone_reads_a_branch_name_in_that_clone(ready):
-    # The version names the copy's branch main, which holds a commit of work, and not lib/shared's own main.
-    project = ready.project
-    copy = project / "lib" / "dep" / "lib" / "shared"
-    git(copy, "switch", "-q", "main")
-    work = a_commit_in(copy, "shared work")
-
-    done = typed(project, "git dep update shared main --from lib/dep/lib/shared")
-
-    assert done.returncode == 0, done.stderr
-    assert head(project / "lib" / "shared") == work
-    assert "$ git -C lib/shared fetch ../dep/lib/shared main" in printed(done)
-
-
-def test_update_with_no_version_refuses_to_move_back_past_a_commit_taken_from_a_clone(ready):
-    # lib/dep took a commit from the other clone, which no remote has. With no version, the newest commit of the
-    # remote's main is older: moving there would leave the commit taken on no branch, so the run refuses.
-    project = ready.project
-    dep = project / "lib" / "dep"
-    git(dep, "switch", "-q", "main")
-    clone = a_clone_of(ready, "dep", "work-dep")
-    work = a_commit_in(clone, "dep work")
-    assert typed(project, f"git dep update dep --from {shlex.quote(str(clone))}").returncode == 0
+    assert typed(clone, f"{BY_PATH} push {shlex.quote(str(dep))}").returncode == 0
 
     stopped = typed(project, "git dep update dep")
 
@@ -512,46 +454,3 @@ def test_update_with_no_version_refuses_to_move_back_past_a_commit_taken_from_a_
     assert stopped.returncode == 1
     assert stopped.stderr.splitlines()[-2:] == refused("lib/dep", work, tip, [work], forced).splitlines()
     assert (branch(dep), head(dep)) == ("main", work)
-
-
-def test_update_from_a_folder_that_is_not_a_clone_ends_with_gits_error(ready):
-    # src is a folder of the project's own, not a clone. git's fetch says so, and its status ends the run. Nothing
-    # moves.
-    project = ready.project
-    before = state(project)
-
-    stopped = typed(project, "git dep update shared --from src")
-
-    assert stopped.returncode == 128
-    assert "does not appear to be a git repository" in stopped.stderr, stopped.stderr
-    assert printed(stopped) == ["$ git -C lib/shared fetch ../../src HEAD"]
-    assert state(project) == before
-
-
-@pytest.mark.parametrize("change", ["an edit", "a file git does not track", "an edit in a folder beneath"])
-def test_update_from_a_clone_with_anything_not_committed_moves_nothing(ready, change):
-    # --from takes commits only, so a change in the clone that is not committed, at any depth, would not come with
-    # the commit. The run stops after git's fetch, which judges whether the folder is a clone, and names the clone with
-    # the command that lists its changes. Nothing moves, and nothing is staged.
-    project = ready.project
-    if change == "an edit in a folder beneath":
-        clone = a_clone_of(ready, "dep", "work-dep")
-        git(clone, "submodule", "update", "-q", "--init", "--", "lib/shared")
-        edited, name, source, there = clone / "lib" / "shared" / "shared.txt", "dep", str(clone), str(clone)
-    else:
-        copy = project / "lib" / "dep" / "lib" / "shared"
-        edited = copy / ("shared.txt" if change == "an edit" else "a-file-git-does-not-track.txt")
-        name, source, there = "shared", "lib/dep/lib/shared", "../dep/lib/shared"
-    with edited.open("a") as file:
-        file.write("not committed\n")
-    before = state(project)
-
-    stopped = typed(project, f"git dep update {name} --from {shlex.quote(source)}")
-
-    assert stopped.returncode == 1
-    assert stopped.stderr.splitlines()[-2:] == [
-        f"{source}: uncommitted changes. To list: git -C {shlex.quote(source)} status --short",
-        f"lib/{name} is not moved: --from takes only what is committed.",
-    ]
-    assert printed(stopped) == [f"$ git -C lib/{name} fetch {shlex.quote(there)} HEAD"]
-    assert state(project) == before

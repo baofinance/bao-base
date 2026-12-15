@@ -4,7 +4,7 @@
 A repository's dependencies are git submodules, each checked out at every depth. The cookbook,
 doc/dependencies.md, gives the git commands for each task. A command here makes the checks the cookbook asks
 a reader to make, then runs the cookbook's git commands. It prints each command that changes something
-before it runs it, as it would be typed in the repository's top folder.
+before it runs it, as it would be typed in the folder the command was typed in.
 
 Its commands are for what concerns the dependencies as such: the settings, the folders at every depth, and
 adding, moving and removing a dependency. Work inside a dependency (a branch, a merge, a push) is ordinary
@@ -13,9 +13,11 @@ git typed in its folder, and has no command here.
 No command loses a commit. Where a move would leave commits on no branch, no tag and no remote, the command
 stops, names them, and gives the git command that makes the move anyway.
 
-It acts on the repository it is typed in. git finds it through an alias, `alias.dep`, which `setup` writes
-into the repository's own config. Before that it is run by its path, which is what `yarn setup` does. No
-command makes a commit, and none pushes the repository it is typed in.
+It acts on the repository it is typed in, and `push` on the repository that lists the folder it names. A path
+typed after a command is read from the folder it was typed in, as git reads one: under `git -C <path>`, that
+folder is <path>. git finds the script through an alias, `alias.dep`, which `setup` writes into the
+repository's own config. Before that it is run by its path, which is what `yarn setup` does. No command makes
+a commit, and none pushes to a remote.
 
 It ends with status 0 when done, 1 when a check stopped it, 2 for a command or an argument it does not know,
 and with git's own status when a git command failed.
@@ -81,29 +83,33 @@ class CommandFailed(Exception):
 class Folder(NamedTuple):
     """One dependency folder, at any depth."""
 
-    path: str  # from the top folder
-    parent: str  # the folder whose repository records it, from the top folder: "" for the repository itself
+    path: str  # from the folder typed in
+    parent: str  # the folder whose repository records it, from the folder typed in: the repository's root for its own
     name: str  # what the parent's .gitmodules calls it
     inside: str  # its path from the parent
     recorded: str  # the commit the parent records for it
 
 
 class Repository:
-    """The repository a command is typed in, and git run in its top folder.
+    """The repository a command acts on, at `top`, and git run in the folder the command was typed in, `here`. A
+    path is read and printed from `here`, as git reads one typed there. `root` is the repository's top folder from
+    `here`: "" where `here` is the top folder.
 
     git gives a script it starts through an alias inside a dependency folder that dependency's GIT_DIR. A git
     command for a folder beneath would then read the dependency's repository, so every git command here runs
     without it."""
 
-    def __init__(self, top: Path):
+    def __init__(self, top: Path, here: Path):
         self.top = top
+        self.here = here
+        self.root = "" if here == top else os.path.relpath(top, here)
         self.environment = {name: value for name, value in os.environ.items() if name != "GIT_DIR"}
         # A command that only reads takes no optional lock, so that not even git's index is written again.
         self.reading = {**self.environment, "GIT_OPTIONAL_LOCKS": "0"}
 
     def read(self, *arguments: str) -> subprocess.CompletedProcess:
-        """A git command that only reads, run in the top folder. It is not printed."""
-        return subprocess.run(["git", *arguments], cwd=self.top, capture_output=True, text=True, env=self.reading)
+        """A git command that only reads, run in the folder typed in. It is not printed."""
+        return subprocess.run(["git", *arguments], cwd=self.here, capture_output=True, text=True, env=self.reading)
 
     def ask(self, *arguments: str) -> str:
         """What a reading git command prints, or nothing where git has no answer."""
@@ -119,11 +125,11 @@ class Repository:
         return found.stdout.strip()
 
     def attempt(self, *arguments: str, program: str = "git") -> int:
-        """A command that changes something: printed as it is typed in the top folder, then run. It shows its
-        own output. Returns its status, for a caller that reports a failure itself."""
+        """A command that changes something: printed as it is typed in the folder typed in, then run there. It
+        shows its own output. Returns its status, for a caller that reports a failure itself."""
         typed = [program, *arguments]
         print("$ " + " ".join(shlex.quote(argument) for argument in typed), flush=True)
-        return subprocess.run(typed, cwd=self.top, env=self.environment).returncode
+        return subprocess.run(typed, cwd=self.here, env=self.environment).returncode
 
     def run(self, *arguments: str, program: str = "git") -> None:
         """A command that changes something, printed and run as `attempt` does. A failure ends the command here,
@@ -133,7 +139,7 @@ class Repository:
             raise CommandFailed(status)
 
     def checked_out(self, path: str) -> bool:
-        return (self.top / path / ".git").exists()
+        return (self.here / path / ".git").exists()
 
     def has(self, path: str, commit: str) -> bool:
         """Whether the repository of the folder at `path` holds the commit, whatever points at it."""
@@ -176,10 +182,11 @@ class Repository:
             )
         return sorted(found, key=lambda folder: folder.path)
 
-    def folders(self, parent: str = "") -> list[Folder]:
-        """Every dependency folder at every depth, each before the folders beneath it."""
+    def folders(self, parent: str | None = None) -> list[Folder]:
+        """Every dependency folder beneath `parent`, or beneath the repository's top folder when left out, at every
+        depth, each before the folders beneath it."""
         found = []
-        for folder in self.listed(parent):
+        for folder in self.listed(self.root if parent is None else parent):
             found.append(folder)
             if self.checked_out(folder.path):
                 found.extend(self.folders(folder.path))
@@ -216,7 +223,7 @@ def status(repository: Repository) -> int:
             at = ("-C", folder.path)
             on, follows = repository.branch(folder.path), repository.follows(folder)
             have, recorded = repository.ask(*at, "rev-parse", "HEAD"), folder.recorded
-            records = f"{folder.parent or 'this repository'} records"
+            records = f"{'this repository' if folder.parent == repository.root else folder.parent} records"
             if on != follows:
                 found.append(f"on {'no branch' if on is None else f'branch {on}'}, and follows {follows or 'no branch'}")
             # A count needs both commits, and a report fetches nothing.
@@ -256,12 +263,12 @@ def refuse_submodule_recurse(repository: Repository, folders: list[Folder]) -> N
     """Stop where anything git reads sets `submodule.recurse`. With `true`, a branch switch discards an unstaged
     edit beneath a dependency folder. With `false`, git can stop making the push check.
 
-    A config that git keeps for the clone, the repository's or a folder's, is named from the top folder, as its
-    command is typed there. git names it from the folder it reads, and in a dependency's folder by its absolute
+    A config that git keeps for the clone, the repository's or a folder's, is named from the folder typed in, as
+    its command is typed there. git names it from the folder it reads, and in a dependency's folder by its absolute
     path. The person's own config and the system's are named as git names them."""
     lines = []
     seen = set()
-    for path in ["", *(folder.path for folder in folders if repository.checked_out(folder.path))]:
+    for path in [repository.root, *(folder.path for folder in folders if repository.checked_out(folder.path))]:
         at = ["-C", path] if path else []
         entries = repository.ask(
             *at, "config", "--show-scope", "--show-origin", "--get-regexp", r"^submodule\.recurse$"
@@ -274,7 +281,7 @@ def refuse_submodule_recurse(repository: Repository, folders: list[Folder]) -> N
             else:
                 file = origin[len("file:") :]
                 if scope in ("local", "worktree"):
-                    file = os.path.relpath(repository.top / path / file, repository.top)
+                    file = os.path.relpath(repository.here / path / file, repository.here)
                 where, mend = file, f"To take it out: git config --file {file} --unset submodule.recurse"
             if where not in seen:
                 seen.add(where)
@@ -362,13 +369,14 @@ def walk(repository: Repository, parent: str) -> None:
 def write_the_settings(repository: Repository) -> None:
     """Write the cookbook's settings and the alias, in the repository and in every dependency folder at every
     depth. A folder that was checked out for the first time holds none of them until this runs."""
+    at = ["-C", repository.root] if repository.root else []
     for key, value in SETTINGS:
-        repository.run("config", key, value)
+        repository.run(*at, "config", key, value)
     for copy in COPIES:
         if (repository.top / copy).exists():
-            repository.run("config", "alias.dep", f"!{copy}")
+            repository.run(*at, "config", "alias.dep", f"!{copy}")
             break
-    repository.run("submodule", "foreach", "--quiet", "--recursive", IN_EACH_FOLDER)
+    repository.run(*at, "submodule", "foreach", "--quiet", "--recursive", IN_EACH_FOLDER)
 
 
 def setup(repository: Repository) -> int:
@@ -379,42 +387,24 @@ def setup(repository: Repository) -> int:
     return 0
 
 
-def update(repository: Repository, name: str | None, version: str | None, source: str | None) -> int:
+def update(repository: Repository, name: str | None, version: str | None) -> int:
     """With no name, move every dependency folder to the commit recorded for it, at every depth, top down: the
     cookbook's procedure for after a pull, a merge or a branch switch. Nothing is staged.
 
     With a name, move that dependency to a version, or with none to the newest commit of the branch it follows,
     then the folders beneath it to the commits the version records, and stage it: the cookbook's "Move a dependency
-    to a version". With `source`, a clone on this computer named from the top folder or given whole, the version
-    is fetched from there, and with no version is the commit that clone is at. The fetch takes commits only, so a
-    clone that holds anything not committed, at any depth, stops the command after the fetch.
+    to a version".
 
     Each ends by writing the settings: a folder checked out for the first time holds none."""
     folder = None if name is None else the_dependency(repository, name)
     refuse_submodule_recurse(repository, repository.folders())
     if folder is None:
-        walk(repository, "")
+        walk(repository, repository.root)
         write_the_settings(repository)
         return 0
-    path = folder.path
-    # A git command typed for a folder that is not checked out acts on the repository around it.
-    if not repository.checked_out(path):
-        raise Stopped([f"{path}: not checked out. To check it out: git submodule update --init --recursive -- {path}"])
-    follows = repository.follows(folder)
-    if source is not None:
-        # git's fetch reads a relative path from the folder it is typed for.
-        there = source if os.path.isabs(source) else os.path.relpath(source, path)
-        repository.run("-C", path, "fetch", there, version or "HEAD")
-        # git's status of the clone names the folders beneath it that hold changes, or are at another commit.
-        if repository.ask_or_stop("-C", source, "status", "--porcelain"):
-            raise Stopped(
-                [
-                    f"{source}: uncommitted changes. To list: git -C {shlex.quote(source)} status --short",
-                    f"{path} is not moved: --from takes only what is committed.",
-                ]
-            )
-        wanted = "FETCH_HEAD"
-    elif version is None and follows is None:
+    stop_unless_checked_out(repository, folder)
+    path, follows = folder.path, repository.follows(folder)
+    if version is None and follows is None:
         # git alone moves a dependency that follows no branch to the newest commit of its remote's default one.
         raise Stopped(
             [
@@ -422,32 +412,89 @@ def update(repository: Repository, name: str | None, version: str | None, source
                 f"To move it to a version: git dep update {path} <version>"
             ]
         )
-    else:
-        repository.run("-C", path, "fetch", "--tags")
-        wanted = version or f"origin/{follows}"
+    repository.run("-C", path, "fetch", "--tags")
+    wanted = version or f"origin/{follows}"
     commit = repository.ask("-C", path, "rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
     if not commit:
         raise Stopped([f"{path} has no tag or commit named {wanted}, after the fetch from its remote."])
+    return move_and_stage(repository, folder, commit, wanted)
+
+
+def push(repository: Repository, folder: str) -> int:
+    """Send the commit this clone is at to a dependency folder on this computer, `folder`. Then, in the repository
+    that lists that folder, do what `update` does with a name: move the folder to the commit, then the folders
+    beneath it to the commits it records, stage it, and write the settings. git's own push refuses to move a branch
+    that a clone has checked out.
+
+    It sends commits only, so it stops first where this clone holds anything not committed, at any depth. After the
+    fetch, it stops where the commit has no history in common with the folder's: it is another repository's."""
+    # git's status names the folders beneath that hold changes, or are at another commit.
+    if repository.ask_or_stop("status", "--porcelain"):
+        raise Stopped(
+            [
+                "This clone has uncommitted changes. To list: git status --short",
+                f"{folder} is not moved: push sends only what is committed.",
+            ]
+        )
+    # A checked-out dependency folder is a repository of its own, which the repository above it lists. A folder that
+    # is not checked out, like any other folder, is inside the repository that would list it. A clone that is in no
+    # other repository lists nothing that leads to itself.
+    target = (repository.here / folder).resolve()
+    top = Path(repository.ask_or_stop("-C", folder, "rev-parse", "--show-toplevel"))
+    if top == target:
+        top = Path(repository.ask_or_stop("-C", folder, "rev-parse", "--show-superproject-working-tree") or top)
+    receiving = Repository(top, repository.here)
+    listed = [each for each in receiving.listed(receiving.root) if (repository.here / each.path).resolve() == target]
+    if not listed:
+        raise Misused(f"git dep: {folder} is not a dependency folder: no .gitmodules lists it")
+    dependency = listed[0]
+    path = dependency.path
+    refuse_submodule_recurse(receiving, receiving.folders())
+    stop_unless_checked_out(receiving, dependency)
+    # git's fetch reads a relative path from the folder it is typed for.
+    receiving.run("-C", path, "fetch", os.path.relpath(repository.top, repository.here / path), "HEAD")
+    commit, start = receiving.ask("-C", path, "rev-parse", "FETCH_HEAD"), receiving.ask("-C", path, "rev-parse", "HEAD")
+    if not receiving.ask("-C", path, "merge-base", start, commit):
+        raise Stopped(
+            [f"{path}: not moved. Its commit, {start[:10]}, and this clone's, {commit[:10]}, have no history in common."]
+        )
     # A commit fetched from a clone is named by its hash: the next fetch changes what FETCH_HEAD names.
-    move(repository, path, commit, commit if source is not None else wanted, follows)
+    return move_and_stage(receiving, dependency, commit, commit)
+
+
+def stop_unless_checked_out(repository: Repository, folder: Folder) -> None:
+    """Stop where the dependency's folder is not checked out: a git command typed for it would act on the repository
+    around it."""
+    if not repository.checked_out(folder.path):
+        at = ["-C", folder.parent] if folder.parent else []
+        checks_out = shlex.join(["git", *at, "submodule", "update", "--init", "--recursive", "--", folder.inside])
+        raise Stopped([f"{folder.path}: not checked out. To check it out: {checks_out}"])
+
+
+def move_and_stage(repository: Repository, folder: Folder, commit: str, named: str) -> int:
+    """Move the dependency's folder to `commit`, which git's command names as `named`, then the folders beneath it to
+    the commits it records. Stage it in the repository that lists it, write the settings, and say what is left."""
+    path = folder.path
+    at = ["-C", folder.parent] if folder.parent else []
+    move(repository, path, commit, named, repository.follows(folder))
     walk(repository, path)
-    repository.run("add", path)
+    repository.run(*at, "add", folder.inside)
     write_the_settings(repository)
-    if repository.read("diff", "--cached", "--quiet", "--", path).returncode == 0:
+    if repository.read(*at, "diff", "--cached", "--quiet", "--", folder.inside).returncode == 0:
         print(f"{path} is at {commit[:10]}, the commit already recorded. Nothing is left to do.", flush=True)
     else:
-        print(f"{path} is at {commit[:10]}, and staged. Left to do: commit.", flush=True)
+        left = shlex.join(["git", *at, "commit"]) if at else "commit"
+        print(f"{path} is at {commit[:10]}, and staged. Left to do: {left}.", flush=True)
     return 0
 
 
 def the_dependency(repository: Repository, typed_name: str) -> Folder:
-    """The dependency of this repository that a name typed after a command means. A dependency is named by its
-    folder, with or without `lib/` in front."""
-    wanted = typed_name.rstrip("/")
-    listed = repository.listed("")
-    for path in (wanted, f"lib/{wanted}"):
+    """The dependency of this repository that a name typed after a command means: a path read from the folder typed
+    in, or a folder in the repository's `lib/`."""
+    listed = repository.listed(repository.root)
+    for wanted in (repository.here / typed_name, repository.top / "lib" / typed_name):
         for folder in listed:
-            if folder.path == path:
+            if (repository.here / folder.path).resolve() == wanted.resolve():
                 return folder
     named = f"They are: {', '.join(folder.path for folder in listed)}" if listed else "It has none"
     raise Misused(f"git dep: {typed_name} is not a dependency of this repository. {named}")
@@ -461,7 +508,9 @@ def add(repository: Repository, url: str, name: str | None, branch: str | None, 
     inside = (last_of_the_url if name is None else name).rstrip("/").removeprefix("lib/")
     if not inside:
         raise Misused(f"git dep add: {url} gives no name for the folder. Give one: git dep add <url> <name>")
-    path = f"lib/{inside}"
+    added = f"lib/{inside}"
+    at = ["-C", repository.root] if repository.root else []
+    path = f"{repository.root}/{added}" if repository.root else added
     refuse_submodule_recurse(repository, repository.folders())
     # git finds that the remote lacks a branch only after it has cloned, and it leaves the clone behind. It
     # finds a missing tag after the dependency is staged. So the remote is asked first. git reads a url that
@@ -476,7 +525,7 @@ def add(repository: Repository, url: str, name: str | None, branch: str | None, 
             if at_the_remote.returncode != 0:
                 sys.stderr.write(at_the_remote.stderr)
                 raise CommandFailed(at_the_remote.returncode)
-    repository.run("submodule", "add", *(["-b", branch] if branch else []), url, path)
+    repository.run(*at, "submodule", "add", *(["-b", branch] if branch else []), url, added)
     # git's add leaves the new folder on a branch, where a folder from a clone is on none. So the new folder is
     # taken off its branch: by the checkout of the tag, or at the commit it is at.
     if tag is None:
@@ -484,7 +533,7 @@ def add(repository: Repository, url: str, name: str | None, branch: str | None, 
     else:
         repository.run("-C", path, "checkout", tag)
     repository.run("-C", path, "submodule", "update", "--init", "--recursive")
-    repository.run("add", path)
+    repository.run(*at, "add", added)
     write_the_settings(repository)
     print(
         f"{path} is added at {repository.ask('-C', path, 'rev-parse', 'HEAD')[:10]}, and staged. "
@@ -532,9 +581,12 @@ def remove(repository: Repository, name: str) -> int:
     folder = the_dependency(repository, name)
     path = folder.path
     refuse_submodule_recurse(repository, repository.folders())
-    # Named from the top folder, as every command here is typed. In a dependency's folder git gives it absolute.
+    # Named from the folder typed in, as every command here is typed. git names it from the top folder, and in a
+    # dependency's folder gives it absolute.
+    at = ["-C", repository.root] if repository.root else []
     kept = os.path.relpath(
-        repository.top / repository.ask_or_stop("rev-parse", "--git-path", f"modules/{folder.name}"), repository.top
+        repository.top / repository.ask_or_stop(*at, "rev-parse", "--git-path", f"modules/{folder.name}"),
+        repository.here,
     )
     # git's own removal does not look at branches or stashes, and deleting the kept repository deletes every
     # one of them. So each repository that goes is looked at first: the folder's and the ones beneath it, and
@@ -546,9 +598,9 @@ def remove(repository: Repository, name: str) -> int:
         if repository.checked_out(there):
             looked_at.add(Path(repository.ask_or_stop("-C", there, "rev-parse", "--absolute-git-dir")).resolve())
             found.extend(work_only_here(repository, there, ["-C", there], has_a_folder=True))
-    for git_keeps in kept_repositories(repository.top / kept):
+    for git_keeps in kept_repositories(repository.here / kept):
         if git_keeps.resolve() not in looked_at:
-            shown = os.path.relpath(git_keeps, repository.top)
+            shown = os.path.relpath(git_keeps, repository.here)
             # git stops at a kept repository that names a folder which is gone, unless it is given another.
             found.extend(
                 work_only_here(repository, shown, ["--git-dir", shown, "--work-tree", "."], has_a_folder=False)
@@ -556,7 +608,7 @@ def remove(repository: Repository, name: str) -> int:
     settings = repository.ask_or_stop("config", "--local", "--list", "--name-only").splitlines()
     # What follows git's removal of the folder and its entry: the deletion of the repository git keeps for the
     # dependency, and of the lines git leaves in the settings, where there are any.
-    then = [["rm", "-rf", kept]] if (repository.top / kept).exists() else []
+    then = [["rm", "-rf", kept]] if (repository.here / kept).exists() else []
     if any(setting.startswith(f"submodule.{folder.name}.") for setting in settings):
         then.append(["git", "config", "--remove-section", f"submodule.{folder.name}"])
     if found:
@@ -599,14 +651,14 @@ ADD_AT.add_argument("--branch", metavar="<branch>", help="the branch it follows:
 ADD_AT.add_argument("--tag", metavar="<tag>", help="the release tag it is put at: for a library")
 
 UPDATE = typed_as(
-    "update [<name> [<version>]] [--from <folder>]",
+    "update [<name> [<version>]]",
     "move every dependency folder to the commit recorded for it; with a name, move that dependency and stage it",
 )
 UPDATE.add_argument(
     "name",
     metavar="<name>",
     nargs="?",
-    help="a dependency, by its folder, with or without lib/ in front: it is moved, back or forward, and staged",
+    help="a dependency, by its folder, or by its name in lib/: it is moved, back or forward, and staged",
 )
 UPDATE.add_argument(
     "version",
@@ -614,12 +666,16 @@ UPDATE.add_argument(
     nargs="?",
     help="a tag or a commit: left out, the newest commit of the branch the dependency follows",
 )
-UPDATE.add_argument(
-    "--from",
-    dest="source",
+
+PUSH = typed_as(
+    "push <folder>",
+    "send the commit this clone is at to a dependency folder on this computer, move the folder to it, and stage "
+    "it in the repository that lists it",
+)
+PUSH.add_argument(
+    "folder",
     metavar="<folder>",
-    help="a clone on this computer, with everything committed, to fetch the version from: with no version, the "
-    "commit that clone is at",
+    help="the dependency folder that takes the commit: checked out, and with history in common with this clone",
 )
 
 REMOVE = typed_as(
@@ -635,6 +691,7 @@ ON_A_REPOSITORY = {
         typed_as("setup", "write the settings and the alias, in the repository and in every dependency folder"),
     ),
     "update": (update, UPDATE),
+    "push": (push, PUSH),
     "status": (
         status,
         typed_as(
@@ -659,13 +716,13 @@ def help_text() -> str:
         lines.extend([f"  {reads.usage[len('git dep ') :]}", f"      {reads.description}"])
     for name, does in ELSEWHERE.items():
         lines.extend([f"  {name}", f"      {does}"])
-    # Under `git -C`, git starts the script in the folder named, and leaves no sign of where it was typed.
+    # Under `git -C <path>`, git starts the script as if typed in <path>, and leaves no sign of where it was typed.
     lines.extend(
         [
             "",
-            "It acts on the repository of the folder it is typed in: a clone's top folder, or a dependency's folder.",
-            "Each command it prints is for typing in that repository's top folder.",
-            "Typed as git -C <folder> dep, that is the top folder of the repository at <folder>, not where it was typed.",
+            "It acts on the repository of the folder it is typed in. push acts on the repository that lists its <folder>.",
+            "A path typed after a command is read from the folder typed in, and each path it prints is for typing there.",
+            "Typed as git -C <path> dep, that folder is <path>: git's -C goes before dep.",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -679,6 +736,10 @@ def main(arguments: list[str]) -> int:
     if command == "cookbook":
         sys.stdout.write(COOKBOOK.read_text())
         return 0
+    # git's -C typed after `dep` reaches the script as its command.
+    if command == "-C":
+        sys.stderr.write("git dep: -C goes before dep: git -C <path> dep <command>\n")
+        return 2
     if command not in ON_A_REPOSITORY:
         known = ", ".join([*ON_A_REPOSITORY, *ELSEWHERE])
         sys.stderr.write(f"git dep: {command} is not one of its commands. They are: {known}\n")
@@ -686,11 +747,12 @@ def main(arguments: list[str]) -> int:
     run, reads = ON_A_REPOSITORY[command]
     # Arguments the command does not take end the run here, with the way it is typed and status 2.
     asked = vars(reads.parse_intermixed_args(arguments[1:]))
-    # `--from` names where a dependency's commit comes from, so it needs the dependency.
-    if asked.get("source") is not None and asked.get("name") is None:
-        reads.error("--from needs a <name>")
     try:
-        return run(Repository(top_folder()), **asked)
+        top = top_folder()
+        # git starts a shell alias in the top folder, with the folder it was typed in as GIT_PREFIX. Run by its
+        # path, the script starts where it was typed: a GIT_PREFIX outside the top folder is another run's.
+        here = top / os.environ.get("GIT_PREFIX", "") if Path.cwd() == top else Path.cwd()
+        return run(Repository(top, here), **asked)
     except Misused as misused:
         sys.stderr.write(f"{misused}\n")
         return 2

@@ -270,8 +270,10 @@ the cookbook `doc/dependencies.md` gives them, never with forge's `install`, `up
   folder that differs from what the repository points to.
 - **Propose the `git dep` procedure, never plain git with a commit hash**: `git dep update <name>
   [<version>]` moves a dependency back or forward and stages it, `git dep update` moves every folder to the
-  commit recorded for it, `git dep status` reports. The cookbook's raw commands only where no procedure
-  covers the task.
+  commit recorded for it, `git dep push <folder>` typed in another clone sends its commit to that folder and
+  stages it, `git dep status` reports. The cookbook's raw commands only where no procedure covers the task.
+- `git -C <path>` goes before `dep`, and then every path typed after it is read from `<path>`, and each printed
+  path is for typing there, as git reads paths.
 
 ### Bash: know what `set -e` misses
 Use `set -o pipefail` with `set -e`. Even so, bash does not stop when the failing command is tested (an
