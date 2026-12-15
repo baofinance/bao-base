@@ -1549,9 +1549,7 @@ def run(
         # id is the identity, and the name is accepted too because it is what the progress lines print and
         # a person copies what they see.
         wanted = only.lower()
-        outstanding = [
-            entry for entry in found.unrecovered if _selected(wanted, entry.chain, *identity_of(entry))
-        ]
+        outstanding = [entry for entry in found.unrecovered if _selected(wanted, entry.chain, *identity_of(entry))]
 
         # Named once because both the head-line below and the closing reconciliation read them.
         already, searching = len(found.recorded), len(found.unrecovered)

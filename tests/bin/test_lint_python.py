@@ -10,6 +10,7 @@ the PATH or the environment runs lint-python's entry point instead: uv puts bao-
 pinned tools, before the PATH it is given.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -122,6 +123,25 @@ def test_a_file_ruff_excludes_is_not_type_checked(tmp_path):
     (tmp_path / "tool" / "generated" / "subject.py").write_text(TYPE_ERROR)
     (tmp_path / "tool" / "clean.py").write_text(CLEAN)
     status, output = run_lint_python(tmp_path)
+    assert status == 0, output
+
+
+def test_a_pyproject_toml_ruff_checks_is_not_type_checked(tmp_path):
+    # ruff lists a pyproject.toml under the paths given, as it checks its own settings there. It is not Python source,
+    # and Pyright, which reads any file it is given as Python, is not given it.
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "subject"\nversion = "0"\n')
+    (tmp_path / "clean.py").write_text(CLEAN)
+    status, output = run_lint_python(tmp_path, ".")
+    assert status == 0, output
+
+
+def test_a_notebook_ruff_checks_is_not_type_checked(tmp_path):
+    # ruff checks a notebook's code cells. Pyright's command line reads the notebook's JSON as Python source, so it is
+    # not given one: notebooks are left to the editor's Pylance.
+    cell = {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": [CLEAN]}
+    notebook = {"cells": [cell], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
+    (tmp_path / "subject.ipynb").write_text(json.dumps(notebook))
+    status, output = run_lint_python(tmp_path, ".")
     assert status == 0, output
 
 

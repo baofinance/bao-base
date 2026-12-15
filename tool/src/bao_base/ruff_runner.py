@@ -26,8 +26,14 @@ def run(*args: str) -> int:
     return subprocess.run(["ruff", *args]).returncode
 
 
-def files(*paths: str) -> list[str]:
-    """The files `ruff check` checks under `paths`, each an absolute path. Ruff's settings decide which files are
-    Python: its `extend-include` adds scripts without a .py ending, and its excludes leave folders such as lib out."""
+def python_files(*paths: str) -> list[str]:
+    """The Python source files `ruff check` checks under `paths`, each an absolute path. Ruff's settings decide which
+    files are Python: its `extend-include` adds scripts without a .py ending, and its excludes leave folders such as
+    lib out. Ruff also checks two kinds of file that are not Python source, and these are left out: a pyproject.toml,
+    for ruff's own settings, and a notebook, a JSON file of cells."""
     listed = subprocess.run(["ruff", "check", "--show-files", *paths], stdout=subprocess.PIPE, text=True, check=True)
-    return listed.stdout.splitlines()
+    return [
+        file
+        for file in listed.stdout.splitlines()
+        if Path(file).name != "pyproject.toml" and Path(file).suffix != ".ipynb"
+    ]

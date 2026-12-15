@@ -1,8 +1,9 @@
 """Lint the Python tools and tests: ruff, then Pyright, the type checker inside Pylance.
 
 `run lint-python [paths...] [ruff flags...]` runs `ruff check` over the given paths (default: the conventional source
-folders that exist here, ruff_runner.default_paths), then Pyright over the files ruff checks there, so ruff's settings
-decide for both which files are Python. A line naming each tool and its version comes before the tool's report. Both report, and a finding of either fails the run. A Pyright warning fails it too, as a
+folders that exist here, ruff_runner.default_paths), then Pyright over the Python source files ruff checks there, so
+ruff's settings decide for both which files are Python. A notebook is left to the editor: Pyright's command line reads
+its JSON as Python source. A line naming each tool and its version comes before the tool's report. Both report, and a finding of either fails the run. A Pyright warning fails it too, as a
 compiler's warning does. The flags, `--fix` and any other argument starting with `-`, are ruff's, and reach only ruff.
 
 Both tools are the versions bao-base's environment pins, the ones the editor uses. Pyright reads its level from
@@ -36,7 +37,7 @@ def main():
     if status != 0:
         problems.append(f"ruff check exited {status}")
     LOGGER.info(f"pyright {version('pyright')}")
-    files = ruff_runner.files(*paths)
+    files = ruff_runner.python_files(*paths)
     # Pyright given no file checks the whole working folder
     if not files:
         LOGGER.info("no Python file to check")
