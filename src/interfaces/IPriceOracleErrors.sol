@@ -15,6 +15,9 @@ pragma solidity >=0.8.28 <0.9.0;
 ///      The construction errors sit at the bottom, grouped but not split into a second interface. They fire once, at
 ///      deployment, where the runtime ones fire on a live oracle; that distinction is worth seeing while reading, but
 ///      it is not worth a separate inheritance path, since every oracle wants both.
+///
+///      `PriceOracleErrorsLib.requirePriceUnavailable` lists the errors here that mean the price cannot be read now.
+///      An error added here joins that list if it means the same.
 interface IPriceOracleErrors {
     // ---------------------------------------------------------------------------------------------------------------
     // producing a price: feed reads

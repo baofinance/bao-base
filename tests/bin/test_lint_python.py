@@ -122,7 +122,9 @@ def test_imports_resolve_in_bao_base_environment(tmp_path, monkeypatch):
     tools = tmp_path / "tools"
     tools.mkdir()
     (tools / "ruff").symlink_to(ENVIRONMENT / "ruff")
-    path = [folder for folder in os.environ["PATH"].split(os.pathsep) if Path(folder).resolve() != ENVIRONMENT.resolve()]
+    path = [
+        folder for folder in os.environ["PATH"].split(os.pathsep) if Path(folder).resolve() != ENVIRONMENT.resolve()
+    ]
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     status, output = run_lint_python(
         tmp_path, "subject.py", env={"PATH": os.pathsep.join([str(tools), *path])}, command=(str(ENTRY_POINT),)
