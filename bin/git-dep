@@ -1,4 +1,7 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.13,<3.14"
+# ///
 """git dep: the cookbook's procedures for a repository's dependencies, with the checks the cookbook asks for.
 
 A repository's dependencies are git submodules, each checked out at every depth. The cookbook,
@@ -22,8 +25,9 @@ a commit, and none pushes to a remote.
 It ends with status 0 when done, 1 when a check stopped it, 2 for a command or an argument it does not know,
 and with git's own status when a git command failed.
 
-It uses the standard library only and runs on Python 3.9 and later: on the python3 of whoever types it, before
-bao-base's environment exists. It takes bao-base's folder from bao-base's package, found by that package's folder.
+uv starts it on the Python that bao-base requires, which its first lines ask for. uv downloads that Python
+where this computer lacks it. The script runs before bao-base's environment exists, so it uses the standard library
+only. It takes bao-base's folder from bao-base's package, found by that package's folder.
 """
 
 from __future__ import annotations
@@ -34,10 +38,11 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-# bao-base's package, in tool/src beside this bin folder: no environment installs it for the system's python3.
+# bao-base's package, in tool/src beside this bin folder: the environment uv starts the script in does not install it.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tool" / "src"))
 
 from bao_base import BAO_BASE  # noqa: E402
@@ -636,27 +641,49 @@ def remove(repository: Repository, name: str) -> int:
     return 0
 
 
-def typed_as(form: str, does: str) -> argparse.ArgumentParser:
-    """What reads the arguments of one command. `form` is the way the command is typed after `git dep`, and
-    `does` is the line that says what it does: `help` lists both, and a misuse is answered with the form."""
-    return argparse.ArgumentParser(
-        prog=f"git dep {form.split()[0]}", usage=f"git dep {form}", description=does, allow_abbrev=False
-    )
+def print_the_cookbook() -> int:
+    sys.stdout.write(COOKBOOK.read_text())
+    return 0
 
 
-ADD = typed_as(
-    "add <url> [<name>] [--branch <branch> | --tag <tag>]",
-    "add a dependency, checked out at every depth, and stage it",
+def print_the_help() -> int:
+    PARSER.print_help()
+    return 0
+
+
+# What reads the command line: a command, then its arguments. Typed with no command, it prints the help.
+PARSER = argparse.ArgumentParser(
+    prog="git dep",
+    usage="git dep <command>",
+    description="the cookbook's procedures for a repository's dependencies, with the checks the cookbook asks for",
+    # Under `git -C <path>`, git starts the script as if typed in <path>, and leaves no sign of where it was typed.
+    epilog="It acts on the repository of the folder it is typed in. push acts on the repository that lists its "
+    "<folder>.\nA path typed after a command is read from the folder typed in, and each path it prints is for typing "
+    "there.\nTyped as git -C <path> dep, that folder is <path>: git's -C goes before dep.",
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+    allow_abbrev=False,
 )
-ADD.add_argument("url", metavar="<url>", help="the dependency's repository")
-ADD.add_argument("name", metavar="<name>", nargs="?", help="its folder in lib/: the end of the url when left out")
-ADD_AT = ADD.add_mutually_exclusive_group()
-ADD_AT.add_argument("--branch", metavar="<branch>", help="the branch it follows: for a repository of your own")
-ADD_AT.add_argument("--tag", metavar="<tag>", help="the release tag it is put at: for a library")
+PARSER.set_defaults(run=print_the_help, on_a_repository=False)
+# argparse names a command after the usage of `git dep` when not given the name to put before it.
+COMMANDS = PARSER.add_subparsers(prog="git dep", dest="command", metavar="<command>", title="commands")
 
-UPDATE = typed_as(
+
+def command(form: str, does: str, run: Callable[..., int], on_a_repository: bool = True) -> argparse.ArgumentParser:
+    """What reads the arguments of the command typed as `git dep <form>`, which `run` does, as `does` says: help lists
+    it with `does`, and a misuse is answered with the form. `run` takes the repository first, unless the command acts
+    on none."""
+    reads = COMMANDS.add_parser(
+        form.split()[0], usage=f"git dep {form}", help=does, description=does, allow_abbrev=False
+    )
+    reads.set_defaults(run=run, on_a_repository=on_a_repository)
+    return reads
+
+
+command("setup", "write the settings and the alias, in the repository and in every dependency folder", setup)
+UPDATE = command(
     "update [<name> [<version>]]",
     "move every dependency folder to the commit recorded for it; with a name, move that dependency and stage it",
+    update,
 )
 UPDATE.add_argument(
     "name",
@@ -671,10 +698,11 @@ UPDATE.add_argument(
     help="a tag or a commit: left out, the newest commit of the branch the dependency follows",
 )
 
-PUSH = typed_as(
+PUSH = command(
     "push <folder>",
     "send the commit this clone is at to a dependency folder on this computer, move the folder to it, and stage "
     "it in the repository that lists it",
+    push,
 )
 PUSH.add_argument(
     "folder",
@@ -682,75 +710,51 @@ PUSH.add_argument(
     help="the dependency folder that takes the commit: checked out, and with history in common with this clone",
 )
 
-REMOVE = typed_as(
+command(
+    "status",
+    "name each dependency folder that is not as recorded, is not on the branch it follows, or holds work only this "
+    "computer has",
+    status,
+)
+
+ADD = command(
+    "add <url> [<name>] [--branch <branch> | --tag <tag>]",
+    "add a dependency, checked out at every depth, and stage it",
+    add,
+)
+ADD.add_argument("url", metavar="<url>", help="the dependency's repository")
+ADD.add_argument("name", metavar="<name>", nargs="?", help="its folder in lib/: the end of the url when left out")
+ADD_AT = ADD.add_mutually_exclusive_group()
+ADD_AT.add_argument("--branch", metavar="<branch>", help="the branch it follows: for a repository of your own")
+ADD_AT.add_argument("--tag", metavar="<tag>", help="the release tag it is put at: for a library")
+
+REMOVE = command(
     "remove <name>",
     "remove a dependency, after a look for work that only this computer has, and stage the removal",
+    remove,
 )
 REMOVE.add_argument("name", metavar="<name>", help="the dependency: its folder, with or without lib/ in front")
 
-# Each command that acts on a repository, with what reads its arguments.
-ON_A_REPOSITORY = {
-    "setup": (
-        setup,
-        typed_as("setup", "write the settings and the alias, in the repository and in every dependency folder"),
-    ),
-    "update": (update, UPDATE),
-    "push": (push, PUSH),
-    "status": (
-        status,
-        typed_as(
-            "status",
-            "name each dependency folder that is not as recorded, is not on the branch it follows, or holds work only "
-            "this computer has",
-        ),
-    ),
-    "add": (add, ADD),
-    "remove": (remove, REMOVE),
-}
-# The commands that need no repository.
-ELSEWHERE = {
-    "cookbook": "print the cookbook: the git commands for each task",
-    "help": "list these commands",
-}
-
-
-def help_text() -> str:
-    lines = ["git dep <command>", ""]
-    for _, reads in ON_A_REPOSITORY.values():
-        lines.extend([f"  {reads.usage[len('git dep ') :]}", f"      {reads.description}"])
-    for name, does in ELSEWHERE.items():
-        lines.extend([f"  {name}", f"      {does}"])
-    # Under `git -C <path>`, git starts the script as if typed in <path>, and leaves no sign of where it was typed.
-    lines.extend(
-        [
-            "",
-            "It acts on the repository of the folder it is typed in. push acts on the repository that lists its <folder>.",
-            "A path typed after a command is read from the folder typed in, and each path it prints is for typing there.",
-            "Typed as git -C <path> dep, that folder is <path>: git's -C goes before dep.",
-        ]
-    )
-    return "\n".join(lines) + "\n"
+command("cookbook", "print the cookbook: the git commands for each task", print_the_cookbook, on_a_repository=False)
+command("help", "list these commands", print_the_help, on_a_repository=False)
 
 
 def main(arguments: list[str]) -> int:
-    command = arguments[0] if arguments else "help"
-    if command in ("help", "-h"):
-        sys.stdout.write(help_text())
-        return 0
-    if command == "cookbook":
-        sys.stdout.write(COOKBOOK.read_text())
-        return 0
     # git's -C typed after `dep` reaches the script as its command.
-    if command == "-C":
+    if arguments[:1] == ["-C"]:
         sys.stderr.write("git dep: -C goes before dep: git -C <path> dep <command>\n")
         return 2
-    if command not in ON_A_REPOSITORY:
-        known = ", ".join([*ON_A_REPOSITORY, *ELSEWHERE])
-        sys.stderr.write(f"git dep: {command} is not one of its commands. They are: {known}\n")
-        return 2
-    run, reads = ON_A_REPOSITORY[command]
-    # Arguments the command does not take end the run here, with the way it is typed and status 2.
-    asked = vars(reads.parse_intermixed_args(arguments[1:]))
+    # A command or an argument it does not know ends the run here, with status 2. argparse answers an argument the
+    # command does not take with the way `git dep <command>` is typed, so the command's own parser answers it, with the
+    # way that command is typed.
+    read, unknown = PARSER.parse_known_args(arguments)
+    if unknown:
+        COMMANDS.choices.get(read.command, PARSER).error(f"unrecognized arguments: {' '.join(unknown)}")
+    asked = vars(read)
+    run, on_a_repository = asked.pop("run"), asked.pop("on_a_repository")
+    del asked["command"]
+    if not on_a_repository:
+        return run()
     try:
         top = top_folder()
         # git starts a shell alias in the top folder, with the folder it was typed in as GIT_PREFIX. Run by its

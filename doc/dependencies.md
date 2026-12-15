@@ -52,7 +52,7 @@ the folder, and "Work in a dependency" says which two steps tie it back to this 
   below, and an alias. From then on the command is `git dep`, from any folder of the clone. `setup` moves no
   folder, so it is safe at any time.
 - `yarn setup` needs `yarn install` to have run: before it, yarn refuses every script with
-  `Couldn't find the node_modules state file`. The path typed by hand needs only git and `python3`.
+  `Couldn't find the node_modules state file`. The path typed by hand needs only git and uv.
 - After that, `yarn setup` does one thing that is not about dependencies. Where the repository's top folder
   has a `pyproject.toml`, it builds the repository's own Python environment from `uv.lock`, with
   `uv sync --locked`. `tool/src/bao_base/setup.py` in bao-base says more.

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import shutil
+import tomllib
 
 import pytest
 from git_dep_world import (
+    BAO_BASE,
     BY_PATH,
     COOKBOOK,
     EARLIER_COOKBOOK,
@@ -21,9 +24,12 @@ from git_dep_world import (
     typed,
 )
 
-# The Pythons before 3.13 that this computer has. The script runs on the `python3` of whoever types it, from
-# 3.9 on, and the tests run it on one Python only.
+# The Pythons before 3.13 that this computer has. uv starts the script on the Python it asks for, whichever
+# `python3` the shell finds first, and each of these is tried as that `python3`.
 OLDER_PYTHONS = [python for python in ("python3.9", "python3.10", "python3.11", "python3.12") if shutil.which(python)]
+
+# The commands, in the order help lists them.
+COMMANDS = ["setup", "update", "push", "status", "add", "remove", "cookbook", "help"]
 
 
 def test_the_script_runs_by_its_path_before_any_alias_exists(world):
@@ -37,8 +43,21 @@ def test_the_script_runs_by_its_path_before_any_alias_exists(world):
 
     assert unknown.returncode != 0 and "'dep' is not a git command" in unknown.stderr, unknown.stderr
     assert from_the_top.returncode == 0, from_the_top.stderr
-    assert from_the_top.stdout.startswith("git dep <command>"), from_the_top.stdout
+    assert from_the_top.stdout.startswith("usage: git dep <command>\n"), from_the_top.stdout
     assert from_a_subfolder.stdout == from_the_top.stdout
+
+
+def test_uv_starts_the_script_on_the_python_bao_base_requires():
+    # The script's first line has uv start it, on the Python its inline metadata asks for, which uv downloads where
+    # this computer lacks it. That range is bao-base's own, which the tests run the script on.
+    script = SCRIPT.read_text()
+    block = re.search(r"^# /// script\n(.*?)^# ///$", script, re.MULTILINE | re.DOTALL)
+    assert block is not None, "the script has no inline metadata for uv"
+    asked = tomllib.loads("\n".join(line.removeprefix("#").strip() for line in block.group(1).splitlines()))
+    required = tomllib.loads((BAO_BASE / "pyproject.toml").read_text())["project"]["requires-python"]
+
+    assert script.splitlines()[0] == "#!/usr/bin/env -S uv run --script"
+    assert asked["requires-python"] == required
 
 
 def test_setup_writes_the_alias_and_git_then_runs_git_dep(ready):
@@ -98,9 +117,10 @@ def test_typed_inside_a_dependency_it_runs_that_dependencys_copy_and_acts_on_it(
 
 
 def test_help_lists_every_command_with_what_it_does(ready):
-    # `help`, no command and `-h` print the same list: for each command, the way it is typed, then a line saying
-    # what it does. Last, where the commands act, where the paths typed are read from and where the paths printed are
-    # typed: the folder typed in, which under `git -C <path>` is <path>. It needs no repository.
+    # `help`, no command and `-h` print argparse's help: the way it is typed, then each command with what it does.
+    # `git dep <command> -h` gives the way that command is typed. Last, where the commands act, where the paths typed
+    # are read from and where the paths printed are typed: the folder typed in, which under `git -C <path>` is <path>.
+    # It needs no repository.
     project = ready.project
 
     by_help = typed(project, "git dep help")
@@ -108,24 +128,16 @@ def test_help_lists_every_command_with_what_it_does(ready):
     by_h = typed(project, "git dep -h")
     outside = typed(ready.root, f"{project / BY_PATH} help")
 
-    _, listing, where = by_help.stdout.split("\n\n")
-    assert where.splitlines() == [
+    lines = by_help.stdout.splitlines()
+    assert lines[0] == "usage: git dep <command>"
+    listed = [re.match(r" {4}(\S+) {2,}(\S.*)", line) for line in lines]
+    assert [found.group(1) for found in listed if found] == COMMANDS
+    assert all(len(found.group(2).split()) > 2 for found in listed if found), "what each does"
+    assert lines[-3:] == [
         "It acts on the repository of the folder it is typed in. push acts on the repository that lists its <folder>.",
         "A path typed after a command is read from the folder typed in, and each path it prints is for typing there.",
         "Typed as git -C <path> dep, that folder is <path>: git's -C goes before dep.",
     ]
-    listed = listing.splitlines()
-    assert listed[0::2] == [
-        "  setup",
-        "  update [<name> [<version>]]",
-        "  push <folder>",
-        "  status",
-        "  add <url> [<name>] [--branch <branch> | --tag <tag>]",
-        "  remove <name>",
-        "  cookbook",
-        "  help",
-    ]
-    assert all(line.startswith("      ") and len(line.split()) > 2 for line in listed[1::2]), "what each does"
     assert with_no_command.stdout == by_h.stdout == outside.stdout == by_help.stdout
     assert [by_help.returncode, with_no_command.returncode, by_h.returncode, outside.returncode] == [0, 0, 0, 0]
 
@@ -182,16 +194,23 @@ def test_a_command_typed_with_arguments_it_does_not_take_is_refused_with_how_it_
     assert refused.stdout == ""
 
 
-@pytest.mark.parametrize("python", ["python3", *OLDER_PYTHONS])
+@pytest.mark.parametrize("python3", ["the tests' own", *OLDER_PYTHONS])
 @pytest.mark.parametrize(
     "typed_after_git_dep", ["add --tag v1 url name", "add url --tag v1 name", "add url name --tag v1"]
 )
-def test_an_option_is_taken_wherever_it_is_typed(tmp_path, python, typed_after_git_dep):
+def test_an_option_is_taken_wherever_it_is_typed_whatever_python3_the_shell_finds(
+    tmp_path, python3, typed_after_git_dep
+):
     # Before, between and after the other arguments. Outside a repository, a command whose arguments are
     # accepted goes on to look for the repository, and ends with git's message for there being none. A Python
-    # before 3.13 refuses an option between the other arguments unless the script reads them in any order, so
-    # this runs on each older Python that is installed, as well as on the one the tests run the script on.
-    accepted = typed(tmp_path, f"{python} {SCRIPT} {typed_after_git_dep}")
+    # before 3.13 refuses an option between the other arguments, so this is typed with each older Python that is
+    # installed first on the PATH as `python3`: uv starts the script on the Python it asks for all the same.
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    if python3 != "the tests' own":
+        (shell / "python3").symlink_to(shutil.which(python3))
+
+    accepted = typed(tmp_path, f'PATH="{shell}:$PATH" {SCRIPT} {typed_after_git_dep}')
 
     assert accepted.returncode == 128, accepted.stderr
     assert "not a git repository" in accepted.stderr, accepted.stderr
@@ -221,10 +240,10 @@ def test_an_unknown_command_is_refused_and_the_known_ones_are_named(ready):
     no_such_argument = typed(project, "git dep status now")
 
     assert no_such_command.returncode == 2
-    assert no_such_command.stderr.strip() == (
-        "git dep: frobnicate is not one of its commands. "
-        "They are: setup, update, push, status, add, remove, cookbook, help"
-    )
+    assert no_such_command.stderr.splitlines() == [
+        "usage: git dep <command>",
+        f"git dep: error: argument <command>: invalid choice: 'frobnicate' (choose from {', '.join(COMMANDS)})",
+    ]
     assert no_such_argument.returncode == 2
     assert no_such_argument.stderr.splitlines()[-1] == "git dep status: error: unrecognized arguments: now"
     assert no_such_command.stdout == no_such_argument.stdout == ""

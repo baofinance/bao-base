@@ -2,8 +2,9 @@
 name = "bao-base"
 version = "0.1.0"
 description = "Bao Finance base library with regression testing"
-# 3.11 gives the standard library's tomllib, which the tools import
-requires-python = ">=3.11,<3.14"
+# 3.13 is the first whose argparse takes an option typed between a command's other arguments, as bin/git-dep reads
+# them. bin/git-dep asks uv for the same Python in its first lines.
+requires-python = ">=3.13,<3.14"
 
 dependencies = [
   "ruff==0.15.22",
