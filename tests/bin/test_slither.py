@@ -135,4 +135,4 @@ def test_a_clean_run_passes_and_shows_slithers_output(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "0 result(s) found" in result.stdout
-    assert result.stderr.splitlines() == ["INFO  slither v0.11.3"]
+    assert result.stderr.splitlines() == ["INFO  slither 0.11.3"]

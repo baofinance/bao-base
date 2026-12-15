@@ -9,7 +9,8 @@ conventional source dirs that exist here - see ruff_runner.default_paths):
 Ruff is the bao-base project's own - its root `.venv` (materialised by `uv sync`), the single ruff
 the editor also uses (via `ruff.path`). The formatting RULES come from that project's root
 `[tool.ruff]`, so this CLI and the editor share one ruff version AND one config. Ruff's exit status is
-returned, so an unformatted file fails a `--check` run.
+returned, so an unformatted file fails a `--check` run. A line naming ruff and its version comes before what ruff
+says.
 """
 
 import sys
@@ -24,6 +25,7 @@ def main():
     passthrough = [arg for arg in args if arg.startswith("-") and arg not in ("--write", "--check")]
     # --write formats in place; anything else (--check, or no mode flag) only reports, changing nothing.
     mode = [] if "--write" in args else ["--check"]
+    log.show_version("ruff")
     return ruff_runner.run("format", *mode, *passthrough, *paths)
 
 

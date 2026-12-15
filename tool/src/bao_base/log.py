@@ -20,6 +20,9 @@ failed check look the same, and so do an info line and a passed check.
 
 A tool's main wears `entry_point`. It configures this module from the environment, and reports a `Failure`, raised
 wherever a tool finds a problem it cannot go on from, as one error naming where it was raised, with exit status 1.
+
+A tool that runs a program of another package calls `show_version` first, so a line naming the program and its
+version comes before what the program says.
 """
 
 from __future__ import annotations
@@ -27,11 +30,15 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import re
+import subprocess
 import sys
 import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Mapping, Protocol
+
+LOGGER = logging.getLogger(__name__)
 
 # The levels between INFO and DEBUG, each shown from the verbosity of its number.
 INFO1 = logging.INFO - 2
@@ -147,6 +154,22 @@ def copy_to_file(environ: Mapping[str, str], path: Path) -> None:
 class Failure(Exception):
     """A problem a tool cannot go on from, said as what was observed. Its further lines, such as the output of the
     command that failed, are part of the one error its entry point reports."""
+
+
+def show_version(program: str | Path, environment: Mapping[str, str] | None = None) -> None:
+    """Log a line naming `program`, a program of another package, and its version: its file name, then the first three
+    dotted numbers `program --version` prints, run in `environment`, or in this process's environment when that is
+    None. The line says where the caller called this. A `--version` that fails, or prints no version, stops the run,
+    with what it printed."""
+    name = Path(program).name
+    said = subprocess.run([str(program), "--version"], env=environment, capture_output=True, text=True, check=False)
+    if said.returncode != 0:
+        printed = [*said.stdout.splitlines(), *said.stderr.splitlines()]
+        raise Failure("\n".join([f"{name} --version exited {said.returncode}", *printed]))
+    version = re.search(r"\d+\.\d+\.\d+", said.stdout)
+    if version is None:
+        raise Failure(f"{name} --version said {said.stdout!r}, which holds no version")
+    LOGGER.info(f"{name} {version.group()}", stacklevel=2)
 
 
 def entry_point(main: Callable[..., int | None]) -> Callable[..., int | None]:

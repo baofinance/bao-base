@@ -40,11 +40,15 @@ def logged(capsys):
 
 # A stand-in for a command a tool runs. It runs under this interpreter by its absolute path, so it never finds itself
 # on PATH. It appends each call's arguments to its record as one JSON line, writes the text it was made with on each
-# stream, and exits with the status it was made with.
+# stream, and exits with the status it was made with. A call of `--version` alone prints the version it was made with
+# and exits 0, as a real program answers it whatever its report's status.
 _RECORDING_STUB = """#!{python}
 import json, sys
 with open({record!r}, "a") as record:
     record.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:] == ["--version"]:
+    print({version!r})
+    sys.exit(0)
 sys.stdout.write({stdout!r})
 sys.stderr.write({stderr!r})
 sys.exit({exit_code})
@@ -69,17 +73,24 @@ class RecordingStub:
 
 @pytest.fixture
 def recording_stub(tmp_path):
-    """Makes a stub of the command `name` that writes `stdout` and `stderr` and exits with `exit_code`:
-    `recording_stub("solhint", exit_code=1)`."""
+    """Makes a stub of the command `name` that writes `stdout` and `stderr` and exits with `exit_code`, and answers
+    `--version` with `version`: `recording_stub("solhint", exit_code=1)`."""
     folder = tmp_path / "recording-stubs"
     folder.mkdir()
 
-    def make(name: str, exit_code: int = 0, stdout: str = "", stderr: str = "") -> RecordingStub:
+    def make(
+        name: str, exit_code: int = 0, stdout: str = "", stderr: str = "", version: str = "1.2.3"
+    ) -> RecordingStub:
         record = folder / f"{name}.jsonl"
         command = folder / name
         command.write_text(
             _RECORDING_STUB.format(
-                python=sys.executable, record=str(record), stdout=stdout, stderr=stderr, exit_code=exit_code
+                python=sys.executable,
+                record=str(record),
+                stdout=stdout,
+                stderr=stderr,
+                exit_code=exit_code,
+                version=version,
             )
         )
         command.chmod(0o755)

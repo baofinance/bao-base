@@ -36,8 +36,7 @@ def main(arguments: list[str] | None = None) -> int:
         "FOUNDRY_OUT": FOUNDRY_OUT,
         "FOUNDRY_CACHE_PATH": FOUNDRY_CACHE_PATH,
     }
-    version = subprocess.run(["slither", "--version"], env=environment, capture_output=True, text=True, check=True)
-    LOGGER.info(f"slither v{version.stdout.strip()}")
+    log.show_version("slither", environment)
 
     # crytic_compile's is_dependency() checks "lib" in Path(absolute_path).parts, which suppresses every finding
     # when the project root is itself under a folder named "lib", as a git submodule is. An anchored

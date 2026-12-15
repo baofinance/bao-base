@@ -15,8 +15,17 @@ LINT_SOL = Path(sys.executable).parent / "bao-lint-sol"
 
 
 def lint_sol(folder: Path, solhint, *args: str) -> subprocess.CompletedProcess:
-    """`bao-lint-sol <args>` typed in `folder`, with the stub `solhint` first on PATH."""
-    return subprocess.run([str(LINT_SOL), *args], cwd=folder, env=solhint.environ, capture_output=True, text=True)
+    """`bao-lint-sol <args>` typed in `folder`, with the stub `solhint` first on PATH. Its output is both streams, in
+    the order written."""
+    return subprocess.run(
+        [str(LINT_SOL), *args],
+        cwd=folder,
+        # lint-sol's own line is logged at the default verbosity; a quiet run of the suite exports a lower one
+        env={**solhint.environ, "BAO_BASE_VERBOSITY": "0"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
 
 
 def test_the_sources_are_linted_with_bao_bases_config(tmp_path, recording_stub):
@@ -27,8 +36,11 @@ def test_the_sources_are_linted_with_bao_bases_config(tmp_path, recording_stub):
 
     completed = lint_sol(tmp_path, solhint)
 
-    assert completed.returncode == 0, completed.stderr
-    assert solhint.calls() == [["src/**/*.sol", "--config", str(config), "--disc", "--max-warnings", "0"]]
+    assert completed.returncode == 0, completed.stdout
+    assert solhint.calls() == [
+        ["--version"],
+        ["src/**/*.sol", "--config", str(config), "--disc", "--max-warnings", "0"],
+    ]
 
 
 def test_test_lints_the_tests_and_scripts_with_bao_bases_test_config(tmp_path, recording_stub):
@@ -38,8 +50,11 @@ def test_test_lints_the_tests_and_scripts_with_bao_bases_test_config(tmp_path, r
 
     completed = lint_sol(tmp_path, solhint, "--test")
 
-    assert completed.returncode == 0, completed.stderr
-    assert solhint.calls() == [["{test,script}/**/*.sol", "--config", str(config), "--disc", "--max-warnings", "0"]]
+    assert completed.returncode == 0, completed.stdout
+    assert solhint.calls() == [
+        ["--version"],
+        ["{test,script}/**/*.sol", "--config", str(config), "--disc", "--max-warnings", "0"],
+    ]
 
 
 def test_other_arguments_reach_solhint_as_typed(tmp_path, recording_stub):
@@ -49,10 +64,11 @@ def test_other_arguments_reach_solhint_as_typed(tmp_path, recording_stub):
 
     completed = lint_sol(tmp_path, solhint, "--formatter", "unix", "--test", "src/A.sol")
 
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == 0, completed.stdout
     assert solhint.calls() == [
+        ["--version"],
         ["{test,script}/**/*.sol", "--config", str(config), "--disc", "--max-warnings", "0"]
-        + ["--formatter", "unix", "src/A.sol"]
+        + ["--formatter", "unix", "src/A.sol"],
     ]
 
 
@@ -62,5 +78,15 @@ def test_the_exit_status_is_solhints(tmp_path, recording_stub):
 
     completed = lint_sol(tmp_path, solhint)
 
-    assert len(solhint.calls()) == 1, completed.stderr
+    # the call for solhint's version, then the one call that lints
+    assert len(solhint.calls()) == 2, completed.stdout
     assert completed.returncode == 3
+
+
+def test_solhint_is_named_before_its_report(tmp_path, recording_stub):
+    # A line naming solhint and the version its --version prints comes before what solhint says.
+    solhint = recording_stub("solhint", stdout="src/A.sol: a finding\n", version="5.2.0")
+
+    completed = lint_sol(tmp_path, solhint)
+
+    assert completed.stdout == "INFO  solhint 5.2.0\nsrc/A.sol: a finding\n"

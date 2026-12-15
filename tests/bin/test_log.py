@@ -13,6 +13,7 @@ A tool's main wears `entry_point`, which configures the logging and reports a Fa
 import ast
 import io
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -260,3 +261,71 @@ def test_any_other_exception_passes_through():
 
     with pytest.raises(ValueError, match="not a failure"):
         _tool(main)()
+
+
+# --- show_version: the line naming a program of another package, and its version --------------------------------
+
+
+def _program(folder: Path, name: str, script: str) -> Path:
+    """A program called `name` in `folder` that runs the bash `script`."""
+    program = folder / name
+    program.write_text(f"#!/usr/bin/env bash\n{script}")
+    program.chmod(0o755)
+    return program
+
+
+def test_a_programs_name_and_version_are_logged(tmp_path, logged):
+    # The line names the program by its file name, and its version by the first three dotted numbers its --version
+    # prints: a leading v and the text around them are left out.
+    script = '[[ "$*" == --version ]] || exit 9\necho "Subject, the checker"\necho "version: v1.2.3 (build 4.5.6.7)"\n'
+    program = _program(tmp_path, "subject", script)
+
+    log.show_version(program)
+
+    assert logged.readouterr().err == "INFO  subject 1.2.3\n"
+
+
+def test_the_version_is_asked_in_the_environment_given(tmp_path, logged):
+    # A program whose runs need settings of their own is asked its version with the same settings.
+    program = _program(tmp_path, "subject", 'echo "subject ${SUBJECT_VERSION}"\n')
+
+    log.show_version(program, {**os.environ, "SUBJECT_VERSION": "7.8.9"})
+
+    assert logged.readouterr().err == "INFO  subject 7.8.9\n"
+
+
+def _asks_for_the_version(program: Path) -> None:
+    log.show_version(program)
+
+
+def test_with_DEBUG_set_the_version_line_says_where_it_was_asked(tmp_path):
+    # The place the line names is the tool's line that asked for the version, not a line of the log module.
+    program = _program(tmp_path, "subject", 'echo "subject 1.2.3"\n')
+    stream = io.StringIO()
+    log.configure({"DEBUG": "other"}, stream)
+
+    _asks_for_the_version(program)
+
+    asked_at = _asks_for_the_version.__code__.co_firstlineno + 1
+    assert stream.getvalue() == f"INFO  {HERE}:{asked_at}:\n      subject 1.2.3\n"
+
+
+def test_a_version_output_holding_no_version_stops_the_run(tmp_path):
+    # Output holding no version stops the run, quoting the output.
+    program = _program(tmp_path, "subject", "echo 'subject, a build without a version'\n")
+
+    with pytest.raises(log.Failure) as raised:
+        log.show_version(program)
+
+    said = "'subject, a build without a version\\n'"
+    assert str(raised.value) == f"subject --version said {said}, which holds no version"
+
+
+def test_a_version_request_that_fails_stops_the_run(tmp_path):
+    # A --version that fails stops the run, with its exit status and all it printed.
+    program = _program(tmp_path, "subject", "echo 'on standard output'\necho 'on standard error' >&2\nexit 4\n")
+
+    with pytest.raises(log.Failure) as raised:
+        log.show_version(program)
+
+    assert str(raised.value) == "subject --version exited 4\non standard output\non standard error"

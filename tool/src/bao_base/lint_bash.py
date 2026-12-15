@@ -70,15 +70,6 @@ _HANDLED = re.compile(r"=|\|\| (exit|return)|^\s*#")
 _DISABLE = "# lint-bash disable=command-substitution"
 
 
-def _version(tool: str) -> str:
-    """The version the environment's `tool` reports."""
-    said = subprocess.run([str(_TOOLS / tool), "--version"], capture_output=True, text=True, check=True).stdout
-    version = re.search(r"\d+\.\d+\.\d+", said)
-    if version is None:
-        raise log.Failure(f"{tool} --version said {said!r}, which holds no version")
-    return version.group()
-
-
 @log.entry_point
 def main() -> int:
     parser = argparse.ArgumentParser(prog="lint-bash", description=__doc__, allow_abbrev=False)
@@ -126,14 +117,14 @@ def main() -> int:
         return 0
 
     if arguments.mode != "lint":
-        LOGGER.info(f"shfmt {_version('shfmt')}")
+        log.show_version(_TOOLS / "shfmt")
         option = "--diff" if arguments.mode == "check" else "--write"
         status = subprocess.run([str(_TOOLS / "shfmt"), option, *flags, *_SHFMT_STYLE, *files]).returncode
         if status != 0:
             raise log.Failure(f"shfmt {option} exited {status}")
         return 0
 
-    LOGGER.info(f"shellcheck {_version('shellcheck')}")
+    log.show_version(_TOOLS / "shellcheck")
     problems = []
     status = subprocess.run([str(_TOOLS / "shellcheck"), *_SHELLCHECK_SETTINGS, *flags, *files]).returncode
     if status != 0:
