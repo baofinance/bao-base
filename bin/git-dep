@@ -532,6 +532,7 @@ def upgrade(repository: Repository, name: str, version: str | None, source: str 
     """Move a dependency to a version, or with no version to the newest commit of the branch it follows, bring
     the folders beneath it along and stage it, then write the settings: the cookbook's "Upgrade a dependency",
     with the checks that keep work. Every commit the version records beneath is fetched before anything moves.
+    A folder already at the version is not checked out, as git's update leaves it: one on a branch stays there.
 
     With `source`, the top folder of a clone on this computer, the version is read in that clone, or with no
     version is the commit that clone is at, and it is fetched from there by its full hash, with the commits
@@ -609,7 +610,11 @@ def upgrade(repository: Repository, name: str, version: str | None, source: str 
         raise Stopped([*stops, f"{path} is not moved, and nothing is staged."])
     for line in moving_on:
         print(line, flush=True)
-    repository.run("-C", path, "checkout", "--detach", wanted if source is None else commit)
+    on = repository.branch(path)
+    if repository.ask("-C", path, "rev-parse", "HEAD") != commit:
+        repository.run("-C", path, "checkout", "--detach", wanted if source is None else commit)
+    elif on is not None:
+        print(f"{path}: left on its branch {on}", flush=True)
     move(repository, path)
     if source is None:
         repository.run("add", path)

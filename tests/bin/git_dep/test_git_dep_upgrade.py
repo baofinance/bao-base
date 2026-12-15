@@ -146,6 +146,64 @@ def test_upgrade_with_no_version_moves_to_the_tip_of_the_branch_it_follows(ready
     ]
 
 
+def test_upgrade_with_no_version_leaves_a_folder_on_a_branch_already_at_that_tip_and_names_it(ready):
+    # A folder somebody works in, on main, whose newest commit is pushed: it is the tip of the branch the dependency
+    # follows. git's own update leaves such a folder where it is, on its branch. So does the upgrade: it checks out
+    # nothing, names the folder, and stages its commit.
+    project = ready.project
+    dep = project / "lib" / "dep"
+    git(dep, "switch", "-q", "main")
+    work = a_commit_in(dep, "dep work")
+    git(dep, "push", "-q", "origin", "main")
+
+    done = typed(project, "git dep upgrade dep")
+
+    assert done.returncode == 0, done.stderr
+    assert (branch(dep), head(dep), recorded(project, "lib/dep")) == ("main", work, work)
+    assert "lib/dep: left on its branch main" in done.stdout.splitlines()
+    assert printed(done)[: -len(WRITING_THE_SETTINGS)] == [
+        "$ git -C lib/dep fetch --tags",
+        "$ git -C lib/dep submodule update --init --recursive",
+        "$ git add lib/dep",
+    ]
+
+
+def test_upgrade_from_a_clone_leaves_a_folder_on_a_branch_already_at_its_commit(ready):
+    # With --from and no version, the version is the commit the clone is at. A folder on a branch at that commit is
+    # left on its branch, as git's update leaves it, and named. Nothing is staged, as with every --from.
+    project = ready.project
+    shared, copy = project / "lib" / "shared", project / "lib" / "dep" / "lib" / "shared"
+    recorded_before = recorded(project, "lib/shared")
+    git(copy, "switch", "-q", "-c", "work")
+    work = a_commit_in(copy, "shared work")
+    git(shared, "fetch", "-q", str(copy), "work")
+    git(shared, "switch", "-q", "-c", "work", work)
+
+    done = typed(project, "git dep upgrade shared --from lib/dep/lib/shared")
+
+    assert done.returncode == 0, done.stderr
+    assert (branch(shared), head(shared), recorded(project, "lib/shared")) == ("work", work, recorded_before)
+    assert "lib/shared: left on its branch work" in done.stdout.splitlines()
+    assert not [line for line in printed(done) if line.startswith("$ git -C lib/shared checkout")]
+
+
+def test_upgrade_moves_a_folder_on_a_branch_behind_the_version_to_it_on_no_branch(ready):
+    # A folder on main, at an older commit than the tip of the branch the dependency follows, is moved to that tip
+    # on no branch, as git's update moves it. Its branch keeps its commit.
+    project = ready.project
+    dep = project / "lib" / "dep"
+    git(dep, "switch", "-q", "main")
+    older = head(dep)
+    tip = commit(ready.seed("dep"), "dep c2")
+
+    done = typed(project, "git dep upgrade dep")
+
+    assert done.returncode == 0, done.stderr
+    assert (branch(dep), head(dep), recorded(project, "lib/dep")) == (None, tip, tip)
+    assert git(dep, "rev-parse", "main") == older
+    assert "$ git -C lib/dep checkout --detach origin/main" in printed(done)
+
+
 def test_upgrade_typed_inside_a_dependency_moves_the_folder_beneath_it_and_stages_it_there(ready):
     # A dependency that this repository and one of its dependencies both have is brought to one commit in both
     # places by typing `upgrade` inside that dependency. Typed inside lib/dep, the command acts on lib/dep: it

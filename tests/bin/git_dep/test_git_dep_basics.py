@@ -229,14 +229,17 @@ def test_an_unknown_command_is_refused_and_the_known_ones_are_named(ready):
 
 def test_a_dependency_is_named_with_or_without_lib_in_front(ready):
     # `tool`, `lib/tool` and `lib/tool/` name the same dependency: each run types its git commands for
-    # lib/tool.
+    # lib/tool. lib/tool is at v1 already, so nothing is checked out there.
     project = ready.project
 
     for name in ("tool", "lib/tool", "lib/tool/"):
         done = typed(project, f"git dep upgrade {name} v1")
 
         assert done.returncode == 0, done.stderr
-        assert printed(done)[:2] == ["$ git -C lib/tool fetch --tags", "$ git -C lib/tool checkout --detach v1"], name
+        assert printed(done)[:2] == [
+            "$ git -C lib/tool fetch --tags",
+            "$ git -C lib/tool submodule update --init --recursive",
+        ], name
 
 
 def test_a_name_that_is_not_a_dependency_is_refused_and_the_dependencies_are_named(ready):

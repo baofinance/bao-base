@@ -350,8 +350,9 @@ commands above, then writes the settings. It differs from them in these ways:
   fetched from there on every run. A commit beneath is fetched from the matching folder of that clone where
   that folder holds it, and otherwise from its remote. Nothing is staged: a commit that records a commit no
   remote has could not be pushed. The last line says how to record a version once a remote has it.
-- It leaves the dependency's folder on no branch. It leaves a folder beneath it that is on a branch where it
-  is, and names it.
+- It leaves the dependency's folder on no branch, unless the folder is at the version already. Then it checks
+  out nothing, as git's update leaves such a folder, and a folder on a branch stays there and is named. It leaves
+  a folder beneath it that is on a branch where it is, and names it.
 - Its last line says whether a commit is left to you. After it, it names a folder beneath the dependency that
   git skipped because of an `update = none` setting.
 
