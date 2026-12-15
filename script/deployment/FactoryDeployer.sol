@@ -8,6 +8,7 @@ import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {EnumerableSetLib} from "@solady/utils/EnumerableSetLib.sol";
 import {LibBytes} from "@solady/utils/LibBytes.sol";
+import {BaoFactoryBytecode} from "@bao-factory/BaoFactoryBytecode.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
@@ -171,11 +172,10 @@ abstract contract FactoryDeployer is DeployReporting {
         }
     }
 
-    /// @notice Get the BaoFactory address for CREATE3 deployments.
+    /// @notice Get the BaoFactory address for CREATE3 deployments: the factory's address, the same on every chain.
     /// @dev Override if using a different factory address.
     function baoFactory() public view virtual returns (address) {
-        // BaoFactory CREATE2/CREATE3 predicted address (same on all EVM chains)
-        return 0xD696E56b3A054734d4C6DCBD32E11a278b0EC458;
+        return BaoFactoryBytecode.PREDICTED_PROXY;
     }
 
     /// @notice Return protocol-level well-known addresses for logging.

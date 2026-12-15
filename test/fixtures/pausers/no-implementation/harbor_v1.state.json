@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "version": "v1",
+  "saltPrefix": "harbor_v1",
+  "network": "mainnet",
+  "chainId": 1,
+  "baoFactory": "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458",
+  "lastUpdated": "2026-12-15T15:37:59Z",
+  "implementations": {},
+  "libraries": {},
+  "proxies": {}
+}

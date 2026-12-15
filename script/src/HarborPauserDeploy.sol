@@ -8,10 +8,7 @@ import {HarborPauser_v1, HARBOR_MULTISIG} from "@bao/HarborPauser_v1.sol";
 import {Deployer} from "@bao-script/deployment/Deployer.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
-
-/// @dev The salt prefix `HarborPauser_v1` is deployed under. With the contract's name as the key it gives the
-///      pauser's address, `harbor_v1::HarborPauser_v1`'s, the same on each chain the factory is on.
-string constant HARBOR_PAUSER_SALT_PREFIX = "harbor_v1";
+import {HARBOR_PAUSER_SALT_PREFIX} from "@bao-script/src/Pausers.sol";
 
 /// @title HarborPauserDeploy
 /// @notice Deploys `HarborPauser_v1` through the factory, at the address its salt gives, and records it as an

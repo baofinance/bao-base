@@ -8,6 +8,7 @@ import {BaoTest} from "@bao-test/BaoTest.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {HarborPauserDeploy} from "@bao-script/src/HarborPauserDeploy.sol";
+import {harborPauser} from "@bao-script/src/Pausers.sol";
 
 /// @notice The pauser's builder, with its deploy exposed.
 contract TestableHarborPauserDeploy is HarborPauserDeploy {
@@ -49,6 +50,15 @@ contract HarborPauserDeployTest is BaoTest {
 
         assertEq(pauser, expected, "at the factory's address for the pauser's salt");
         assertEq(IERC5313(expected).owner(), HARBOR_MULTISIG, "the code there is a pauser the multisig owns");
+    }
+
+    /// @dev The finder's address for the pauser is the one the deploy puts it at.
+    function test_harborPauser_isWhereTheDeployPutsIt() public {
+        deployer.setSaltPrefix("harbor_v1");
+
+        (address pauser, ) = deployer.deploy(DeploymentState.fresh("harbor_v1", "test"));
+
+        assertEq(harborPauser(), pauser, "the finder's address for HarborPauser_v1");
     }
 
     /// @dev The state records the pauser as an implementation for every proxy, `*`, and records no proxy.

@@ -46,6 +46,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tool" / "src"))
 
 from bao_base import BAO_BASE  # noqa: E402
+from bao_base.dependency_folders import UnreadableGitmodules, declared_submodules, staged_gitlink  # noqa: E402
 
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 
@@ -92,25 +93,21 @@ class Folder(NamedTuple):
     parent: str  # the folder whose repository records it, from the folder typed in: the repository's root for its own
     name: str  # what the parent's .gitmodules calls it
     inside: str  # its path from the parent
+    follows: str | None  # the branch its dependency follows: its branch line in the parent's .gitmodules
     recorded: str  # the commit the parent records for it
 
 
 class Repository:
     """The repository a command acts on, at `top`, and git run in the folder the command was typed in, `here`. A
     path is read and printed from `here`, as git reads one typed there. `root` is the repository's top folder from
-    `here`: "" where `here` is the top folder.
-
-    git gives a script it starts through an alias inside a dependency folder that dependency's GIT_DIR. A git
-    command for a folder beneath would then read the dependency's repository, so every git command here runs
-    without it."""
+    `here`: "" where `here` is the top folder."""
 
     def __init__(self, top: Path, here: Path):
         self.top = top
         self.here = here
         self.root = "" if here == top else os.path.relpath(top, here)
-        self.environment = {name: value for name, value in os.environ.items() if name != "GIT_DIR"}
         # A command that only reads takes no optional lock, so that not even git's index is written again.
-        self.reading = {**self.environment, "GIT_OPTIONAL_LOCKS": "0"}
+        self.reading = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 
     def read(self, *arguments: str) -> subprocess.CompletedProcess:
         """A git command that only reads, run in the folder typed in. It is not printed."""
@@ -134,7 +131,7 @@ class Repository:
         shows its own output. Returns its status, for a caller that reports a failure itself."""
         typed = [program, *arguments]
         print("$ " + " ".join(shlex.quote(argument) for argument in typed), flush=True)
-        return subprocess.run(typed, cwd=self.here, env=self.environment).returncode
+        return subprocess.run(typed, cwd=self.here).returncode
 
     def run(self, *arguments: str, program: str = "git") -> None:
         """A command that changes something, printed and run as `attempt` does. A failure ends the command here,
@@ -155,37 +152,20 @@ class Repository:
         found = self.read("-C", path, "symbolic-ref", "--quiet", "--short", "HEAD")
         return found.stdout.strip() if found.returncode == 0 else None
 
-    def follows(self, folder: Folder) -> str | None:
-        """The branch the folder's dependency follows: its branch line in the parent's .gitmodules, or None where it
-        has none."""
-        at = ["-C", folder.parent] if folder.parent else []
-        return self.ask(*at, "config", "--file", ".gitmodules", "--get", f"submodule.{folder.name}.branch") or None
-
     def listed(self, parent: str) -> list[Folder]:
         """The dependency folders the repository at `parent` lists in its .gitmodules, in the order of their
-        paths, each with the commit its index records. A repository with no .gitmodules lists none.
-
-        git ignores an entry whose name is empty or has `..` in it: the repository it would keep under such a
-        name is outside the folder it keeps dependencies in. Such an entry is no dependency here either."""
-        at = ["-C", parent] if parent else []
-        entries = self.read(*at, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$")
-        found = []
-        for line in entries.stdout.splitlines():
-            key, _, inside = line.partition(" ")
-            name = key[len("submodule.") : -len(".path")]
-            if not name or ".." in re.split(r"[/\\]", name):
-                continue
-            staged = self.ask(*at, "ls-files", "--stage", "--", inside).split()
-            found.append(
-                Folder(
-                    path=f"{parent}/{inside}" if parent else inside,
-                    parent=parent,
-                    name=name,
-                    inside=inside,
-                    recorded=staged[1] if len(staged) > 1 else "",
-                )
+        paths, each with the commit its index records. A repository with no .gitmodules lists none."""
+        return [
+            Folder(
+                path=f"{parent}/{entry.path}" if parent else entry.path,
+                parent=parent,
+                name=entry.name,
+                inside=entry.path,
+                follows=entry.branch,
+                recorded=staged_gitlink(self.here / parent, entry.path) or "",
             )
-        return sorted(found, key=lambda folder: folder.path)
+            for entry in declared_submodules(self.here / parent)
+        ]
 
     def folders(self, parent: str | None = None) -> list[Folder]:
         """Every dependency folder beneath `parent`, or beneath the repository's top folder when left out, at every
@@ -226,7 +206,7 @@ def status(repository: Repository) -> int:
             found.append("not checked out")
         else:
             at = ("-C", folder.path)
-            on, follows = repository.branch(folder.path), repository.follows(folder)
+            on, follows = repository.branch(folder.path), folder.follows
             have, recorded = repository.ask(*at, "rev-parse", "HEAD"), folder.recorded
             records = f"{'this repository' if folder.parent == repository.root else folder.parent} records"
             if on != follows:
@@ -359,7 +339,7 @@ def walk(repository: Repository, parent: str) -> None:
             repository.run("-C", path, "fetch", "origin", recorded)
         on = repository.branch(path)
         start = repository.ask("-C", path, "rev-parse", "HEAD")
-        follows = repository.follows(folder)
+        follows = folder.follows
         ahead = repository.read("-C", path, "merge-base", "--is-ancestor", start, recorded).returncode == 0
         if on is not None and not ahead:
             print(
@@ -409,7 +389,7 @@ def update(repository: Repository, name: str | None, version: str | None) -> int
         write_the_settings(repository)
         return 0
     stop_unless_checked_out(repository, folder)
-    path, follows = folder.path, repository.follows(folder)
+    path, follows = folder.path, folder.follows
     if version is None and follows is None:
         # git alone moves a dependency that follows no branch to the newest commit of its remote's default one.
         raise Stopped(
@@ -482,7 +462,7 @@ def move_and_stage(repository: Repository, folder: Folder, commit: str, named: s
     the commits it records. Stage it in the repository that lists it, write the settings, and say what is left."""
     path = folder.path
     at = ["-C", folder.parent] if folder.parent else []
-    move(repository, path, commit, named, repository.follows(folder))
+    move(repository, path, commit, named, folder.follows)
     walk(repository, path)
     repository.run(*at, "add", folder.inside)
     write_the_settings(repository)
@@ -755,6 +735,10 @@ def main(arguments: list[str]) -> int:
     del asked["command"]
     if not on_a_repository:
         return run()
+    # git gives a script it starts through an alias inside a dependency folder that dependency's GIT_DIR. A git
+    # command for a folder beneath would then read the dependency's repository, so every git command the script
+    # starts runs without it.
+    os.environ.pop("GIT_DIR", None)
     try:
         top = top_folder()
         # git starts a shell alias in the top folder, with the folder it was typed in as GIT_PREFIX. Run by its
@@ -767,6 +751,9 @@ def main(arguments: list[str]) -> int:
     except Stopped as stopped:
         sys.stderr.write(f"{stopped}\n")
         return 1
+    except UnreadableGitmodules as unreadable:
+        sys.stderr.write(f"{unreadable}\n")
+        return unreadable.status
     except CommandFailed as failed:
         return failed.status
 

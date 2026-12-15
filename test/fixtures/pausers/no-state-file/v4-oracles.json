@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "network": "mainnet",
+  "chainId": 1,
+  "implementations": {
+    "0xd8785d5C51aaDEb3AD1D015Cd67C8A34dBf58f61": {
+      "contractType": "BaoPauser_v1"
+    }
+  }
+}
