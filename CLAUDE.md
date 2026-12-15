@@ -31,10 +31,14 @@ decisions. Split where a batch would carry several, or one weighty enough to des
   ...
   // TEST MODIFICATION END
   ```
-- **Run only the batch's tests**, filtered (`--match-test`, `--match-path`, `pytest -k`). No formatter,
-  linter, slither, validate, coverage, gas, sizes or full suite: the user runs those before pushing.
-  That is a tool run to check the code; running a tool to test a change to how it runs is the batch's
-  own test.
+- **Run only the batch's tests**, filtered (`--match-test`, `--match-path`, `pytest -k`). They include
+  every test in the test files of a module or contract the batch changes. No slither, validate, coverage,
+  gas, sizes or full suite, and no formatter or linter but those below: the user runs those before
+  pushing. That is a tool run to check the code; running a tool to test a change to how it runs is the
+  batch's own test.
+- **End the batch with the formatter and linter of each language it changed:** they catch the failures
+  that come up most. Python: `yarn fmt:python`, then `yarn lint:python`, and fix what it reports.
+  Solidity: `yarn fmt`.
 - **Plan the tests first.** Before a new contract or a significant feature, list in the plan each test by
   function name, the single behavior it verifies, and whether it is a unit test or a fork test.
 - **Measure only what a decision or a fix rests on**, and call the rest unverified. Do not rehearse a

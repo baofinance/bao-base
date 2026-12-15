@@ -388,6 +388,8 @@ def test_a_run_ends_with_a_summary_of_every_stage_it_timed(tmp_path, monkeypatch
     assert recover.run(repo, write=True) == 0
 
     assert timed() == {
+        # first, once: each older state file taken into the state file beside it
+        "older state files": 1,
         # before the review, and again after the recovery
         "state files": 2,
         "review": 1,
@@ -482,7 +484,7 @@ def test_a_second_run_in_one_process_counts_only_its_own_stages(tmp_path, monkey
 
     recover.run(repo, write=True)
 
-    assert timed() == {"state files": 1, "review": 1, "tags": 1}
+    assert timed() == {"older state files": 1, "state files": 1, "review": 1, "tags": 1}
 
 
 def test_every_chain_call_is_counted_by_kind(monkeypatch):
@@ -521,8 +523,8 @@ def test_the_nothing_to_recover_ending_prints_a_summary(tmp_path, monkeypatch, c
 
     assert recover.run(repo, write=True) == 1
 
-    assert timed() == {"state files": 1, "review": 1, "tags": 1}, (
-        "nothing is searched, the state files and the tags are still looked at"
+    assert timed() == {"older state files": 1, "state files": 1, "review": 1, "tags": 1}, (
+        "nothing is searched; the older state files, the state files and the tags are still looked at"
     )
     printed = "\n".join(caplog.messages)
     assert "timings" in printed

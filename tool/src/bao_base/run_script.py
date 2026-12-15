@@ -60,7 +60,8 @@ LOGGER = logging.getLogger(__name__)
 # anvil's first development account: a local run without --account sends as it, unlocked.
 ANVIL_SENDER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
-# BaoFactory's address, the same on every chain: `FactoryDeployer.baoFactory()`'s.
+# BaoFactory's address, the same on every chain: `BaoFactoryBytecode.PREDICTED_PROXY`, which
+# `FactoryDeployer.baoFactory()` returns.
 BAO_FACTORY = "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458"
 
 # What a local run sends BaoFactory's owner on the node (1 ETH, in wei), and how long it makes its sender

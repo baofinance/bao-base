@@ -1838,13 +1838,16 @@ def test_a_contract_linking_a_library_its_state_file_does_not_record_fails_the_c
 
 def test_a_state_file_in_an_older_schema_fails_the_check_naming_write(fix):
     # A state file `--write` would rewrite: here in schema 1, with nothing the record completes. The check stops,
-    # naming the file and the repair.
+    # naming the file and the repair. It is in a folder of its own: beside the fixture's older `state.json`, it would be
+    # the state file that takes it.
     import json
 
     _recorded(fix)
     fix.write(
-        "deployments/mainnet/old.state.json",
-        json.dumps({"schemaVersion": 1, "network": "mainnet", "chainId": 1, "implementations": {}, "proxies": {}}),
+        "deployments/sepolia/old.state.json",
+        json.dumps(
+            {"schemaVersion": 1, "network": "sepolia", "chainId": 11155111, "implementations": {}, "proxies": {}}
+        ),
     )
 
     status, output = fix.verify_audit()
@@ -1856,7 +1859,7 @@ def test_a_state_file_in_an_older_schema_fails_the_check_naming_write(fix):
         " are not in the newest schema" in line
         for line in lines
     ), output
-    assert any("deployments/mainnet/old.state.json: 0 entr(ies) to complete or add" in line for line in lines), output
+    assert any("deployments/sepolia/old.state.json: 0 entr(ies) to complete or add" in line for line in lines), output
     assert any("run `yarn verify-audit --write` to complete them" in line for line in lines), output
 
 

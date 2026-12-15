@@ -813,10 +813,15 @@ def _position(calls, *first_words):
 
 def test_the_factory_is_the_one_the_deploy_scripts_use():
     # The runner cannot ask Solidity for it, so it holds the address: this keeps that copy equal to the deploy
-    # scripts' own.
-    deployers = _solidity(
+    # scripts' own, the factory's constant that `baoFactory()` returns.
+    returned = _solidity(
         "script/deployment/FactoryDeployer.sol",
-        r"function baoFactory\(\)[^{]*\{(?:\s*//[^\n]*)*\s*return (0x[0-9a-fA-F]{40});",
+        r"function baoFactory\(\)[^{]*\{(?:\s*//[^\n]*)*\s*return ([\w.]+);",
+    )
+    assert returned == "BaoFactoryBytecode.PREDICTED_PROXY"
+    deployers = _solidity(
+        "lib/bao-factory/src/BaoFactoryBytecode.sol",
+        r"address internal constant PREDICTED_PROXY = (0x[0-9a-fA-F]{40});",
     )
     assert run_script.BAO_FACTORY == deployers
 
