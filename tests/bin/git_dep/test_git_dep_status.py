@@ -68,7 +68,16 @@ def test_status_counts_the_folders_and_names_none_when_all_is_as_recorded(update
     project = updated.project
     with_none, with_one = updated.root / "base-alone", updated.root / "tool-alone"
     git(updated.root, "clone", "-q", str(updated.remote("base")), str(with_none))
-    git(updated.root, "clone", "-q", "--recurse-submodules", "--branch", "v1", str(updated.remote("tool")), str(with_one))
+    git(
+        updated.root,
+        "clone",
+        "-q",
+        "--recurse-submodules",
+        "--branch",
+        "v1",
+        str(updated.remote("tool")),
+        str(with_one),
+    )
 
     assert branch(project / "lib" / "dep") == "main"
     assert report(with_none, "bin/git-dep status") == ["no dependency folders"]

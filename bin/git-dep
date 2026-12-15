@@ -210,7 +210,9 @@ def status(repository: Repository) -> int:
             have, recorded = repository.ask(*at, "rev-parse", "HEAD"), folder.recorded
             records = f"{'this repository' if folder.parent == repository.root else folder.parent} records"
             if on != follows:
-                found.append(f"on {'no branch' if on is None else f'branch {on}'}, and follows {follows or 'no branch'}")
+                found.append(
+                    f"on {'no branch' if on is None else f'branch {on}'}, and follows {follows or 'no branch'}"
+                )
             # A count needs both commits, and a report fetches nothing.
             if have != recorded and not repository.has(folder.path, recorded):
                 found.append(f"at {have[:10]}, and {records} {recorded[:10]}, a commit the folder does not have")
@@ -442,7 +444,9 @@ def push(repository: Repository, folder: str) -> int:
     commit, start = receiving.ask("-C", path, "rev-parse", "FETCH_HEAD"), receiving.ask("-C", path, "rev-parse", "HEAD")
     if not receiving.ask("-C", path, "merge-base", start, commit):
         raise Stopped(
-            [f"{path}: not moved. Its commit, {start[:10]}, and this clone's, {commit[:10]}, have no history in common."]
+            [
+                f"{path}: not moved. Its commit, {start[:10]}, and this clone's, {commit[:10]}, have no history in common."
+            ]
         )
     # A commit fetched from a clone is named by its hash: the next fetch changes what FETCH_HEAD names.
     return move_and_stage(receiving, dependency, commit, commit)

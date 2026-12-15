@@ -425,9 +425,7 @@ def test_a_command_stops_when_submodule_recurse_is_set_whatever_its_value_and_wh
     assert typed(project, f"{BY_PATH} update").returncode == 0
 
 
-@pytest.mark.parametrize(
-    "command", ["setup", "update", "add {kit}", "update tool v2", "push lib/dep", "remove shared"]
-)
+@pytest.mark.parametrize("command", ["setup", "update", "add {kit}", "update tool v2", "push lib/dep", "remove shared"])
 def test_each_command_that_changes_something_first_checks_that_submodule_recurse_is_not_set(world, command):
     # The check comes before the command's first change: no git command is run, and nothing is changed.
     project = world.project

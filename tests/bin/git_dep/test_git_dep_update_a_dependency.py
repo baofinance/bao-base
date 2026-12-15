@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shlex
 
+import pytest
 from git_dep_world import (
     BY_PATH,
     THE_THREE,
@@ -122,6 +123,23 @@ def test_update_with_no_version_moves_a_followed_folder_forward_on_its_branch(re
         "$ git -C lib/dep merge --ff-only origin/main",
         "$ git add lib/dep",
     ]
+
+
+@pytest.mark.parametrize("version", ["none", "its commit"])
+def test_update_leaves_a_folder_on_its_branch_already_at_the_version(ready, version):
+    # lib/dep is on main, at the newest commit of the branch it follows. git's update leaves such a folder alone, and
+    # so does this, the version left out or named: no git command moves it, it stays on main, and the line says so.
+    project = ready.project
+    dep = project / "lib" / "dep"
+    git(dep, "switch", "-q", "main")
+    tip = head(dep)
+
+    done = typed(project, "git dep update dep" if version == "none" else f"git dep update dep {tip}")
+
+    assert done.returncode == 0, done.stderr
+    assert (branch(dep), head(dep)) == ("main", tip)
+    assert at("lib/dep", tip, "main") in done.stdout.splitlines()
+    assert printed(done)[: -len(WRITING_THE_SETTINGS)] == ["$ git -C lib/dep fetch --tags", "$ git add lib/dep"]
 
 
 def test_update_moves_a_followed_folder_back_on_its_branch(ready):

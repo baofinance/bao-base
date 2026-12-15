@@ -45,7 +45,10 @@ def test_after_setup_typed_in_the_clones_top_folder_git_dep_runs_typed_in_the_pr
     assert done.returncode == 0, done.stderr
     assert own_setting(world.project, "alias.dep") == "!lib/bao-base/bin/git-dep"
     assert status.returncode == 0, status.stderr
-    assert status.stdout.splitlines() == ["lib/dep: on no branch, and follows main", "7 dependency folders: 1 named above"]
+    assert status.stdout.splitlines() == [
+        "lib/dep: on no branch, and follows main",
+        "7 dependency folders: 1 named above",
+    ]
 
 
 def test_setup_writes_the_three_settings_in_the_repository_and_in_every_folder(ready):

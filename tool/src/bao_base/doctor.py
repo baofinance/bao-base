@@ -442,7 +442,9 @@ def submodule_setting_problems(repo_root: Path, here: Here | None = None) -> lis
         # git uses the last value it reads.
         in_force = {key: (scope, origin, value) for scope, origin, key, value in _config_entries(checkout, pattern)}
         missing = tuple(written for key, (written, _) in wanted.items() if key not in in_force)
-        if any((checkout / copy).exists() for copy in _git_dep.COPIES) and not _config_entries(checkout, r"^alias\.dep$"):
+        if any((checkout / copy).exists() for copy in _git_dep.COPIES) and not _config_entries(
+            checkout, r"^alias\.dep$"
+        ):
             missing = (*missing, "alias.dep")
         if missing and checkout == repo_root:
             problems.append(
