@@ -8,6 +8,10 @@ it: all of bao-base's in bao-base, the one a project has copied in a project. Th
 A run that stops part-way, at a failing step or at Ctrl-C, carries on with `--retry` from the step that stopped, or
 with `--skip` from the step after it. `tmp/.ci-state` records where it stopped, from before each step starts until
 every step of the run has passed.
+
+Each step opens with a rule across the screen: a dash, the action's name and the step's place in it, then dashes to
+the screen's edge. The command follows on a line of its own. The step ends with a line saying whether it passed,
+failed or was interrupted, and how long it took. These print as a check's result does, at every verbosity.
 """
 
 import argparse
@@ -15,9 +19,13 @@ import logging
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
+from rich.console import Console
+
 from bao_base import log, summary
+from bao_base.checks import THEME
 
 LOGGER = logging.getLogger(__name__)
 
@@ -131,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     # that recorded a step of its own.
     records_this_run = resuming
     skipped: list[str] = []
+    # the rule and the closing line of each step, beside the run's other messages
+    console = Console(stderr=True, theme=THEME, markup=False, highlight=False, soft_wrap=True)
     for action, workflows in actions.items():
         if resuming and action in completed:
             continue
@@ -184,7 +194,10 @@ def main(argv: list[str] | None = None) -> int:
 
         for index in range(start, len(steps)):
             command = steps[index]
-            LOGGER.info(f"=== {action} [{index + 1}/{len(steps)}] {command} ===")
+            step_name = f"{action} [{index + 1}/{len(steps)}]"
+            # A rule cuts a title wider than the screen, so the command follows whole, on a line of its own.
+            console.rule("- " + step_name, characters="-", style="info", align="left")
+            LOGGER.info(f"+ {command}")
             if arguments.debug:
                 LOGGER.debug("skipping execution")
                 continue
@@ -200,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or an
             # environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
             # startup file a script shell reads.
+            started = time.monotonic()
             step = subprocess.Popen(
                 ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
                 env={name: value for name, value in os.environ.items() if name != "BASH_ENV"},
@@ -209,11 +223,18 @@ def main(argv: list[str] | None = None) -> int:
             except KeyboardInterrupt:
                 # Ctrl-C reaches the step too: the run stops once the step has ended.
                 step.wait()
+                took = time.monotonic() - started
+                console.print(f"{log.FAILED_MARK} {step_name} interrupted after {took:.1f} s", style="failed")
                 LOGGER.error(f"INTERRUPTED at {action} step {index + 1}/{len(steps)}: {command}\n{RESUME}")
                 return 130
+            took = time.monotonic() - started
             if status != 0:
+                console.print(
+                    f"{log.FAILED_MARK} {step_name} failed with exit status {status} in {took:.1f} s", style="failed"
+                )
                 LOGGER.error(f"FAILED at {action} step {index + 1}/{len(steps)}: {command}\n{RESUME}")
                 return 1
+            console.print(f"{log.PASSED_MARK} {step_name} passed in {took:.1f} s", style="passed")
         completed.append(action)
 
     # A --debug run runs no step, so it finishes no run and leaves the file as it found it.

@@ -340,8 +340,8 @@ def test_retry_after_an_interrupt_resumes_at_the_interrupted_step(tmp_path, reco
     # the same argument no longer hangs, so the retried step can finish
     result = execute_ci_against(tmp_path, name, flag, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"=== {name} [2/2]" in result.stderr
-    assert f"=== {name} [1/2]" not in result.stderr, "the step that had already passed was run again"
+    assert f"{name} [2/2]" in result.stderr
+    assert f"{name} [1/2]" not in result.stderr, "the step that had already passed was run again"
 
 
 @pytest.mark.parametrize("flag", ["--skip", "-s"])
@@ -353,7 +353,7 @@ def test_skip_after_an_interrupt_moves_past_the_interrupted_step(tmp_path, recor
     result = execute_ci_against(tmp_path, name, flag, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Skipping {name} step 2 of 2" in result.stderr
-    assert f"=== {name} [2/2]" not in result.stderr, "the skipped step was run"
+    assert f"{name} [2/2]" not in result.stderr, "the skipped step was run"
     assert not _state_file(tmp_path).exists()
 
 
@@ -430,6 +430,85 @@ def test_a_successful_run_leaves_no_state_file(tmp_path, recording_stub):
     result = execute_ci_against(tmp_path, name, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0
     assert not _state_file(tmp_path).exists()
+
+
+# ── how each step is marked off ───────────────────────────────────────────────────────────────────
+# A step's own output can run to thousands of lines. Each step opens with a rule across the screen that names it, and
+# ends with a line saying how it ended and how long it took, so it is plain where one step ends and the next begins.
+
+TWO_STEPS = (
+    "runs:\n"
+    "  steps:\n"
+    "    - run: |\n"
+    "        # ci-execute-next-line\n"
+    "        yarn first\n"
+    "    - run: |\n"
+    "        # ci-execute-next-line\n"
+    "        yarn second\n"
+)
+# what each step's stub writes, on the standard error CI writes its own lines on, so the order of the two is kept
+STEP_OUTPUT = "the step's output"
+
+
+def test_each_step_opens_with_a_rule_naming_it_then_its_command(tmp_path, recording_stub):
+    # The rule is a dash, the action and the step's place in it, then dashes on to the screen's edge. The command
+    # follows whole, on a line of its own: a rule cuts a title wider than the screen.
+    name = _action_with_steps(tmp_path, TWO_STEPS)
+    yarn = recording_stub("yarn", stderr=f"{STEP_OUTPUT}\n")
+
+    result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stderr.splitlines()
+    for step, command in ((1, "yarn first"), (2, "yarn second")):
+        title = f"- {name} [{step}/2] "
+        rule = next((index for index, line in enumerate(lines) if line.startswith(f"{title}-")), None)
+        assert rule is not None, result.stderr
+        assert lines[rule].removeprefix(title).strip("-") == "", lines[rule]
+        assert lines[rule + 1 : rule + 3] == [f"INFO  + {command}", STEP_OUTPUT], result.stderr
+
+
+def test_each_step_ends_with_a_line_saying_it_passed_and_how_long_it_took(tmp_path, recording_stub):
+    name = _action_with_steps(tmp_path, TWO_STEPS)
+    yarn = recording_stub("yarn", stderr=f"{STEP_OUTPUT}\n")
+
+    result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stderr.splitlines()
+    for step in (1, 2):
+        closing = next((index for index, line in enumerate(lines) if line.startswith(f"✓ {name} [{step}/2] ")), None)
+        assert closing is not None, result.stderr
+        assert re.fullmatch(rf"✓ {name} \[{step}/2\] passed in \d+\.\d s", lines[closing]), lines[closing]
+        assert lines[closing - 1] == STEP_OUTPUT, result.stderr
+
+
+def test_a_failed_step_ends_with_a_line_saying_so_before_how_to_resume(tmp_path, recording_stub):
+    name = _action_with_steps(tmp_path, TWO_STEPS)
+    yarn = recording_stub("yarn", exit_code=3, stderr=f"{STEP_OUTPUT}\n")
+
+    result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    lines = result.stderr.splitlines()
+    closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [1/2] ")), None)
+    assert closing is not None, result.stderr
+    assert re.fullmatch(rf"✗ {name} \[1/2\] failed with exit status 3 in \d+\.\d s", lines[closing]), lines[closing]
+    assert lines[closing - 1] == STEP_OUTPUT, result.stderr
+    assert lines[closing + 1].startswith("ERROR "), result.stderr
+
+
+def test_an_interrupted_step_ends_with_a_line_saying_so_before_how_to_resume(tmp_path):
+    name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
+    stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
+
+    result = interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
+
+    lines = result.stderr.splitlines()
+    closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [2/2] ")), None)
+    assert closing is not None, result.stderr
+    assert re.fullmatch(rf"✗ {name} \[2/2\] interrupted after \d+\.\d s", lines[closing]), lines[closing]
+    assert lines[closing + 1].startswith("ERROR "), result.stderr
 
 
 # ── which actions a run covers ────────────────────────────────────────────────────────────────────

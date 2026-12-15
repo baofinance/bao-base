@@ -115,7 +115,13 @@ def _validate(
     return subprocess.run(
         [str(BAO_BASE / "run"), "validate", *arguments],
         cwd=project,
-        env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "COLUMNS": "1000"},
+        env={
+            **os.environ,
+            "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
+            "COLUMNS": "1000",
+            # validate's own lines are logged at the default verbosity; a quiet run of the suite exports a lower one
+            "BAO_BASE_VERBOSITY": "0",
+        },
         capture_output=True,
         text=True,
     )
@@ -142,6 +148,18 @@ def test_validate_refuses_a_build_that_holds_no_storage_layouts(tmp_path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "KnownRootVariablesCanary.sol:KnownRootVariablesCanary" in result.stderr, result.stdout + result.stderr
+
+
+def test_forge_is_named_before_the_build(tmp_path, recording_stub):
+    # A line naming forge and the version its --version prints comes just before the command validate hands forge. The
+    # stub forge's build fails, so validate stops there.
+    forge = recording_stub("forge", exit_code=1, version="forge Version: 1.10.1")
+
+    result = _validate(tmp_path, forge.folder)
+
+    lines = result.stderr.splitlines()
+    started = next(index for index, line in enumerate(lines) if line.startswith("INFO  + forge build "))
+    assert lines[started - 1] == "INFO  forge 1.10.1", result.stderr
 
 
 def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):

@@ -56,6 +56,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     its only error is a contract over the size limit, else forge's exit status. What forge writes on standard error
     is the further lines of a warning, or of an error when the run fails."""
     forge = command(os.environ, sys.argv[1:] if arguments is None else arguments)
+    log.show_version("forge")
     LOGGER.info("+ " + shlex.join(forge))
     finished = subprocess.run(forge, stderr=subprocess.PIPE, text=True, check=False)
     errors = [line for line in finished.stderr.splitlines() if line.startswith("Error")]

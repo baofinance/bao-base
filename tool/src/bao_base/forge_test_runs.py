@@ -341,6 +341,7 @@ def main(run: str, arguments: Sequence[str]) -> int:
     if run == "coverage":
         environ["BAO_COVERAGE_RUN"] = "true"
     forge = command(run, environ, arguments)
+    log.show_version("forge")
     try:
         if run == "test":
             return _with_a_rerun(forge, Path(_TEST_RESULTS), lambda call: _plain(call, environ))
@@ -469,6 +470,7 @@ def _verify(
     environ = {**environ, "FOUNDRY_TEST": str(CHECKS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
     results = folder / "results.json"
     forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
+    log.show_version("forge")
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
     _sort_readings(checks)
     named = deployment_snap.state_names(states)

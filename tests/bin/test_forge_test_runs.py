@@ -32,14 +32,16 @@ _EVERY_RUN = [
     "script/**/*.t.sol",
 ]
 
-# answers `forge config --json` with a broadcast folder named `broadcast`, recording nothing; records each other call
-# forge gets - its environment and its arguments, and what the run had made for it - as a
+# answers `forge config --json` with a broadcast folder named `broadcast`, and `forge --version` as forge 1.10.1 does,
+# recording neither; records each other call forge gets - its environment and its arguments, and what the run had made
+# for it - as a
 # line of JSON, prints a line, writes the results STUB_FORGE_RESULTS holds where --json-file says
 # (STUB_FORGE_RERUN_RESULTS from its second call on, when set), writes the reads STUB_FORGE_CHECK holds as a
 # check named `gold` would, runs nothing, and exits with the status STUB_FORGE_STATUS names, or
 # STUB_FORGE_RERUN_STATUS from its second call on
 _STUB_FORGE = """#!/usr/bin/env bash
 if [[ "$1 $2" == "config --json" ]]; then echo '{"broadcast": "broadcast"}'; exit 0; fi
+if [[ "$*" == "--version" ]]; then echo "forge Version: 1.10.1"; exit 0; fi
 python3 - "$@" <<'EOF'
 import json, os, shutil, sys
 argv = sys.argv[1:]
@@ -435,6 +437,16 @@ def test_a_failed_run_that_left_no_results_says_so(tmp_path):
     assert seen["stderr"].splitlines()[-1] == "INFO  no results file; nothing re-run", seen["stderr"]
 
 
+@pytest.mark.parametrize("run", _RUNS)
+def test_each_run_names_forge_before_running_it(tmp_path, run):
+    # A line naming forge and the version its --version prints comes just before the command the run hands forge.
+    seen = _forge_saw(tmp_path, run, env={"BAO_BASE_VERBOSITY": "0"})
+
+    lines = seen["stderr"].splitlines()
+    started = next(index for index, line in enumerate(lines) if line.startswith("INFO  + forge "))
+    assert lines[started - 1] == "INFO  forge 1.10.1", seen["stderr"]
+
+
 def test_a_clean_run_prints_no_summary(tmp_path):
     seen = _forge_saw(tmp_path, "test", results=_results(**{"test/A.t.sol:A": {"test_a()": None}}))
     assert "re-run" not in seen["stderr"] and "provider" not in seen["stderr"], seen["stderr"]
@@ -646,6 +658,16 @@ def test_verify_scripts_out_names_the_folder_its_files_go_in(tmp_path):
     assert call["argv"][call["argv"].index("--json-file") + 1] == "elsewhere/silver/results.json"
     assert call["env"]["BAO_CHECK_LISTING"] == "elsewhere/silver/listing.tsv"
     assert call["env"]["BAO_CHECK_FOLDER"] == "elsewhere/silver/checks"
+
+
+def test_a_verify_run_names_forge_before_running_it(tmp_path, monkeypatch):
+    # A line naming forge and the version its --version prints comes just before the command the check hands forge.
+    monkeypatch.setenv("BAO_BASE_VERBOSITY", "0")
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE])
+
+    lines = seen["stderr"].splitlines()
+    started = next(index for index, line in enumerate(lines) if line.startswith("INFO  + forge "))
+    assert lines[started - 1] == "INFO  forge 1.10.1", seen["stderr"]
 
 
 def test_verify_script_sorts_each_checks_readings_after_forge(tmp_path):

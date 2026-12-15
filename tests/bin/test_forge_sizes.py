@@ -24,9 +24,11 @@ _TABLE_HEADER = "| Contract | Runtime Size (B) | Initcode Size (B) | Runtime Mar
 
 def _sizes_run(tmp_path: pathlib.Path, recording_stub, status: int, stderr: str) -> dict:
     """Run bao-sizes with a stub forge on PATH that prints the table's header, writes `stderr` to standard error and
-    exits with `status`; the run's exit status, what it printed on each stream, and the arguments of each call forge
-    got."""
-    forge = recording_stub("forge", exit_code=status, stdout=_TABLE_HEADER, stderr=stderr)
+    exits with `status`, and answers `--version` as forge 1.10.1 does; the run's exit status, what it printed on each
+    stream, and the arguments of each call forge got."""
+    forge = recording_stub(
+        "forge", exit_code=status, stdout=_TABLE_HEADER, stderr=stderr, version="forge Version: 1.10.1"
+    )
     work = tmp_path / "work"
     work.mkdir()
     result = subprocess.run([str(_SIZES)], cwd=work, env=forge.environ, capture_output=True, text=True, check=False)
@@ -54,13 +56,16 @@ def test_the_sizes_build_compiles_the_deployable_sources_and_the_size_fakes():
 
 
 def test_the_entry_point_hands_forge_the_command(tmp_path, recording_stub):
-    """bao-sizes runs forge with the command forge_sizes builds, said first, and forge's table reaches standard
-    output."""
+    """bao-sizes names forge and its version, then runs forge with the command forge_sizes builds, said first, and
+    forge's table reaches standard output."""
     seen = _sizes_run(tmp_path, recording_stub, status=0, stderr="")
 
-    assert seen["calls"] == [forge_sizes.command({}, [])[1:]]
+    assert seen["calls"] == [["--version"], forge_sizes.command({}, [])[1:]]
     assert "| Contract |" in seen["stdout"]
-    assert seen["stderr"].splitlines() == [f"INFO  + {shlex.join(forge_sizes.command({}, []))}"]
+    assert seen["stderr"].splitlines() == [
+        "INFO  forge 1.10.1",
+        f"INFO  + {shlex.join(forge_sizes.command({}, []))}",
+    ]
     assert seen["status"] == 0
 
 
@@ -70,7 +75,8 @@ def test_a_contract_over_the_size_limit_does_not_fail_the_run(tmp_path, recordin
     seen = _sizes_run(tmp_path, recording_stub, status=1, stderr=_OVER_THE_LIMIT + "\n")
 
     assert seen["status"] == 0
-    assert seen["stderr"].splitlines()[1:] == ["WARN  forge build exited 1", f"      {_OVER_THE_LIMIT}"]
+    # after the lines naming forge and its command
+    assert seen["stderr"].splitlines()[2:] == ["WARN  forge build exited 1", f"      {_OVER_THE_LIMIT}"]
 
 
 def test_any_other_forge_error_fails_the_run(tmp_path, recording_stub):
@@ -78,7 +84,8 @@ def test_any_other_forge_error_fails_the_run(tmp_path, recording_stub):
     seen = _sizes_run(tmp_path, recording_stub, status=1, stderr="Error: Compiler run failed:\n")
 
     assert seen["status"] == 1
-    error = seen["stderr"].splitlines()[1:]
+    # after the lines naming forge and its command
+    error = seen["stderr"].splitlines()[2:]
     assert error[0].startswith("ERROR "), seen["stderr"]
     assert error[1:] == ["      forge build exited 1", "      Error: Compiler run failed:"]
 

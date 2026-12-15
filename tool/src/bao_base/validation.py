@@ -338,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         "script",
         str(CANARY),
     ]
+    log.show_version("forge")
     LOGGER.info("+ " + shlex.join(build))
     status = subprocess.run(build).returncode
     if status != 0:

@@ -549,8 +549,9 @@ READINGS = ["GOLD::token\tdecimals()\t18", "GOLD::pool\ttotal()\t5", "GOLD::pool
 
 class _Processes:
     """Stands in for every process the snap starts. `cast block-number` answers BLOCK; `forge inspect` answers from
-    BUILD, and for any other type as forge does for a contract it does not find; the forge script writes READINGS, in
-    the order given, to the path it is handed last, unless it is made to fail."""
+    BUILD, and for any other type as forge does for a contract it does not find; `forge --version` answers as forge
+    1.10.1 does; the forge script writes READINGS, in the order given, to the path it is handed last, unless it is made
+    to fail."""
 
     def __init__(self):
         self.calls = []
@@ -560,6 +561,8 @@ class _Processes:
         self.calls.append(command)
         if command[:2] == ["cast", "block-number"]:
             return _Completed(f"{BLOCK}\n")
+        if command == ["forge", "--version"]:
+            return _Completed("forge Version: 1.10.1\n")
         if command[:2] == ["forge", "inspect"]:
             contract_type, field = command[2], command[3]
             if contract_type not in BUILD:
@@ -657,12 +660,25 @@ def test_a_local_snap_reads_the_local_node(project, tmp_path, monkeypatch):
     assert (tmp_path / "tmp/snap/GOLD_mainnet_local_26476880.tsv").is_file()
 
 
+def test_forge_is_named_before_the_read(project, monkeypatch, capsys):
+    # A line naming forge and the version its --version prints comes before forge runs the read.
+    monkeypatch.setenv("BAO_BASE_VERBOSITY", "0")
+
+    _snap(monkeypatch, "--network", "mainnet", "--prefix", "GOLD::", *STATES)
+
+    assert ["forge", "--version"] in project.calls, project.calls
+    assert project.calls.index(["forge", "--version"]) < project.calls.index(_script(project.calls)), project.calls
+    assert "INFO  forge 1.10.1" in capsys.readouterr().err.splitlines()
+
+
 def test_a_failed_read_stops_the_snap_before_the_file_is_written(project, tmp_path, monkeypatch, capsys):
     project.script_fails = True
 
     assert _snap(monkeypatch, "--network", "mainnet", "--prefix", "GOLD::", *STATES) == 1
 
-    error = capsys.readouterr().err.splitlines()
+    # from the error on: the line naming forge comes before it, at a verbosity that shows it
+    said = capsys.readouterr().err.splitlines()
+    error = said[next(index for index, line in enumerate(said) if line.startswith("ERROR ")) :]
     assert error[0].startswith("ERROR "), error
     assert error[1:] == ["      the read at block 26476880 failed: forge script exited 1"]
     assert not (tmp_path / "tmp/snap/GOLD_mainnet_26476880.tsv").exists()

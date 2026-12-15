@@ -395,7 +395,8 @@ class _Forge:
     with `--value` is a transfer, any other the operator grant: each can be refused on its own. The forge call
     optionally writes the `.pending` file, as the real one does through the Solidity script, so a test can drive
     promote-and-discard through `main` rather than around it, and saves a batch file for each of `batches`, in that
-    order, as the script's flushes would. `forge config --json` answers the broadcast folder `broadcast_folder`. With
+    order, as the script's flushes would. `forge config --json` answers the broadcast folder `broadcast_folder`, and
+    `forge --version` answers as forge 1.10.1 does. With
     `recorded`, the script's run writes forge's record of the transactions it sent, of the receipts it holds of them,
     `receipts` (each one's status by hash, none for a hash it lacks; by default each mined, `0x1`), and of the libraries
     it linked, `linked`, as forge does: `run-latest.json` and a copy named for the run's time, under `dry-run/` for a
@@ -438,6 +439,8 @@ class _Forge:
             return _Completed(HEAD + "\n")
         if command[0] == "cast":
             return self._cast(command)
+        if command == ["forge", "--version"]:
+            return _Completed("forge Version: 1.10.1\n")
         if command[:2] == ["forge", "config"]:
             return _Completed(
                 json.dumps(
@@ -560,6 +563,16 @@ def test_a_stale_pending_file_is_removed_before_forge_runs(project, tmp_path, mo
     pending.write_text("left by a prior failed run")
     _invoke("--salt", "harbor_v1", "--network", "mainnet")
     assert project.pending_seen_by_forge is False
+
+
+def test_forge_is_named_before_the_script_runs(project, logged):
+    # A line naming forge and the version its --version prints comes before forge runs the script.
+    _invoke("--salt", "harbor_v1", "--network", "mainnet")
+
+    asked = _position(project.calls, "forge", "--version")
+    script = _position(project.calls, "forge", "script")
+    assert -1 < asked < script, project.calls
+    assert "INFO  forge 1.10.1" in logged.readouterr().err.splitlines()
 
 
 def test_a_failed_run_keeps_its_pending_file_and_exits_non_zero(project, tmp_path, monkeypatch):

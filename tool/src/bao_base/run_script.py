@@ -423,6 +423,7 @@ def main(argv: list[str]) -> list[Path]:
         LOGGER.info(f"Batches:    cleaning up stale {pending_batches.name} from prior run")
         shutil.rmtree(pending_batches)
 
+    log.show_version("forge")
     started = time.monotonic()
     # forge stamps its record of the run with the wall-clock time it wrote it
     since_ms = int(time.time() * 1000)
