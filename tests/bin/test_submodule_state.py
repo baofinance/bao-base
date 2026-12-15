@@ -319,6 +319,21 @@ def test_an_unrelated_checkout_states_the_relation_and_names_both_repairs(world)
     )
 
 
+def test_a_checkout_the_index_records_no_commit_for_is_kept_and_names_nothing_to_go_back_to(world):
+    # `git rm --cached` takes the folder's commit out of the index, and leaves the folder checked out and its
+    # .gitmodules entry in place. The repository points to no version of it, so the one repair keeps the folder's.
+    git(world.project, "rm", "-q", "--cached", "lib/dep")
+
+    facts = facts_for(world.project)
+    found = condition(facts)
+
+    assert (found.name, facts.index_gitlink) == ("off-record", None), found
+    assert repair(facts, found, keep_command(world.project, "lib/dep")) == (
+        "To keep the folder's version: git add lib/dep (this repository then points to it). "
+        "There is no version to go back to: this repository points to none."
+    )
+
+
 def test_going_back_moves_nothing_while_the_folder_holds_a_commit_on_no_branch(world):
     # The repair names no step to keep the folder's commit: git dep refuses a move that would leave a commit on no
     # branch, no tag and no remote, and names it. Typed as printed, going back stops and the folder stays where it is.

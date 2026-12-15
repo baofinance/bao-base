@@ -603,19 +603,21 @@ def repair(
         # back refuses to leave a commit on no branch, no tag and no remote, and names the command that would. It is
         # typed for the project, which names the folder by its path, at any depth.
         in_folder = here.git(project / facts.path)
+        # Pointing the repository at a commit no remote holds breaks every other clone, so keeping it means pushing it
+        # first.
+        if facts.unpushed:
+            to_keep = f"push it ({in_folder} push), then {keep}"
+        else:
+            to_keep = f"{keep} ({repository} then points to it)"
+        # `git rm --cached` takes the folder's commit out of the index and leaves the folder checked out.
+        if facts.index_gitlink is None:
+            return (
+                f"To keep the folder's version: {to_keep}. "
+                f"There is no version to go back to: {repository} points to none."
+            )
         from_the_project = PurePosixPath(os.path.relpath(project / facts.path, here.project)).as_posix()
         go_back = here.dep(here.project, "update", from_the_project, facts.index_gitlink[:10])
-        if facts.unpushed:
-            # Pointing the repository at a commit no remote holds breaks every other clone, so keeping it means
-            # pushing it first.
-            return (
-                f"To keep the folder's version: push it ({in_folder} push), then {keep}. "
-                f"To go back to the version {repository} points to: {go_back}."
-            )
-        return (
-            f"To keep the folder's version: {keep} ({repository} then points to it). "
-            f"To go back to the version {repository} points to: {go_back}."
-        )
+        return f"To keep the folder's version: {to_keep}. To go back to the version {repository} points to: {go_back}."
     return ""
 
 
