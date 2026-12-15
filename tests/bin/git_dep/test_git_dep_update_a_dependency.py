@@ -478,3 +478,16 @@ def test_update_with_no_version_refuses_to_move_back_past_a_pushed_commit(ready)
     assert stopped.returncode == 1
     assert stopped.stderr.splitlines()[-2:] == refused("lib/dep", work, tip, [work], forced).splitlines()
     assert (branch(dep), head(dep)) == ("main", work)
+
+
+def test_a_dependency_whose_name_holds_a_space_is_moved_by_update(ready):
+    # The name .gitmodules gives a dependency is free text, and `git submodule add --name` takes one with a space.
+    # Such a dependency is named by its folder, as any other, and update moves it and stages it.
+    project = ready.project
+    git(project, "submodule", "--quiet", "add", "--name", "the kit", str(ready.remote("kit")), "lib/kit")
+    v1 = git(project / "lib" / "kit", "rev-parse", "v1^{commit}")
+
+    done = typed(project, "git dep update kit v1")
+
+    assert done.returncode == 0, done.stderr
+    assert (head(project / "lib" / "kit"), recorded(project, "lib/kit")) == (v1, v1)

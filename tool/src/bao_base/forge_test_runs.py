@@ -123,8 +123,8 @@ report would be partial.
   burst. forge's output goes to the terminal, which a caller saves as it saves run-script's and run-batch's,
   the run's own messages with it.
   The node is always named, `local` with --local and the network's alias without, as BAO_CHECK_NODE. The
-  listing of the node's state file, deployments/[local/]<net>/<salt>.state.json, and of bao-base's for the
-  network when the project's lib/bao-base has one (deployment_snap's), is written before forge runs and
+  listing of the node's state file, deployments/[local/]<net>/<salt>.state.json, and of each of bao-base's for the
+  network that the project's lib/bao-base holds (deployment_snap's), is written before forge runs and
   named as BAO_CHECK_LISTING; the folder of each check's readings is BAO_CHECK_FOLDER, which a run removes
   first, so the readings in it are this run's, and sorts after forge, for a person to compare; the batch file
   is BAO_CHECK_BATCH_FILE, for verify-script the last the deploy's run saved in the node's batch folder, none when
@@ -426,7 +426,8 @@ def _block_number(text: str) -> int:
 
 def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
     """The node a check reads, by its foundry.toml alias, and the state files a check's listing is written from: the
-    node's of the salt, and bao-base's of the network when the project's bao-base has one. A node
+    node's of the salt, and each of bao-base's for the network that the project's bao-base holds, an older `state.json`
+    and each `<salt prefix>.state.json`, in the order of their names. A node
     state file that is not there stops the run, and so does a local state folder that does not describe the local node
     (`anvil_fork.local_state_refusal`)."""
     node = "local" if local else network
@@ -438,11 +439,15 @@ def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
         refusal = anvil_fork.local_state_refusal(folder, Path("deployments") / network)
         if refusal is not None:
             raise log.Failure(refusal)
-    files = [state]
-    bao_base = Path("lib") / "bao-base" / "deployments" / network / "state.json"
-    if bao_base.is_file():
-        files.append(bao_base)
-    return node, files
+    bao_base = Path("lib") / "bao-base" / "deployments" / network
+    return node, [
+        state,
+        *sorted(
+            path
+            for path in bao_base.glob("*.json")
+            if path.is_file() and (path.name == "state.json" or path.name.endswith(".state.json"))
+        ),
+    ]
 
 
 def _verify(

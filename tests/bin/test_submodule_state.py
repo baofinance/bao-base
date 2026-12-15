@@ -19,25 +19,23 @@ from typing import NamedTuple
 
 import pytest
 
-from bao_base import submodule_state
+from bao_base import dependency_folders, submodule_state
+from bao_base.dependency_folders import UnreadableGitmodules, declared_submodules, submodules_at_every_depth
 from bao_base.submodule_state import (
     COOKBOOK,
     COOKBOOK_LEFT_BEHIND,
     COOKBOOK_MOVE_TO_A_VERSION,
     COOKBOOK_SHARED,
     Here,
-    UnreadableGitmodules,
     condition,
     conflicting_dependencies,
     dated,
     dated_log,
-    declared_submodules,
     keep_command,
     own_bao_base,
     pointed_back_problems,
     read_facts,
     repair,
-    submodules_at_every_depth,
     typed_in,
 )
 
@@ -934,13 +932,15 @@ def test_reading_a_folder_costs_the_same_whatever_lies_beneath_it(tmp_path, monk
     # not depend on what lies beneath: lib/dep holds two levels, lib/grandchild none.
     project = three_deep(tmp_path)
     ran: list[tuple[str, ...]] = []
-    real = submodule_state.git
+    real = dependency_folders.git
 
     def counting(where: Path, *arguments: str):
         ran.append(arguments)
         return real(where, *arguments)
 
+    # A reading runs git through both modules: its own commands, and the listing's.
     monkeypatch.setattr(submodule_state, "git", counting)
+    monkeypatch.setattr(dependency_folders, "git", counting)
 
     read_facts(project, "lib/dep")
     with_two_levels_beneath = list(ran)
@@ -956,3 +956,57 @@ def test_the_walk_names_nothing_beneath_a_folder_that_is_not_checked_out(tmp_pat
     git(project / "lib" / "dep", "submodule", "deinit", "-q", "--force", "--", "lib/child")
 
     assert [path for path, _, _ in submodules_at_every_depth(project)] == ["lib/dep", "lib/dep/lib/child"]
+
+
+def out_of_order(tmp_path: Path) -> Path:
+    """A project whose .gitmodules lists lib/zeta before lib/alpha, and whose lib/zeta lists lib/omega before
+    lib/beta, each checked out."""
+    remotes = tmp_path / "remotes"
+    zeta = make_repo(remotes, "zeta")
+    for name in ("omega", "beta"):
+        git(zeta, "submodule", "add", "-q", str(make_repo(remotes, name)), f"lib/{name}")
+    git(zeta, "commit", "-qm", "omega, then beta")
+    project = make_repo(tmp_path, "project")
+    for name, source in (("zeta", zeta), ("alpha", make_repo(remotes, "alpha"))):
+        git(project, "submodule", "add", "-q", str(source), f"lib/{name}")
+    git(project, "commit", "-qm", "zeta, then alpha")
+    git(project, "submodule", "update", "-q", "--init", "--recursive")
+    return project.resolve()
+
+
+def test_folders_are_listed_in_the_order_of_their_paths(tmp_path):
+    # git lists a repository's dependencies in the order of their paths, whatever order its .gitmodules gives them
+    # in: `git submodule status` and `foreach` both do. The walk takes git's order, at every depth.
+    project = out_of_order(tmp_path)
+    in_gits_order = [line.split()[1] for line in git(project, "submodule", "status", "--recursive").stdout.splitlines()]
+    assert in_gits_order == ["lib/alpha", "lib/zeta", "lib/zeta/lib/beta", "lib/zeta/lib/omega"]
+
+    assert [path for path, _, _ in submodules_at_every_depth(project)] == in_gits_order
+
+
+@pytest.mark.parametrize("name", ["", "../outside", "lib/../../outside"])
+def test_a_name_git_ignores_is_not_listed(tmp_path, name):
+    # git ignores an entry whose name is empty or holds `..`: the repository it would keep under that name, in its
+    # modules folder, would lie outside that folder. Such an entry is no dependency.
+    project = make_repo(tmp_path, "project")
+    (project / ".gitmodules").write_text(
+        f'[submodule "{name}"]\n\tpath = lib/odd\n\turl = ../odd\n'
+        '[submodule "even"]\n\tpath = lib/even\n\turl = ../even\n'
+    )
+
+    assert [entry.path for entry in declared_submodules(project)] == ["lib/even"]
+
+
+@pytest.mark.parametrize("revision", ["HEAD", ""], ids=["HEAD", "the index"])
+def test_a_gitmodules_git_cannot_read_in_a_commit_or_the_index_is_reported(tmp_path, revision):
+    # git reads a .gitmodules held in a commit or the index up to the line it cannot read, says so, and ends with
+    # status 0. What it read before that line is not the file: the reading is refused, as for the working tree's.
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".gitmodules").write_text('[submodule "lib/x"]\n\tpath = lib/x\n\turl = ../x\n[submodule "broken"\n')
+    git(tmp_path, "add", ".gitmodules")
+    git(tmp_path, "commit", "-qm", "a .gitmodules git cannot read")
+
+    with pytest.raises(UnreadableGitmodules) as refused:
+        declared_submodules(tmp_path, revision)
+
+    assert "bad config line" in str(refused.value), refused.value

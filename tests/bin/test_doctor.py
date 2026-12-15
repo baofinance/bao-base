@@ -1085,7 +1085,8 @@ def test_two_dependencies_pointed_back_are_each_reported(tmp_path):
 
     found = _found(host)[_POINTED_BACK]
 
-    assert [problem.partition(":")[0] for problem in found] == ["lib/sub", "lib/other"], found
+    # In the order of their paths, git's, whatever order .gitmodules lists them in.
+    assert [problem.partition(":")[0] for problem in found] == ["lib/other", "lib/sub"], found
 
 
 def test_a_nested_folder_pointed_back_is_judged_in_the_dependency_that_points_to_it(tmp_path):

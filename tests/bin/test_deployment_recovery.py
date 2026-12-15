@@ -32,6 +32,7 @@ from bao_base.deployment_recovery import (
     own_address_immutable,
     matches,
     checkouts_by_repository,
+    checkouts_of,
     export_tree,
     install_toolchain,
     link_libraries,
@@ -1599,3 +1600,18 @@ def test_a_dependency_that_cannot_be_exported_is_named_rather_than_raised(tmp_pa
     # in the tree was asked, and none of them has this commit.
     assert "no checkout in this tree holds it" in failures[0], failures[0]
     assert (at / "src" / "Own.sol").is_file(), "the rest of the commit is still exported"
+
+
+def test_a_commit_whose_gitmodules_git_cannot_read_names_only_its_folder(tmp_path):
+    # A commit's .gitmodules is history, and a search reads many commits. One git cannot read names no checkout
+    # beyond the folder the commit mounts the dependency at, and the search goes on. A readable one also names
+    # each checkout of the repository its url names.
+    superproject, readable = superproject_with_a_dependency(tmp_path)
+    checkouts = checkouts_by_repository(superproject)
+    with (superproject / ".gitmodules").open("a") as file:
+        file.write('[submodule "broken"\n')
+    git(superproject, "commit", "-qam", "a .gitmodules git cannot read")
+    broken = git_output(superproject, "rev-parse", "HEAD")
+
+    assert list(checkouts_of(superproject, readable, "lib/dep", checkouts)) == [superproject / "lib" / "dep"] * 2
+    assert list(checkouts_of(superproject, broken, "lib/dep", checkouts)) == [superproject / "lib" / "dep"]

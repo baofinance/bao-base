@@ -37,7 +37,7 @@ BAO_BASE = Path(__file__).resolve().parents[3]
 SCRIPT = BAO_BASE / "bin" / "git-dep"
 # The script imports bao-base's package, by the package's folder: the package's own files it needs.
 PACKAGE = Path("tool") / "src" / "bao_base"
-PACKAGE_FILES = ("__init__.py",)
+PACKAGE_FILES = ("__init__.py", "dependency_folders.py")
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 EARLIER_COOKBOOK = "# Dependencies: a cookbook\n\nThe cookbook as an earlier bao-base had it.\n"
 

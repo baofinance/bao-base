@@ -534,7 +534,7 @@ def _verify_run(
     batches: dict[str, dict] | None = None,
     node: dict | None = None,
     results: dict | None = None,
-    bao_base_state: bool = False,
+    bao_base_states: tuple[str, ...] = (),
     readings: dict[str, list[str]] | None = None,
     status: int = 0,
     rerun_results: dict | None = None,
@@ -545,7 +545,8 @@ def _verify_run(
     """Run bin/<command>, or with `monkeypatch` its function in this process, for what it returns (`verified`), with
     `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
     its node's state folders (`local_state` in the node's), `batches` in the node's batch folder (name to content,
-    saved in the order given), and, with `bao_base_state`, bao-base's state file at lib/bao-base. forge holds a record
+    saved in the order given), and bao-base's state files named in `bao_base_states` in its mainnet folder at
+    lib/bao-base, the n-th recording the proxy `bao::<n>` at `_bao_base_proxy(n)`. forge holds a record
     of a broadcast of `_SCRIPT` naming the transactions `sent`, written at `_RECORDED_MS`, or none when `sent` is None.
     The stub forge exits with `status` on its first call, writes `results`, by default one test of the command's check
     passed, and `rerun_results` from its second call on, and, with `readings`, a check's readings, a file each; the
@@ -566,10 +567,10 @@ def _verify_run(
     ):
         (folder / "batch").mkdir(parents=True, exist_ok=True)
         (folder / "harbor_v1.state.json").write_text(json.dumps(state))
-    if bao_base_state:
-        (work / "lib" / "bao-base" / "deployments" / "mainnet").mkdir(parents=True)
-        bao_base = {"proxies": {"bao::factory": {"address": "0x00000000000000000000000000000000000000B1"}}}
-        (work / "lib" / "bao-base" / "deployments" / "mainnet" / "state.json").write_text(json.dumps(bao_base))
+    for number, name in enumerate(bao_base_states):
+        bao_base = work / "lib" / "bao-base" / "deployments" / "mainnet"
+        bao_base.mkdir(parents=True, exist_ok=True)
+        (bao_base / name).write_text(json.dumps({"proxies": {f"bao::{number}": {"address": _bao_base_proxy(number)}}}))
     for when, (name, content) in enumerate((batches or {}).items()):
         file = work / "deployments" / "local" / "mainnet" / "batch" / name
         file.write_text(json.dumps(content))
@@ -757,16 +758,28 @@ def test_verify_on_a_node_its_state_folder_does_not_describe_stops_before_forge(
     assert seen["calls"] == []
 
 
-def test_verify_script_on_a_network_reads_its_state_folder_and_bao_bases(tmp_path):
+def _bao_base_proxy(number: int) -> str:
+    """The address of the proxy the n-th of bao-base's state files records, in `_verify_run`."""
+    return f"0x{'0' * 38}B{number + 1}"
+
+
+@pytest.mark.parametrize("names", [("state.json",), ("harbor_v1.state.json",), ("harbor_v1.state.json", "state.json")])
+def test_verify_script_on_a_network_lists_each_of_bao_bases_state_files(tmp_path, names):
+    # The listing is written from the node's state file and from each of bao-base's state files for the network, in
+    # the order of their names: an older state.json, a <salt prefix>.state.json, or both, as bao-base's folder holds
+    # them before, after and without the older file's merge.
     seen = _verify_run(
-        tmp_path, "verify-script", [_SCRIPT, "--salt", "harbor_v1", "--network", "mainnet"], bao_base_state=True
+        tmp_path, "verify-script", [_SCRIPT, "--salt", "harbor_v1", "--network", "mainnet"], bao_base_states=names
     )
 
     assert seen["status"] == 0, seen["stderr"]
     (call,) = seen["calls"]
     assert call["env"]["BAO_CHECK_NODE"] == "mainnet"
-    assert "proxy\tbao::factory\t0x00000000000000000000000000000000000000B1" in call["listing"].splitlines()
-    sources = "deployments/mainnet/harbor_v1.state.json, lib/bao-base/deployments/mainnet/state.json"
+    for number in range(len(names)):
+        assert f"proxy\tbao::{number}\t{_bao_base_proxy(number)}" in call["listing"].splitlines()
+    sources = ", ".join(
+        ["deployments/mainnet/harbor_v1.state.json", *(f"lib/bao-base/deployments/mainnet/{name}" for name in names)]
+    )
     assert f"INFO  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
 
 

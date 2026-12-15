@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import tomllib
 
 import pytest
@@ -453,3 +454,23 @@ def test_a_command_that_can_check_a_folder_out_ends_by_writing_the_settings(worl
 
     assert done.returncode == 0, done.stderr
     assert printed(done)[-len(WRITING_THE_SETTINGS) :] == WRITING_THE_SETTINGS
+
+
+@pytest.mark.parametrize("command", ["status", "update"])
+def test_an_unreadable_gitmodules_ends_the_command_with_gits_words_and_status(ready, command):
+    # Read as declaring nothing, a .gitmodules git will not read would hide every dependency, and the command would
+    # end as if all were well. It ends with git's words and git's status, and moves nothing.
+    project = ready.project
+    with (project / ".gitmodules").open("a") as file:
+        file.write('[submodule "broken"\n')
+    git_says = subprocess.run(
+        ["git", "config", "--file", ".gitmodules", "--list"], cwd=project, capture_output=True, text=True
+    )
+    assert git_says.returncode != 0, "the test's .gitmodules is one git reads"
+    before = [head(project / folder) for folder in FOLDERS]
+
+    done = typed(project, f"git dep {command}")
+
+    assert done.returncode == git_says.returncode, done.stderr
+    assert done.stderr.splitlines()[-1].endswith(git_says.stderr.strip()), done.stderr
+    assert [head(project / folder) for folder in FOLDERS] == before

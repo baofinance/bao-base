@@ -27,6 +27,14 @@ from bao_base.deployment_baselines import (
     origin_tags,
     read_baselines,
 )
+from bao_base.dependency_folders import (
+    checked_out,
+    declared_submodules,
+    git,
+    staged_gitlink,
+    submodule_levels,
+    submodules_at_every_depth,
+)
 from bao_base.forge_config import forge_config
 from bao_base.submodule_state import (
     COOKBOOK_MOVE_TO_A_VERSION,
@@ -34,13 +42,10 @@ from bao_base.submodule_state import (
     Facts,
     Here,
     at_record,
-    checked_out,
     condition,
     dated,
     dated_log,
-    declared_submodules,
     followed_branch_problems,
-    git,
     keep_command,
     litter_condition,
     own_bao_base,
@@ -49,10 +54,7 @@ from bao_base.submodule_state import (
     remapping_target,
     remote_holds,
     repair,
-    staged_gitlink,
     stray_clones,
-    submodule_levels,
-    submodules_at_every_depth,
     typed_in,
 )
 
@@ -123,44 +125,13 @@ def submodule_url_drift(repo_dir: Path) -> list[tuple[str, str, str]]:
     The repository's config is .git/config in a clone's top folder, and in the outer clone's git folder in a
     dependency's folder. Read-only: compares the two configs. A dependency's own nested submodules are its
     business, so they are not read. Returns (path, .gitmodules url, the repository's config url)."""
-    gitmodules = repo_dir / ".gitmodules"
-    if not gitmodules.is_file():
-        return []
-
-    listing = subprocess.run(
-        ["git", "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.url$"],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-    )
-
     drift: list[tuple[str, str, str]] = []
-    for line in listing.stdout.splitlines():
-        key, _, gitmodules_url = line.partition(" ")
-        gitmodules_url = gitmodules_url.strip()
-        name = key[len("submodule.") : -len(".url")]
-
-        path_result = subprocess.run(
-            ["git", "config", "-f", ".gitmodules", "--get", f"submodule.{name}.path"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-        )
-        sub_path = path_result.stdout.strip() or name
-
+    for entry in declared_submodules(repo_dir):
         # --local is the .git/config that `submodule update` reads. A non-zero return means
         # this submodule isn't initialized in this clone, so there is no stored URL to drift.
-        local = subprocess.run(
-            ["git", "config", "--local", "--get", f"submodule.{name}.url"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-        )
-        if local.returncode == 0:
-            gitconfig_url = local.stdout.strip()
-            if gitconfig_url != gitmodules_url:
-                drift.append((sub_path, gitmodules_url, gitconfig_url))
-
+        local = git(repo_dir, "config", "--local", "--get", f"submodule.{entry.name}.url")
+        if entry.url is not None and local.returncode == 0 and local.stdout.strip() != entry.url:
+            drift.append((entry.path, entry.url, local.stdout.strip()))
     return drift
 
 

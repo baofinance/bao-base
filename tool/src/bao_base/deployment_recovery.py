@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from bao_base.dependency_folders import UnreadableGitmodules, checked_out, declared_submodules, submodules_at_every_depth
+
 
 class GitFailed(RuntimeError):
     """A git command exited with an error where its answer was needed. The message is what git said."""
@@ -562,27 +564,18 @@ def checkouts_of(parent_repo: Path, parent_commit: str, path: str, checkouts: di
     anything; that is the caller's test.
 
     Lazily, so the URL and the index are reached only when the declared home does not answer - which is
-    almost always - without that being a second policy."""
+    almost always - without that being a second policy.
+
+    A commit whose `.gitmodules` git cannot read names no checkout but the mount path: the file is the commit's
+    history, and a search over many commits goes on past it."""
     yield parent_repo / path
-    named = subprocess.run(
-        ["git", "config", "--blob", f"{parent_commit}:.gitmodules", "--get-regexp", r"\.path$"],
-        cwd=parent_repo,
-        capture_output=True,
-        text=True,
-    )
-    for line in named.stdout.splitlines():
-        key, _, declared_path = line.partition(" ")
-        if declared_path.strip() != path:
-            continue
-        url = subprocess.run(
-            ["git", "config", "--blob", f"{parent_commit}:.gitmodules", "--get", f"{key[: -len('.path')]}.url"],
-            cwd=parent_repo,
-            capture_output=True,
-            text=True,
-        )
-        if url.returncode == 0:
-            yield from checkouts.get(_repository_identity(url.stdout), [])
+    try:
+        declared = declared_submodules(parent_repo, parent_commit)
+    except UnreadableGitmodules:
         return
+    entry = next((entry for entry in declared if entry.path == path), None)
+    if entry is not None and entry.url is not None:
+        yield from checkouts.get(_repository_identity(entry.url), [])
 
 
 def submodules_at(repo_root: Path, commit: str, checkouts: dict) -> dict[str, tuple[str, Path | None]]:
@@ -746,23 +739,12 @@ def checkouts_by_repository(repo_root: Path) -> dict[str, list[Path]]:
     dependencies this tree declares, and never wanders into a build directory or an unrelated clone
     that happens to sit inside it."""
     found: dict[str, list[Path]] = {}
-
-    def visit(repo: Path) -> None:
+    # A folder that is not checked out holds no repository: git there would answer for the one around it.
+    folders = [repo_root / path for path, _, _ in submodules_at_every_depth(repo_root)]
+    for repo in [repo_root, *(folder for folder in folders if checked_out(folder) is not None)]:
         origin = subprocess.run(["git", "remote", "get-url", "origin"], cwd=repo, capture_output=True, text=True)
         if origin.returncode == 0:
             found.setdefault(_repository_identity(origin.stdout), []).append(repo)
-        listing = subprocess.run(
-            ["git", "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        for line in listing.stdout.splitlines():
-            path = line.partition(" ")[2].strip()
-            if path and (repo / path / ".git").exists():
-                visit(repo / path)
-
-    visit(repo_root)
     return found
 
 
