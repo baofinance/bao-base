@@ -391,13 +391,14 @@ def update(repository: Repository, name: str | None, version: str | None) -> int
     """With no name, move every dependency folder to the commit recorded for it, at every depth, top down: the
     cookbook's procedure for after a pull, a merge or a branch switch. Nothing is staged.
 
-    With a name, move that dependency to a version, or with none to the newest commit of the branch it follows,
-    then the folders beneath it to the commits the version records, and stage it: the cookbook's "Move a dependency
-    to a version".
+    With a name, of a dependency folder at any depth, move it to a version, or with none to the newest commit of the
+    branch it follows, then the folders beneath it to the commits the version records, and stage it in the repository
+    that lists it: the cookbook's "Move a dependency to a version".
 
     Each ends by writing the settings: a folder checked out for the first time holds none."""
-    folder = None if name is None else the_dependency(repository, name)
-    refuse_submodule_recurse(repository, repository.folders())
+    folders = repository.folders()
+    folder = None if name is None else the_dependency(repository, name, folders)
+    refuse_submodule_recurse(repository, folders)
     if folder is None:
         walk(repository, repository.root)
         write_the_settings(repository)
@@ -488,21 +489,24 @@ def move_and_stage(repository: Repository, folder: Folder, commit: str, named: s
     return 0
 
 
-def the_dependency(repository: Repository, typed_name: str) -> Folder:
-    """The dependency of this repository that a name typed after a command means: a path read from the folder typed
-    in, or a folder in the repository's `lib/`."""
-    listed = repository.listed(repository.root)
+def the_dependency(repository: Repository, typed_name: str, candidates: list[Folder]) -> Folder:
+    """The dependency folder among `candidates` that a name typed after a command means: a path read from the folder
+    typed in, or a folder in the repository's `lib/`. Where none is meant, the refusal lists the repository's own
+    dependencies."""
     for wanted in (repository.here / typed_name, repository.top / "lib" / typed_name):
-        for folder in listed:
+        for folder in candidates:
             if (repository.here / folder.path).resolve() == wanted.resolve():
                 return folder
+    listed = repository.listed(repository.root)
     named = f"They are: {', '.join(folder.path for folder in listed)}" if listed else "It has none"
     raise Misused(f"git dep: {typed_name} is not a dependency of this repository. {named}")
 
 
 def add(repository: Repository, url: str, name: str | None, branch: str | None, tag: str | None) -> int:
     """Add a dependency, check it out at every depth and stage it, then write the settings: the cookbook's
-    "Add a dependency". It leaves the remappings and the commit to the person."""
+    "Add a dependency". At a tag it follows no branch, and its folder is on none. Otherwise it follows a branch, the
+    one given or the remote's default, and its folder stays on it. The folders beneath are moved as `update` moves
+    them. It leaves the remappings and the commit to the person."""
     # Left out, the name is the one git gives a clone: the last part of the url, without `.git`.
     last_of_the_url = re.split(r"[/:]", url.rstrip("/").removesuffix("/.git").removesuffix(".git"))[-1]
     inside = (last_of_the_url if name is None else name).rstrip("/").removeprefix("lib/")
@@ -526,14 +530,14 @@ def add(repository: Repository, url: str, name: str | None, branch: str | None, 
                 sys.stderr.write(at_the_remote.stderr)
                 raise CommandFailed(at_the_remote.returncode)
     repository.run(*at, "submodule", "add", *(["-b", branch] if branch else []), url, added)
-    # git's add leaves the new folder on a branch, where a folder from a clone is on none. So the new folder is
-    # taken off its branch: by the checkout of the tag, or at the commit it is at.
-    if tag is None:
-        repository.run("-C", path, "switch", "--detach")
-    else:
-        repository.run("-C", path, "checkout", tag)
-    repository.run("-C", path, "submodule", "update", "--init", "--recursive")
-    repository.run(*at, "add", added)
+    if tag is not None:
+        repository.run("-C", path, "checkout", "--detach", tag)
+    elif branch is None:
+        # git's add leaves the new folder on its remote's default branch, which it then follows.
+        default = repository.ask_or_stop("-C", path, "symbolic-ref", "--short", "HEAD")
+        repository.run(*at, "submodule", "set-branch", "--branch", default, "--", added)
+    walk(repository, path)
+    repository.run(*at, "add", ".gitmodules", added)
     write_the_settings(repository)
     print(
         f"{path} is added at {repository.ask('-C', path, 'rev-parse', 'HEAD')[:10]}, and staged. "
@@ -578,7 +582,7 @@ def remove(repository: Repository, name: str) -> int:
     """Remove a dependency: its folder and its entry in .gitmodules, the repository git keeps for it, and the
     lines git leaves in the settings. That is the cookbook's "Remove a dependency", after its look for work
     that only this computer has. It leaves the remappings and the commit to the person."""
-    folder = the_dependency(repository, name)
+    folder = the_dependency(repository, name, repository.listed(repository.root))
     path = folder.path
     refuse_submodule_recurse(repository, repository.folders())
     # Named from the folder typed in, as every command here is typed. git names it from the top folder, and in a
@@ -658,7 +662,7 @@ UPDATE.add_argument(
     "name",
     metavar="<name>",
     nargs="?",
-    help="a dependency, by its folder, or by its name in lib/: it is moved, back or forward, and staged",
+    help="a dependency, by its folder at any depth, or by its name in lib/: it is moved, back or forward, and staged",
 )
 UPDATE.add_argument(
     "version",

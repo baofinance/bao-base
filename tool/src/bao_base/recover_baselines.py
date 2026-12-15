@@ -1222,7 +1222,7 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
             _say_old_names([old for old in old_names(root, recorded, origin, here) if old.tag in others])
             LOGGER.info("  Then run yarn verify-audit --write again")
             if origin is None:
-                LOGGER.info(f"  Once origin can be asked, {here.doctor()} says what to delete there")
+                LOGGER.info("  Once origin can be asked, yarn doctor says what to delete there")
         labels = read_labels(root)
         derived = derived_tags(recorded)
         missing = [tag for tag in derived if tag not in labels]

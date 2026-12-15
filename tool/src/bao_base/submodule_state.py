@@ -24,8 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from bao_base import BAO_BASE, made_here
-from bao_base.forge_config import forge_config
+from bao_base import BAO_BASE
 
 # The repository that is bao-base, by the last segment of its URL: what a project depends on to share our
 # toolchain, and what a copy of it is wherever it is checked out.
@@ -38,7 +37,6 @@ COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 COOKBOOK_MOVE_TO_A_VERSION = "Move a dependency to a version"
 COOKBOOK_SHARED = "A shared dependency, in every place that has it"
 COOKBOOK_LEFT_BEHIND = "A nested folder that a new version no longer uses"
-COOKBOOK_YARN_DEP_CLONE = "A clone that `yarn dep` managed"
 
 
 def git(where: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -250,19 +248,6 @@ def submodules_at_every_depth(repo_root: Path, directory: Path | None = None) ->
             yield from submodules_at_every_depth(repo_root, folder)
 
 
-def locate(repo_root: Path, path: str) -> tuple[Path, Declared] | None:
-    """The submodule at `path`, with the folder whose .gitmodules lists it: this repository for a dependency,
-    a dependency for one of its own submodules. None when no .gitmodules that is checked out lists one there."""
-    return next(
-        (
-            (directory, level)
-            for directory, level in submodule_levels(repo_root, path)
-            if directory / level.path == repo_root / path
-        ),
-        None,
-    )
-
-
 def typed_in(run_in: Path, environment: Mapping[str, str]) -> Path:
     """The folder a command was typed in. yarn runs a script from the folder of the package.json it finds upward from
     where it was typed, and passes that folder as INIT_CWD, so INIT_CWD is it when the command runs in or above it.
@@ -282,19 +267,22 @@ def _superproject(repository: Path) -> Path | None:
 
 @dataclass(frozen=True)
 class Here:
-    """Where the commands a message prints are typed, so that each runs as printed: the folder `typed`, the project
-    acted on, and the `-C` argument that named the project from there, if any. Typed in the project itself, commands
-    name only the folders inside it; under `-C` they carry the way from where they were typed. A file a message
-    names stays named as the project names it."""
+    """Where the commands a message prints are typed, so that each runs as printed: the folder `typed`, and the
+    project acted on. Typed in the project itself, commands name only the folders inside it; typed elsewhere, they
+    carry the way from there, as git's -C does. A file a message names stays named as the project names it."""
 
     typed: Path
     project: Path
-    argument: str | None = None
 
     def git(self, folder: Path) -> str:
         """`git`, run in `folder`, from the folder typed in."""
         located = PurePosixPath(os.path.relpath(folder, self.typed)).as_posix()
         return "git" if located == "." else f"git -C {located}"
+
+    def dep(self, repository: Path, *words: str) -> str:
+        """git dep's command `words`, run in `repository`, from the folder typed in. A path among `words` is read from
+        `repository`, as git reads one after its -C."""
+        return f"{self.git(repository)} dep {' '.join(words)}"
 
     def update(self, repository: Path, path: str | None = None) -> str:
         """git's update of the dependency folders of `repository`, at every depth, from the folder typed in: every
@@ -310,17 +298,6 @@ class Here:
         """`path`, a file of the project, as a command typed in the folder typed in reaches it."""
         return PurePosixPath(os.path.relpath(self.project / path, self.typed)).as_posix()
 
-    def script(self, command: str) -> str:
-        """`command`, one of the project's yarn scripts, run from the folder typed in: as it is when that folder is in
-        the project, since yarn finds the project's package.json from there, and from the project's folder otherwise."""
-        if self.typed.is_relative_to(self.project):
-            return command
-        return f"(cd {PurePosixPath(os.path.relpath(self.project, self.typed)).as_posix()} && {command})"
-
-    def doctor(self) -> str:
-        """`yarn doctor` checking the project again, from the folder typed in."""
-        return "yarn doctor" if self.argument is None else f"yarn doctor -C {self.argument}"
-
 
 def _listing_of(project: Path) -> tuple[Path, Declared] | None:
     """The repository that lists `project` as a submodule, with its entry there, or None when none does."""
@@ -330,78 +307,6 @@ def _listing_of(project: Path) -> tuple[Path, Declared] | None:
     here = project.relative_to(containing).as_posix()
     entry = next((entry for entry in declared_submodules(containing) if entry.path == here), None)
     return (containing, entry) if entry is not None else None
-
-
-@dataclass(frozen=True)
-class RootProject:
-    """The project `-C <argument>` names: its folder, that folder as seen from the folder the command was typed in,
-    and the repository listing it with its entry there - None for the outermost repository, which nothing lists."""
-
-    argument: str
-    folder: Path
-    shown: str
-    declared: tuple[Path, Declared] | None
-    # git's update of the outermost repository, typed where the argument was typed: what checks the project out.
-    checks_out: str
-
-    @property
-    def not_checked_out(self) -> str | None:
-        """Why the project cannot be read, in the words `doctor -C` prints after "Stopped: ", or None when it can.
-        git's update of the outermost repository checks out every folder that is empty, this one among them."""
-        if (self.folder / ".git").exists():
-            return None
-        return f"{self.shown} is not checked out. To check it out: {self.checks_out}"
-
-
-def root_project(argument: str, typed: Path) -> RootProject | str:
-    """The project `-C <argument>`, typed in the folder `typed`, names - or why there is none, in the words
-    `doctor -C` prints after "Stopped: ".
-
-    Two forms, told apart by the libs folder. An argument naming it, or absolute, is a folder path, read from `typed`
-    as git's -C reads one: ../../lib/harbor/lib/bao-base. Any other is a module path, starting at the repository
-    `typed` lies in: each name is a dependency of the module before it, found in that module's libs folder, and .. is
-    the module holding it, so the libs folders between are left out. Typed in lib/harbor, ../harbor/bao-base is
-    lib/harbor/lib/bao-base, as the folder path is.
-
-    Either must lead to a module of the tree of repositories `typed` lies in: the outermost one, or a submodule some
-    .gitmodules in the tree lists. A module path's .. stops at the outermost repository, and a folder path may not
-    lead outside it, so no argument reaches a clone that merely lies nearby."""
-    here = Path(git(typed, "rev-parse", "--show-toplevel").stdout.strip())
-    top = here
-    while (above := _superproject(top)) is not None:
-        top = above
-    checks_out = Here(typed, top).update(top)
-    parts = PurePosixPath(argument).parts
-    if PurePosixPath(argument).is_absolute() or PurePosixPath(forge_config(here)["libs"][0]).as_posix() in parts:
-        folder = Path(os.path.normpath(typed / argument))
-        if not folder.is_relative_to(top):
-            return f"{argument} leads to {folder}, outside {top}."
-    else:
-        folder = here
-        for part in parts:
-            if part == ".":
-                continue
-            # Each step reads the module it stands on - its superproject, or its libs folder and .gitmodules - which an
-            # empty folder does not have.
-            if not (folder / ".git").exists():
-                return (
-                    f"{os.path.relpath(folder, typed)} is not checked out, so {argument} cannot go through it. "
-                    f"To check it out: {checks_out}"
-                )
-            if part == "..":
-                holding = _superproject(folder)
-                if holding is None:
-                    return f"{folder.name} is not a submodule of another repository, so {argument} cannot go above it."
-                folder = holding
-            else:
-                folder = folder / PurePosixPath(forge_config(folder)["libs"][0]) / part
-    shown = os.path.relpath(folder, typed)
-    if folder == top:
-        return RootProject(argument, folder, shown, None, checks_out)
-    declared = locate(top, folder.relative_to(top).as_posix())
-    if declared is None:
-        return f"no .gitmodules file lists a submodule at {shown}."
-    return RootProject(argument, folder, shown, declared, checks_out)
 
 
 @dataclass(frozen=True)
@@ -800,23 +705,38 @@ def repair(
     `keep` is the command that points the repository to the folder's commit, from `keep_command`."""
     project = _project_of(facts)
     here = here or Here(project, project)
-    update = here.update(project, facts.path)
     if found.name == "unreadable":
         # git's update writes the folder's repository its `core.worktree` afresh.
-        return f"{update} (this repairs git's link to the folder)"
+        return f"{here.update(project, facts.path)} (this repairs git's link to the folder)"
     if found.name in ("uninitialised", "behind-record"):
-        # Each is a folder not at the commit the repository points to, and the update checks that out, in
-        # the folder and beneath it. Never `git add` for an older commit: that points the repository
-        # backwards for everyone who pulls.
-        return f"{update} (this checks out the commits {repository} points to)"
+        # Each is a folder not at the commit the repository points to, and git dep's update of the project checks
+        # that out, at every depth. A dependency that is not bao-base's has no alias for git dep, so git dep is typed
+        # for the project. Never `git add` for an older commit: that points the repository backwards for everyone
+        # who pulls.
+        return f"{here.dep(here.project, 'update')} (this checks out the commits {repository} points to)"
     if found.name == "litter-present":
         # Not a version change: the directory outlived the move that stranded it, and clearing it touches
         # no gitlink. git removes nothing here by itself, and what is left can hold work, so the cookbook's
         # procedure looks first.
         return f"remove them as {here.cookbook(COOKBOOK_LEFT_BEHIND)} says"
     if found.name in ("ahead-of-record", "off-record"):
-        # Only the user knows whether the folder's commit was meant, so both directions are named.
-        return keep_or_go_back(project, facts.path, repository, keep, len(facts.unpushed), here)
+        # Only the person knows whether the folder's commit was meant, so both directions are named. git dep's move
+        # back refuses to leave a commit on no branch, no tag and no remote, and names the command that would. It is
+        # typed for the project, which names the folder by its path, at any depth.
+        in_folder = here.git(project / facts.path)
+        from_the_project = PurePosixPath(os.path.relpath(project / facts.path, here.project)).as_posix()
+        go_back = here.dep(here.project, "update", from_the_project, facts.index_gitlink[:10])
+        if facts.unpushed:
+            # Pointing the repository at a commit no remote holds breaks every other clone, so keeping it means
+            # pushing it first.
+            return (
+                f"To keep the folder's version: push it ({in_folder} push), then {keep}. "
+                f"To go back to the version {repository} points to: {go_back}."
+            )
+        return (
+            f"To keep the folder's version: {keep} ({repository} then points to it). "
+            f"To go back to the version {repository} points to: {go_back}."
+        )
     return ""
 
 
@@ -826,98 +746,6 @@ def keep_command(repo_root: Path, path: str, here: Here | None = None) -> str:
     here = here or Here(repo_root, repo_root)
     entry = recorded_entry(repo_root, path)
     return " ".join([here.git(repo_root), "add", path, *([".gitmodules"] if entry.staged != entry.working else [])])
-
-
-def keep_or_go_back(
-    project: Path, path: str, repository: str, keep: str, unpushed: int, here: Here | None = None
-) -> str:
-    """The two ways out for a folder `path` of `project` whose commit is not the one `repository` points to, in plain
-    words: record the folder's version with `keep`, or go back to the recorded one with git's update of that
-    folder, typed where `here` says."""
-    here = here or Here(project, project)
-    in_folder = here.git(project / path)
-    go_back = here.update(project, path)
-    unreached = made_here.unreached_commits(lambda *arguments: git(project / path, *arguments).stdout.strip())
-    if any(how != made_here.NOT_MADE_HERE for _, how in unreached):
-        # git's update moves the folder whatever it holds. A commit the folder made that is on no branch and on no
-        # remote would then be reachable from git's reflog alone, so it is put on a branch first. One the folder
-        # checked out and did not make is a copy: the work is where it was made.
-        go_back = f"first put the folder's commit on a branch ({in_folder} switch -c <branch>), then {go_back}"
-    if unpushed:
-        # Pointing the repository at a commit no remote holds breaks every other clone, so keeping it means
-        # pushing it first.
-        return (
-            f"To keep the folder's version: push it ({in_folder} push), then {keep}. "
-            f"To go back to the version {repository} points to: {go_back}."
-        )
-    return (
-        f"To keep the folder's version: {keep} ({repository} then points to it). "
-        f"To go back to the version {repository} points to: {go_back}."
-    )
-
-
-def branch_lacking(checkout: Path, branch: str | None, at: str | None) -> list[str]:
-    """The commits of the local branch `branch` in `checkout` that `at` lacks, a line each as `dated_log` shows them:
-    what standing the folder on its branch at `at` would take off the branch, so the folder would stay detached. []
-    when there is no branch to follow, no local branch of that name, or no such commit - and when `at` is not in the
-    checkout to compare, which a fetch brings.
-
-    [] too for a branch only git clone has set, while a remote holds each of those commits. git clone makes the
-    remote's default branch at the remote's tip, so every fresh clone, a CI checkout included, has such a branch ahead
-    of an older commit its repository points to. It holds nothing of the developer's, any more than a branch that is
-    not there. The branch's reflog, git's record of each move of it, tells it apart: one entry, the clone's, at the
-    branch's commit. A move that changes the branch adds an entry. A branch with no reflog counts as the developer's."""
-    if branch is None or at is None:
-        return []
-    local = f"refs/heads/{branch}"
-    if git(checkout, "rev-parse", "--verify", "--quiet", local).returncode != 0:
-        return []
-    lacking = dated_log(checkout, local, "--not", at)
-    if not lacking:
-        return []
-    tip = git(checkout, "rev-parse", local).stdout.strip()
-    moves = git(checkout, "log", "--walk-reflogs", "--format=%H %gs", local, "--").stdout.splitlines()
-    only_cloned = len(moves) == 1 and moves[0].startswith(f"{tip} clone: ")
-    only_here = git(checkout, "log", "--oneline", local, "--not", at, "--remotes").stdout.strip()
-    return [] if only_cloned and not only_here else lacking
-
-
-def branch_passed_finding(here: Here, directory: Path, level: Declared, at: str, lacking: list[str], state: str) -> str:
-    """A folder detached, or to be left detached, at `at` while the branch it follows holds `lacking`: the fact, the
-    branch's commits beneath it, then the repair, as doctor prints them. The folder is named
-    as the project `here` acts on names it - "this project" when it is that project - and every command is typed
-    where `here` says. `state` says which of the two it is.
-
-    Both ways out end with the folder on its branch, and neither leaves a commit reachable from nothing but git's
-    reflog: using the branch's version first puts on a branch of its own any commit only the folder's HEAD holds,
-    which switching away would leave behind; taking the branch back to `at` first pushes any of the branch's commits
-    no remote holds, which it takes off the branch."""
-    checkout = directory / level.path
-    path = (
-        "this project"
-        if checkout == here.project
-        else PurePosixPath(os.path.relpath(checkout, here.project)).as_posix()
-    )
-    in_folder = here.git(checkout)
-    use = f"{in_folder} switch {level.branch}, then {here.git(directory)} add {level.path}"
-    only_here = len(git(checkout, "log", "--oneline", "HEAD", "--not", "--branches", "--remotes").stdout.splitlines())
-    if only_here:
-        use = (
-            f"first put the {only_here} commit{'' if only_here == 1 else 's'} only this folder's HEAD holds on a branch "
-            f"of {'its' if only_here == 1 else 'their'} own ({in_folder} branch <name>), then {use}"
-        )
-    take_back = f"{in_folder} switch -C {level.branch} {at[:10]}"
-    if git(checkout, "log", "--oneline", f"refs/heads/{level.branch}", "--not", at, "--remotes").stdout.strip():
-        take_back = f"push its commits first ({in_folder} push origin {level.branch}), then {take_back}"
-    count = len(lacking)
-    return "\n".join(
-        [
-            f"{path}: {state} {dated(at, checkout)}, and its branch {level.branch} has {count} "
-            f"commit{'' if count == 1 else 's'} that {at[:10]} lacks:",
-            *(f"    {line}" for line in lacking),
-            f"  Repair: To use the branch's version: {use}. To take the branch back to {at[:10]}: {take_back}.",
-        ]
-    )
 
 
 def _pointed_back(directory: Path, path: str) -> tuple[str, str] | None:
@@ -944,32 +772,36 @@ def _with_the_project_itself(repo_root: Path, itself: bool) -> list[tuple[str, P
     ]
 
 
-def detached_behind_branch_problems(repo_root: Path, here: Here | None = None, itself: bool = False) -> list[str]:
-    """Each submodule, at every depth, that follows a branch and is detached, at the commit its repository points
-    to, behind that branch; with `itself`, the project too, when a repository lists it. Commands are typed where
-    `here` says, in the project when it says nothing.
+def _updating(repo_root: Path, directory: Path, here: Here) -> str:
+    """git dep's update of every folder, typed where `here` says, that moves a folder `directory` lists: the update of
+    the project when `directory` is in it, and of `directory` when it is the repository that lists the project."""
+    return here.dep(repo_root if directory.is_relative_to(repo_root) else directory, "update")
 
-    git leaves a folder so: `git submodule update`, which the editor's Discard on a submodule also runs, checks out
-    the commit the
-    repository points to and detaches. The build then uses one version while the branch holds another, and a git add
-    there records the older one. A folder on a branch is not one, whichever; nor is one whose branch takes nothing
-    off, or holds nothing but what git clone put there, or one whose parent names no branch, being pinned. One fault is one finding: a folder off the commit its
-    repository points to is the folder check's, and one pointed back is that check's, whose repair also stands it on
-    its branch. Returns one finding each, in the words sync prints."""
+
+def followed_branch_problems(repo_root: Path, here: Here | None = None, itself: bool = False) -> list[str]:
+    """Each submodule folder, at every depth, that follows a branch and is on no branch; with `itself`, the project
+    too, when a repository lists it. Commands are typed where `here` says, in the project when it says nothing.
+
+    git's update leaves a folder so, and a recursive clone and the editor's Discard on a submodule run it. A commit
+    made there goes on no branch. git dep's update puts the folder on its branch, at the commit its repository points
+    to. A folder on any branch is not one, nor is one whose parent names no branch for it. One fault is one finding: a
+    folder off the commit its repository points to is the folder check's, and one pointed back is that check's, and
+    the repair of each is git dep's update too. Returns one finding each."""
     here = here or Here(repo_root, repo_root)
     problems: list[str] = []
-    for _, directory, level in _with_the_project_itself(repo_root, itself):
-        checkout = directory / level.path
-        at = checked_out(checkout)
+    for path, directory, level in _with_the_project_itself(repo_root, itself):
+        folder = directory / level.path
+        at = checked_out(folder)
         if level.branch is None or at is None or at != staged_gitlink(directory, level.path):
             continue
         if _pointed_back(directory, level.path) is not None:
             continue
-        if git(checkout, "symbolic-ref", "--quiet", "HEAD").returncode == 0:
+        if git(folder, "symbolic-ref", "--quiet", "HEAD").returncode == 0:
             continue
-        lacking = branch_lacking(checkout, level.branch, at)
-        if lacking:
-            problems.append(branch_passed_finding(here, directory, level, at, lacking, "is detached at"))
+        problems.append(
+            f"{path}: the folder is on no branch, and follows the branch {level.branch}\n"
+            f"  Repair: {_updating(repo_root, directory, here)}"
+        )
     return problems
 
 
@@ -1004,6 +836,6 @@ def pointed_back_problems(repo_root: Path, here: Here | None = None, itself: boo
             f"{path}: {repository} points it to {dated(added, folder)}, older than {dated(committed, folder)}, which "
             f"{repository}'s last commit points to.\n"
             f"  Repair: To go back to the last commit's version: {git_in} restore --staged {level.path}, then "
-            f"{here.update(directory, level.path)}. If the older version is meant: {git_in} commit."
+            f"{_updating(repo_root, directory, here)}. If the older version is meant: {git_in} commit."
         )
     return problems

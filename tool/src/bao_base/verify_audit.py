@@ -1180,7 +1180,7 @@ def _run(args: list[str]) -> int:
                 lines.extend(f"      {step}" for step in old.steps)
             # Once the tag is deleted here, this check finds nothing to ask origin about. doctor asks on every run.
             if origin is None:
-                lines.append(f"Once origin can be asked, {here.doctor()} says what to delete there")
+                lines.append("Once origin can be asked, yarn doctor says what to delete there")
             LOGGER.error("\n".join(lines))
 
         if found.conflicts:

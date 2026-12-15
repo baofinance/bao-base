@@ -1,6 +1,8 @@
 """`git dep add`: a new dependency, checked out at every depth and staged, with the settings written.
 
-It is the cookbook's "Add a dependency". It leaves the remappings and the commit to the person."""
+It is the cookbook's "Add a dependency". It follows a branch, the one given or the remote's default, and its folder
+stays on it; at a tag, it follows none and its folder is on no branch. It leaves the remappings and the commit to
+the person."""
 
 from __future__ import annotations
 
@@ -21,8 +23,9 @@ from git_dep_world import (
 
 
 def test_add_checks_out_the_dependency_at_every_depth_and_stages_it(ready):
-    # The folder is named from the url. It and the folders beneath it are checked out, the dependency is staged,
-    # and no commit is made. The commands are the cookbook's, in its order.
+    # The folder is named from the url. With neither option it follows the branch git's add leaves it on, the
+    # remote's default: git's set-branch writes that branch line. The folders beneath are checked out one at a time,
+    # as `update` does. The dependency and .gitmodules are staged, and no commit is made.
     project = ready.project
     kit = ready.remote("kit")
     before = head(project)
@@ -40,9 +43,10 @@ def test_add_checks_out_the_dependency_at_every_depth_and_stages_it(ready):
     assert head(project) == before
     assert printed(done)[: -len(WRITING_THE_SETTINGS)] == [
         f"$ git submodule add {kit} lib/kit",
-        "$ git -C lib/kit switch --detach",
-        "$ git -C lib/kit submodule update --init --recursive",
-        "$ git add lib/kit",
+        "$ git submodule set-branch --branch main -- lib/kit",
+        "$ git -C lib/kit submodule update --init --recursive -- lib/bao-base",
+        "$ git -C lib/kit submodule update --init --recursive -- lib/deep",
+        "$ git add .gitmodules lib/kit",
     ]
 
 
@@ -115,26 +119,41 @@ def test_add_with_a_tag_stages_the_tagged_commit(ready):
     assert typed(project, "git config --file .gitmodules --get submodule.lib/kit.branch").returncode == 1
     assert printed(done)[:3] == [
         f"$ git submodule add {kit} lib/kit",
-        "$ git -C lib/kit checkout v1",
-        "$ git -C lib/kit submodule update --init --recursive",
+        "$ git -C lib/kit checkout --detach v1",
+        "$ git -C lib/kit submodule update --init --recursive -- lib/bao-base",
     ]
 
 
-@pytest.mark.parametrize("option", ["", " --branch main"])
-def test_add_leaves_the_new_folder_on_no_branch(ready, option):
-    # git's own add leaves the new folder on a branch, where every folder from a clone is on none. A folder on
-    # a branch is one somebody works in, and `update` leaves it where it is. So the new folder is taken off its
-    # branch, at the same commit.
+@pytest.mark.parametrize(
+    ("option", "on", "follows"),
+    [("", "main", "main"), (" --branch work", "work", "work"), (" --tag v1", None, None)],
+    ids=["neither option", "a branch", "a tag"],
+)
+def test_add_leaves_the_new_folder_on_the_branch_it_follows_or_on_none(ready, option, on, follows):
+    # With neither option, the new dependency follows the remote's default branch. With a branch, that one, which
+    # need not be the default. At a tag, none: the folder is on no branch. Each is where `update` leaves a folder, so
+    # `status` names none of them.
     project = ready.project
+    git(ready.seed("kit"), "push", "-q", "origin", "HEAD:refs/heads/work")
 
     done = typed(project, f"git dep add {ready.remote('kit')}{option}")
 
+    branch_line = typed(project, "git config --file .gitmodules --get submodule.lib/kit.branch").stdout.strip()
     assert done.returncode == 0, done.stderr
-    assert branch(project / "lib" / "kit") is None
-    assert subject(project / "lib" / "kit") == "kit k2"
-    # status names a folder that is not on the branch it follows.
+    assert (branch(project / "lib" / "kit"), branch_line or None) == (on, follows)
     named = [line for line in typed(project, "git dep status").stdout.splitlines() if line.startswith("lib/kit")]
-    assert named == ([] if option == "" else ["lib/kit: on no branch, and follows main"])
+    assert named == []
+
+
+def test_add_puts_a_followed_folder_beneath_the_new_one_on_its_branch(ready):
+    # proj records lib/dep with a branch line. Added as a dependency, its lib/dep is checked out and put on that
+    # branch, as `update` puts a folder; git's own update would leave it on no branch.
+    project = ready.project
+
+    done = typed(project, f"git dep add {ready.remote('proj')} again")
+
+    assert done.returncode == 0, done.stderr
+    assert branch(project / "lib" / "again" / "lib" / "dep") == "main"
 
 
 def test_add_gives_the_new_folders_the_settings_and_the_alias(ready):
@@ -199,13 +218,17 @@ def test_add_stops_before_changing_anything_for_a_branch_or_a_tag_the_remote_doe
     assert not ready.kept("lib/kit").exists()
 
 
-def test_add_takes_a_url_relative_to_this_repositorys_own_remote(ready):
+@pytest.mark.parametrize("option", [" --branch main", ""], ids=["a branch", "neither option"])
+def test_add_takes_a_url_relative_to_this_repositorys_own_remote(ready, option):
     # git reads a url that starts with `../` from the repository's own remote, not from the folder the command
-    # is typed in. The remote is not asked about the branch first for such a url, and git adds it.
+    # is typed in. The remote is not asked about the branch first for such a url, and git adds it. With neither
+    # option, the branch it follows is the one git's add leaves the folder on.
     project = ready.project
 
-    done = typed(project, "git dep add ../kit.git --branch main")
+    done = typed(project, f"git dep add ../kit.git{option}")
 
     assert done.returncode == 0, done.stderr
     assert subject(project / "lib" / "kit") == "kit k2"
     assert git(project, "config", "--file", ".gitmodules", "--get", "submodule.lib/kit.url") == "../kit.git"
+    assert git(project, "config", "--file", ".gitmodules", "--get", "submodule.lib/kit.branch") == "main"
+    assert branch(project / "lib" / "kit") == "main"

@@ -385,6 +385,30 @@ def test_update_typed_inside_a_dependency_moves_the_folder_beneath_it_and_stages
     assert head(project / "lib" / "shared") == own_shared
 
 
+def test_update_moves_a_folder_beneath_a_dependency_named_by_its_path_and_stages_it_there(ready):
+    # Typed in the project, a path names a dependency folder at any depth. lib/tool/lib/deep moves, and lib/tool,
+    # whose repository lists it, stages it. Nothing is staged in the project, and the last line gives lib/tool's
+    # commit.
+    project = ready.project
+    deep = project / "lib" / "tool" / "lib" / "deep"
+    newer = commit(ready.seed("deep"), "deep d3")
+
+    done = typed(project, f"git dep update lib/tool/lib/deep {newer}")
+
+    assert done.returncode == 0, done.stderr
+    assert head(deep) == newer
+    assert git(project / "lib" / "tool", "status", "--porcelain") == "M  lib/deep"
+    assert printed(done)[:3] == [
+        "$ git -C lib/tool/lib/deep fetch --tags",
+        f"$ git -C lib/tool/lib/deep checkout --detach {newer}",
+        "$ git -C lib/tool add lib/deep",
+    ]
+    assert done.stdout.splitlines()[-1] == (
+        f"lib/tool/lib/deep is at {newer[:10]}, and staged. Left to do: git -C lib/tool commit."
+    )
+    assert typed(project, "git diff --cached --quiet").returncode == 0
+
+
 def test_update_stops_for_a_version_the_remote_does_not_have(ready):
     # After the fetch the folder has no tag and no commit of that name: the run says so, and nothing moves.
     project = ready.project

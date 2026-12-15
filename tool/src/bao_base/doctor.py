@@ -17,7 +17,7 @@ from typing import Any, cast
 
 import json5
 
-from bao_base import BAO_BASE, check_approval, columns, log, made_here, workflow_copy
+from bao_base import BAO_BASE, check_approval, columns, log, workflow_copy
 from bao_base.checks import Check, report
 from bao_base.deployment_baselines import (
     RECORD,
@@ -30,7 +30,6 @@ from bao_base.deployment_baselines import (
 from bao_base.forge_config import forge_config
 from bao_base.submodule_state import (
     COOKBOOK_MOVE_TO_A_VERSION,
-    COOKBOOK_YARN_DEP_CLONE,
     Condition,
     Facts,
     Here,
@@ -38,8 +37,9 @@ from bao_base.submodule_state import (
     checked_out,
     condition,
     dated,
+    dated_log,
     declared_submodules,
-    detached_behind_branch_problems,
+    followed_branch_problems,
     git,
     keep_command,
     litter_condition,
@@ -49,7 +49,6 @@ from bao_base.submodule_state import (
     remapping_target,
     remote_holds,
     repair,
-    root_project,
     staged_gitlink,
     stray_clones,
     submodule_levels,
@@ -267,9 +266,9 @@ def submodule_problems(repo_root: Path, remappings: list[str], here: Here | None
                 for remapping in remappings
                 if PurePath(remapping_target(remapping)).is_relative_to(path)
             )
-        # A folder checked out for the first time has none of the three settings, so the repair writes them too:
-        # run once, it leaves nothing to report in the settings check below.
-        lines.append(f"  Repair: {here.update(repo_root)} && {_settings_in_every_folder(repo_root, here)}")
+        # git dep's update checks out every empty folder, at every depth, and writes the settings in each, so it leaves
+        # nothing to report in the settings check below.
+        lines.append(f"  Repair: {here.dep(repo_root, 'update')}")
         versions.insert(0, "\n".join(lines))
     return versions, leftovers
 
@@ -414,8 +413,9 @@ def _dependency_folders(repo_root: Path) -> list[tuple[str, Path]]:
     return [(path, repo_root / path) for path in _in_each_dependency_folder(repo_root, 'echo "$displaypath"')]
 
 
-# The settings every clone holds, in the repository and in each dependency folder. The script that writes them,
-# `git dep setup`, defines them. It has no .py ending, so it is loaded by its path.
+# The settings every clone holds, in the repository and in each dependency folder, and the copies of the script a
+# repository's alias for `git dep` runs. The script that writes them, `git dep setup`, defines them. It has no .py
+# ending, so it is loaded by its path.
 _GIT_DEP = importlib.machinery.SourceFileLoader("git_dep", str(BAO_BASE / "bin" / "git-dep"))
 _git_dep = importlib.util.module_from_spec(
     cast(importlib.machinery.ModuleSpec, importlib.util.spec_from_loader("git_dep", _GIT_DEP))
@@ -424,16 +424,14 @@ _GIT_DEP.exec_module(_git_dep)
 SUBMODULE_SETTINGS: tuple[tuple[str, str], ...] = _git_dep.SETTINGS
 
 
-def _settings_in_every_folder(repo_root: Path, here: Here) -> str:
-    """The cookbook's command that writes the three settings into every dependency folder that is checked out, at
-    every depth, typed where `here` says. A folder checked out for the first time has none of them."""
-    in_every_folder = "; ".join(f"git config {key} {value}" for key, value in SUBMODULE_SETTINGS)
-    return f"{here.git(repo_root)} submodule foreach --quiet --recursive '{in_every_folder}'"
-
-
 def _counted(count: int, singular: str, plural: str) -> str:
     """`count` of a thing, as a person says it: "1 submodule folder", "53 submodule folders"."""
     return f"{count} {singular if count == 1 else plural}"
+
+
+def _and_joined(names: Sequence[str]) -> str:
+    """`names` as a person lists them: "a", "a and b", "a, b and c"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _naming(headline: str, names: Sequence[str], *details: str) -> str:
@@ -452,15 +450,16 @@ def _read_in(what: str, reached: Sequence[str], where: str, repair: str) -> str:
 
 def submodule_setting_problems(repo_root: Path, here: Here | None = None) -> list[str]:
     """The three git settings for dependencies that the cookbook (doc/dependencies.md) gives, judged as the
-    value git uses, in this repository and in every dependency folder that is checked out, at every depth.
-    One set in a config that several folders read, such as the person's own, counts for each of them.
+    value git uses, in this repository and in every dependency folder that is checked out, at every depth; and in
+    each of them that holds a copy of the script `git dep` runs, the alias git finds it through. One set in a config
+    that several folders read, such as the person's own, counts for each of them.
 
-    A setting git reads nowhere is a finding with the command that writes it: for the repository one command
-    a setting, and for the folders the cookbook's one command for every folder, which the folders that lack
-    the same settings share. A setting with another value than the cookbook's is a finding naming the file
-    that gives git that value, and each folder that value reaches. Each finding names its folders a line each."""
+    What git reads nowhere is a finding with the command that writes it: for the repository `yarn setup`, which a
+    clone needs once, and for the folders git dep's setup, which writes them in every folder, and which the folders
+    that lack the same settings share. A setting with another value than the cookbook's is a finding naming the file
+    that gives git that value, and each folder that value reaches. The alias's value is not judged. Each finding
+    names its folders a line each."""
     here = here or Here(repo_root, repo_root)
-    in_project = here.git(repo_root)
     wanted = {key.lower(): (key, value) for key, value in SUBMODULE_SETTINGS}
     pattern = "^(" + "|".join(re.escape(key) for key in wanted) + ")$"
     problems: list[str] = []
@@ -472,10 +471,11 @@ def submodule_setting_problems(repo_root: Path, here: Here | None = None) -> lis
         # git uses the last value it reads.
         in_force = {key: (scope, origin, value) for scope, origin, key, value in _config_entries(checkout, pattern)}
         missing = tuple(written for key, (written, _) in wanted.items() if key not in in_force)
+        if any((checkout / copy).exists() for copy in _git_dep.COPIES) and not _config_entries(checkout, r"^alias\.dep$"):
+            missing = (*missing, "alias.dep")
         if missing and checkout == repo_root:
-            problems.extend(
-                f"{shown}: {written} is not set\n  Repair: {in_project} config {written} {wanted[written.lower()][1]}"
-                for written in missing
+            problems.append(
+                f"{shown}: {_and_joined(missing)} {'is' if len(missing) == 1 else 'are'} not set\n  Repair: yarn setup"
             )
         elif missing:
             lacking.setdefault(missing, []).append(shown)
@@ -488,10 +488,9 @@ def submodule_setting_problems(repo_root: Path, here: Here | None = None) -> lis
             repair = _config_repair(file, written, cookbook_value)
             other_value.setdefault((what, where, repair), []).append(shown)
     for missing, folders in lacking.items():
-        named = missing[0] if len(missing) == 1 else f"{', '.join(missing[:-1])} and {missing[-1]}"
-        headline = f"{named} {'is' if len(missing) == 1 else 'are'} not set in "
+        headline = f"{_and_joined(missing)} {'is' if len(missing) == 1 else 'are'} not set in "
         headline += _counted(len(folders), "submodule folder", "submodule folders")
-        problems.append(_naming(headline, folders, f"  Repair: {_settings_in_every_folder(repo_root, here)}"))
+        problems.append(_naming(headline, folders, f"  Repair: {here.dep(repo_root, 'setup')}"))
     problems.extend(_read_in(what, shown, where, repair) for (what, where, repair), shown in other_value.items())
     return problems
 
@@ -515,73 +514,32 @@ def submodule_recurse_problems(repo_root: Path, here: Here | None = None) -> lis
     return [_read_in(what, shown, where, repair) for (what, where, repair), shown in found.items()]
 
 
-def update_setting_problems(repo_root: Path, here: Here | None = None) -> list[str]:
-    """Each `submodule.<name>.update` that is `none`, in the config of every repository git keeps for this
-    project and for a submodule beneath it, at every depth, whether or not that submodule's folder is checked
-    out. git's update leaves a folder with that setting as it is, in one line that is easy to miss: the folder
-    stays empty, or stays at the commit it has. Every other repair for a folder is that update. The old
-    `yarn dep` wrote the setting for each folder it did not check out. One finding counts the settings by
-    config file, each named as a command typed where `here` says reaches it. Its repair is the cookbook's
-    section, whose one command takes them all out."""
-    here = here or Here(repo_root, repo_root)
-    kept_for_the_project = Path(git(repo_root, "rev-parse", "--absolute-git-dir").stdout.strip())
-    counted: list[tuple[str, int]] = []
-    for kept in _git_dep.kept_repositories(kept_for_the_project):
-        config = kept / "config"
-        listed = git(
-            repo_root,
-            "config",
-            "--file",
-            str(config),
-            "--name-only",
-            "--get-regexp",
-            r"^submodule\..*\.update$",
-            "^none$",
-        )
-        # git's answer for "no key matches" is exit 1 with nothing said. Any other failure is not "none set".
-        if listed.returncode not in (0, 1) or (listed.returncode == 1 and listed.stderr.strip()):
-            raise RuntimeError(f"git config ended with status {listed.returncode} reading {config}: {listed.stderr}")
-        if listed.stdout.strip():
-            shown = PurePath(os.path.relpath(config.resolve(), here.typed.resolve())).as_posix()
-            counted.append((shown, len(listed.stdout.splitlines())))
-    if not counted:
-        return []
-    total = sum(count for _, count in counted)
-    one = total == 1
-    return [
-        "\n".join(
-            [
-                f"{total} git setting{' makes' if one else 's make'} an update skip a submodule folder: "
-                f"{'a' if one else 'each a'} submodule.<name>.update that is none",
-                *(f"  {count} in {shown}" for shown, count in counted),
-                f"  Repair: take {'it' if one else 'them'} out as {here.cookbook(COOKBOOK_YARN_DEP_CLONE)} says",
-            ]
-        )
-    ]
-
-
-def commit_on_no_branch_problems(repo_root: Path, here: Here | None = None) -> list[str]:
-    """Each commit a dependency folder, at every depth, made on no branch and that no branch and no remote has.
-    After a clone or an update a folder is on no branch, and a commit made there is on none. The next update
-    moves the folder and leaves that commit behind, where only `git reflog` finds it. A folder on a branch is not a
-    finding, nor a commit that a remote has, nor one the folder checked out and did not make: the work is where it
-    was made, and the folder's reflog tells that commit from one made in it (made_here.py). Each finding gives both
-    ways out: the commit kept on a branch, or left behind by git's update of that one folder."""
+def unreached_commit_problems(repo_root: Path, here: Here | None = None) -> list[str]:
+    """Each dependency folder, at every depth, at a commit that no branch, no tag and no remote holds, with each such
+    commit the folder holds. A folder that follows no branch is on none after a clone or an update, and a commit made
+    there is on none. So is a commit fetched from another clone and checked out. git dep refuses to move such a
+    folder, since the move would leave those commits for git's reflog alone to find. A folder on a branch is never
+    one: the branch holds its commits. The repair, typed where `here` says, puts them on a branch."""
     here = here or Here(repo_root, repo_root)
     problems: list[str] = []
     for path, directory, level in submodules_at_every_depth(repo_root):
         folder = directory / level.path
-        if checked_out(folder) is None or git(folder, "symbolic-ref", "--quiet", "HEAD").returncode == 0:
+        if checked_out(folder) is None:
             continue
-        for commit, how in made_here.unreached_commits(lambda *arguments: git(folder, *arguments).stdout.strip()):
-            if how == made_here.NOT_MADE_HERE:
-                continue
-            problems.append(
-                f"{path}: {dated(commit, folder)} is on no branch and on no remote, and {how}\n"
-                f"  Repair: To keep it, put it on a branch: {here.git(folder)} switch -c <branch>. "
-                f"To leave it, for git's reflog alone to find: {here.git(directory)} submodule update --init -- "
-                f"{level.path}."
+        unreached = dated_log(folder, "HEAD", "--not", "--branches", "--tags", "--remotes")
+        if not unreached:
+            continue
+        problems.append(
+            "\n".join(
+                [
+                    f"{path}: {_counted(len(unreached), 'commit is', 'commits are')} on no branch, no tag and no "
+                    "remote:",
+                    *(f"    {line}" for line in unreached),
+                    f"  Repair: put {'it' if len(unreached) == 1 else 'them'} on a branch: {here.git(folder)} switch "
+                    "-c <branch>",
+                ]
             )
+        )
     return problems
 
 
@@ -660,18 +618,16 @@ def deployment_tag_problems(repo_root: Path, here: Here | None = None) -> list[s
     except OriginUnanswered as unanswered:
         return [
             f"origin could not be asked for its tags, so none was checked:\n  {unanswered}\n"
-            f"  Repair: reach origin, then run {here.doctor()} again"
+            "  Repair: reach origin, then run yarn doctor again"
         ]
     found = compare_with_origin(repo_root, record, origin)
     problems = [
         f"{tag}: origin does not hold it\n"
-        f"  Repair: {here.script('yarn verify-audit --write')} if this clone lacks it too, then "
-        f"{here.script('yarn verify-audit --push')}"
+        "  Repair: yarn verify-audit --write if this clone lacks it too, then yarn verify-audit --push"
         for tag in found.lacking
     ]
     problems += [
-        f"{tag}: origin holds another copy than this clone's\n"
-        f"  Repair: {here.script('yarn verify-audit --pull --write --push')}"
+        f"{tag}: origin holds another copy than this clone's\n  Repair: yarn verify-audit --pull --write --push"
         for tag in found.differing
     ]
     problems += [
@@ -921,7 +877,7 @@ def foundry_lock_problems(repo_root: Path, here: Here | None = None) -> list[str
     every nested submodule, unbidden. git, which moves the dependencies here, records versions in
     .gitmodules and in the commit this repository points to, and leaves the lock as it was - so a lock names
     versions the dependencies left, and forge reads it as current when told to (`--locked`). Presence is the
-    finding, whatever the lock says; the removal depends on what git knows of it, and git's update follows,
+    finding, whatever the lock says; the removal depends on what git knows of it, and git dep's update follows,
     to put back any folder forge moved. Returns [] when there is none."""
     tracked = (
         subprocess.run(
@@ -931,7 +887,7 @@ def foundry_lock_problems(repo_root: Path, here: Here | None = None) -> list[str
     )
     present = (repo_root / "foundry.lock").is_file()
     here = here or Here(repo_root, repo_root)
-    update = here.update(repo_root)
+    update = here.dep(repo_root, "update")
     if tracked and present:
         return [f"git tracks foundry.lock\n  Repair: {here.git(repo_root)} rm foundry.lock, then {update}"]
     if tracked:
@@ -1834,23 +1790,14 @@ def build_checks(
             submodule_url_drift_problems(repo_root, here),
         ),
         Check(
-            "no git setting makes an update skip a submodule folder",
-            "git submodule update leaves a folder as it is when the setting submodule.<name>.update is none for "
-            "it, and says so in one line that is easy to miss. The folder then stays empty, or stays at the commit "
-            "it has. The old yarn dep wrote that setting for every folder it did not check out. The config of "
-            "every repository git keeps under this one is read, at every depth, whether or not its folder is "
-            "checked out",
-            "the update that the checks below give as a repair does nothing for those folders, and reports no error",
-            update_setting_problems(repo_root, here),
-        ),
-        Check(
             "every submodule folder is checked out, at the commit its repository points to",
             "Every submodule folder is checked out, at every depth, whether or not a remapping reads it: the "
             "files are then in place for every import, now and after a remapping is added. Each folder should "
-            "have the commit that the repository holding it points to. git submodule update checks a folder out "
-            "and moves it to that commit; git add and git commit record the commit a folder has. A folder that "
-            "is checked out for the first time has none of the three git settings for submodules, so the repair "
-            "for an empty folder writes them too. Doctor does not need you to commit first",
+            "have the commit that the repository holding it points to. git dep update checks a folder out "
+            "and moves it to that commit, and refuses a move that would lose a commit; git add and git commit "
+            "record the commit a folder has. A folder that is checked out for the first time has none of the three "
+            "git settings for submodules, and git dep update writes them too. Doctor does not need you to commit "
+            "first",
             "an import that a remapping sends into an empty folder finds no file. Where the commits are "
             "different, you build one version but save another, and everyone who clones the repository gets the "
             "saved one",
@@ -1866,13 +1813,13 @@ def build_checks(
             pointed_back_problems(repo_root, here, itself=True),
         ),
         Check(
-            "no submodule that follows a branch is detached behind it",
-            "git submodule update, which the editor's Discard on a submodule also runs, checks out the commit this "
-            "repository points to and leaves the folder on no branch. A branch that holds newer commits is then "
-            "left behind it",
-            "the build uses one version while the branch holds another, and a git add on that folder records the "
-            "older one",
-            detached_behind_branch_problems(repo_root, here, itself=True),
+            "every submodule folder that follows a branch is on a branch",
+            "A submodule whose entry in .gitmodules names a branch follows it: work in its folder goes on that "
+            "branch, and git dep update moves the folder with it. git submodule update, which a recursive clone and "
+            "the editor's Discard on a submodule also run, checks out the commit this repository points to and leaves "
+            "the folder on no branch. git dep update puts it on its branch, at that commit",
+            "a commit made in the folder goes on no branch, and the branch it follows does not move with the folder",
+            followed_branch_problems(repo_root, here, itself=True),
         ),
         Check(
             "every commit a submodule is pointed to is on a remote",
@@ -1884,24 +1831,26 @@ def build_checks(
             unpublished_commit_problems(repo_root, here),
         ),
         Check(
-            "no submodule folder is at a commit it made that is on no branch and on no remote",
-            "After a clone or an update, a submodule folder is on no branch, and a commit made there is on none. "
-            "The next update moves the folder to the commit this repository points to and leaves that commit "
-            "behind: only git reflog finds it then. A commit the folder checked out and did not make is a copy, "
-            "and its folder's reflog says so. Every folder is read, at every depth",
-            "work committed in a submodule folder is gone from the folder after the next update, and git removes "
-            "it for good when it expires from the reflog",
-            commit_on_no_branch_problems(repo_root, here),
+            "no submodule folder is at a commit on no branch, no tag and no remote",
+            "A submodule folder that follows no branch is on none after a clone or an update, and a commit made there "
+            "is on none. So is a commit fetched from another clone and checked out. git dep refuses to move the "
+            "folder until the commit is on a branch, since the move would leave it for git reflog alone to find. "
+            "Every folder is read, at every depth",
+            "git dep update stops at the folder, and git submodule update moves it anyway and leaves the work behind, "
+            "which git removes for good when it expires from the reflog",
+            unreached_commit_problems(repo_root, here),
         ),
         Check(
-            "this repository and every submodule folder have the three git settings for submodules",
+            "this repository and every submodule folder have the three git settings for submodules, and the alias "
+            "for git dep where they hold the script",
             "push.recurseSubmodules check makes git refuse a push that records a submodule commit no remote has. "
             "diff.submodule log and status.submoduleSummary true show a folder that is at another commit as the "
             "commits between the two. Each submodule folder is a repository with its own config, so each needs "
             "them, at every depth, and a folder checked out after they were written has none. doc/dependencies.md "
-            "in bao-base gives them",
+            "in bao-base gives them. git finds git dep through the alias alias.dep, which yarn setup writes in each "
+            "repository that holds a copy of the script",
             "a push made from a folder without the check can record a commit that only this computer has, and "
-            "every other clone then fails to check that submodule out",
+            "every other clone then fails to check that submodule out. Without the alias, git dep does not run",
             submodule_setting_problems(repo_root, here),
         ),
         Check(
@@ -2096,29 +2045,24 @@ def main() -> None:
         "-C",
         "--root",
         dest="root",
-        metavar="<dependency>",
-        help="check <dependency> as a project of its own, with this repository's copy of doctor, comparing it with "
-        "its own bao-base and checking it against the repository that lists it; named by a module path, "
-        "harbor/bao-base or ../bao-base, or by a folder path naming the libs folder",
+        metavar="<path>",
+        help="check as if typed in <path>, which is read from the folder typed in, as git's -C reads it: the project "
+        "there is checked with this repository's copy of doctor, and the commands printed are for typing there",
     )
     arguments = parser.parse_args()
-    repo_root = Path(
-        subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-    )
     typed = typed_in(Path.cwd(), os.environ)
+    # The project is the repository around the folder doctor runs in, or, under -C, around the folder -C names. As
+    # git does, a folder not checked out is in the repository around it.
+    looked_in = Path.cwd()
     if arguments.root is not None:
-        # The project `-C` names, from the folder the command was typed in. The report that
-        # follows names files as that project names them, so its first line says which project it is; its commands
-        # run from where doctor was typed.
-        found = root_project(arguments.root, typed)
-        if isinstance(found, str):
-            raise log.Failure(found)
-        if found.not_checked_out is not None:
-            raise log.Failure(found.not_checked_out)
-        print(f"in {found.shown}:")
-        repo_root = found.folder
+        typed = looked_in = (typed / arguments.root).resolve()
+        if not typed.is_dir():
+            raise log.Failure(f"-C {arguments.root}: there is no folder {typed}")
+        print(f"Checked as if typed in {arguments.root}: type the commands below there.")
+    top = git(looked_in, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        raise log.Failure(top.stderr.strip())
+    repo_root = Path(top.stdout.strip())
     foundry_remappings, wake_remappings = load_remappings(repo_root)
     report(
         build_checks(
@@ -2126,7 +2070,7 @@ def main() -> None:
             foundry_remappings,
             wake_remappings,
             arguments.unused_files,
-            Here(typed, repo_root, arguments.root),
+            Here(typed, repo_root),
         ),
         verbose=arguments.verbose,
     )

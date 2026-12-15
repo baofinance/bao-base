@@ -1164,12 +1164,10 @@ def old_names(
             )
         deleting_here = []
         if on_here:
-            deleting_here = [here.script("yarn verify-audit --write") if making else f"{git} tag -d {tag}"]
+            deleting_here = ["yarn verify-audit --write" if making else f"{git} tag -d {tag}"]
         deleting_there = []
         if on_there:
-            deleting_there = [
-                here.script("yarn verify-audit --push") if sending else f"{git} push origin --delete refs/tags/{tag}"
-            ]
+            deleting_there = ["yarn verify-audit --push" if sending else f"{git} push origin --delete refs/tags/{tag}"]
         steps = [*deleting_here, *deleting_there] if making and sending else [*deleting_there, *deleting_here]
         found.append(OldName(tag, replacement, said, steps))
     return found

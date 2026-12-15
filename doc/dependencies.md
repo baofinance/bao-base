@@ -92,8 +92,9 @@ been checked out for the first time: after you add a dependency, and after an up
 It changes nothing in the folders that already have them.
 
 **`yarn doctor` checks this.** In the repository and in every folder that is checked out, at every depth, it
-names a folder that lacks one of the three or has another value, each place that sets `submodule.recurse`,
-and a folder whose commit is on no branch and on no remote. Each finding has the command that mends it.
+names a folder that lacks one of the three or has another value, and each place that sets `submodule.recurse`.
+Where a repository or a folder holds a copy of `git dep`, it names a missing alias for it. Each finding has the
+command that mends it: `yarn setup` for the repository, `git dep setup` for the folders.
 
 **As a command:** `git dep setup`. It writes the three settings, and the alias for `git dep`, in the clone
 and in every dependency folder. It moves no folder.
@@ -200,20 +201,21 @@ where `git dep update` leaves it, and is not named for that.
 whether or not a remapping reads the folder, so the files are in place for every import, now and after a
 remapping is added.
 
-- It names the folders that are empty, a line each, with one repair: the update command, then the command
-  that writes the three settings into the folders it checks out, joined by `&&`. A folder that is checked
-  out for the first time has none of them. For each empty folder, it names every remapping that reads it:
-  an import through that remapping finds no file.
+- It names the folders that are empty, a line each, with one repair: `git dep update`, which also writes the
+  settings into the folders it checks out. For each empty folder, it names every remapping that reads it: an
+  import through that remapping finds no file.
 - It names a folder that is at another commit, with the repository that records it and the commands for
-  both ways out.
-- It counts the `update = none` settings by config file. They make the update skip a folder. "A clone that
-  `yarn dep` managed" takes them out.
+  both ways out: `git add` keeps the folder's version, and `git dep update <folder> <commit>`, typed in the
+  project, goes back to the recorded one.
+- It names a folder that is on no branch while its dependency follows a branch. `git dep update` puts it on
+  that branch.
+- It names a folder at commits on no branch, no tag and no remote, with the command that puts them on a
+  branch. `git dep update` does not move such a folder.
 
 ## Add a dependency
 
 ```
 git submodule add -b <branch> <url> lib/<name>
-git -C lib/<name> switch --detach
 git -C lib/<name> submodule update --init --recursive
 git add lib/<name>
 ```
@@ -221,20 +223,23 @@ git add lib/<name>
 Then run the last settings command. Add the dependency's remappings to `foundry.toml` and to `wake.toml`,
 each under a prefix of its own, such as `@<name>/`. Commit.
 
-- `-b <branch>` is for a repository of your own, which follows a branch. It writes a `branch` line in
-  `.gitmodules`. Check the name first: for a branch the remote does not have, git stops only after it has
-  cloned. "What can go wrong" has the way out.
-- `git submodule add` leaves the new folder on a branch, where every folder from a clone is on none. The
-  second command takes it off, at the same commit.
-- For a library at a release tag, leave `-b <branch>` out, and type `git -C lib/<name> checkout <tag>` in
-  place of the second command. That also leaves the folder on no branch.
-- The third command is typed for the folder itself, with `-C`. After the checkout of a tag,
+- `-b <branch>` makes the dependency follow that branch. It writes a `branch` line in `.gitmodules`, and leaves
+  the new folder on the branch. `git ls-remote --symref <url> HEAD` names the remote's default branch. Check
+  the name first: for a branch the remote does not have, git stops only after it has cloned. "What can go
+  wrong" has the way out.
+- For a library at a release tag, leave `-b <branch>` out, and type `git -C lib/<name> checkout --detach <tag>`
+  before the second command. That leaves the folder on no branch, as a dependency that follows none.
+- The second command is typed for the folder itself, with `-C`. After the checkout of a tag,
   `git submodule update` typed for the repository puts the folder back at the commit that
-  `git submodule add` chose.
+  `git submodule add` chose. It leaves a folder beneath that follows a branch on no branch: `git dep update`
+  puts it on its branch.
 
 **As a command:** `git dep add <url> [<name>] [--branch <branch> | --tag <tag>]`. It runs the commands above,
-then writes the settings. It differs from them in three ways:
+then writes the settings. It differs from them in these ways:
 
+- With neither `--branch` nor `--tag`, it follows the remote's default branch. git's add leaves the folder on
+  that branch, and `git submodule set-branch` writes its `branch` line.
+- It moves the folders beneath as `git dep update` does: one that follows a branch is put on it.
 - Left out, `<name>` is the last part of the url, without `.git`.
 - It asks the remote for the branch or the tag before it changes anything, and stops when the remote has none
   of that name. It does not ask about a url that starts with `./` or `../`: git reads such a url from the
@@ -358,6 +363,9 @@ these ways:
   newest commit of its remote's default branch. Otherwise its version is `origin/<branch>`, `<branch>` from
   that line.
 - It stages `lib/<name>`.
+- **It moves a folder at any depth.** `<name>` can be the path of a folder beneath a dependency, such as
+  `lib/harbor/lib/bao-base`. It is then staged in the dependency whose `.gitmodules` lists it, and the last
+  line names the commit left to do there.
 - Its last line says whether a commit is left to you.
 
 **For a commit that only this computer has, as a command:** type `git dep push <folder>` in the other clone,
@@ -559,28 +567,3 @@ local deployment tag with the remote's tag of the same name, which `git fetch --
 | A merge stops with `Failed to merge submodule lib/<name> (commits don't follow merge-base)`, although one commit follows the other | Seen once on git 2.43, where the folder's repository held commit-graph files. What sets it off is not known | `git -c core.commitGraph=false merge <branch>` merged it |
 | A branch switch discarded an edit inside `lib/` | `submodule.recurse` is set to `true` on this computer | Take the setting out. `git config --show-scope --show-origin --get-regexp '^(push\.recursesubmodules\|submodule\.recurse)$'` lists each file that sets it or the push check, in the order git reads them |
 | A dependency folder is on no branch, or a dependency's old commit is staged, after a click in VS Code | On a submodule entry, the Source Control panel's Discard Changes runs `git submodule update -- <path>` and Stage Changes runs `git add -A -- <path>`. Its Git output log lists each command it ran | Put the folder back on its branch with `git -C lib/<name> switch <branch>`; unstage with `git restore --staged lib/<name>` |
-
-## A clone that `yarn dep` managed
-
-`yarn dep` is gone from bao-base. It checked out only the folders the build reads, and wrote an
-`update = none` setting for each of the others. git skips those folders: the update command prints
-`Skipping submodule` and leaves them empty.
-
-An older bao-base, such as the copy inside a dependency, still has `yarn dep`. Do not run it in a clone set
-up as this page describes: its `sync` leaves only the folders the build reads checked out.
-
-`yarn doctor` counts these settings by config file. `git dep update` stops at the first folder they leave
-empty.
-
-Take the settings out, once. Type the command in the top folder of the clone, and it reaches every
-repository in the clone. Type it in a dependency's folder, and it reaches the settings that doctor typed
-there counts: those of that dependency and of every one beneath it.
-
-```
-find "$(git rev-parse --absolute-git-dir)" -name config -type f | while read -r f; do git config --file "$f" --name-only --get-regexp '^submodule\..*\.update$' '^none$' | while read -r key; do git config --file "$f" --unset "$key"; done; done
-```
-
-In a dependency's folder, `.git` is a file that names the folder where git keeps that repository.
-`git rev-parse --absolute-git-dir` gives that folder, wherever the command is typed.
-
-Then follow "After a pull, a merge or a branch switch", and write the settings.

@@ -32,6 +32,28 @@ def _init_repo(path: pathlib.Path) -> pathlib.Path:
     return path
 
 
+# What a person's clone has and the test repositories lack, given by the environment so that a command runs as
+# printed: the file transport, for the local repositories that stand for remotes, and the alias git finds `git dep`
+# through, which `yarn setup` writes into a clone that holds the script.
+_AS_IN_A_CLONE = {
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "protocol.file.allow",
+    "GIT_CONFIG_VALUE_0": "always",
+    "GIT_CONFIG_KEY_1": "alias.dep",
+    "GIT_CONFIG_VALUE_1": f"!{BAO_BASE / 'bin' / 'git-dep'}",
+}
+
+
+def _run_as_typed(where: pathlib.Path, command: str) -> subprocess.CompletedProcess[str]:
+    """`command` run as a person types it in `where`. yarn runs a script of a project through bao-base's `run`, and the
+    test repositories have no package.json, so `yarn <script>` runs as `run <script>`."""
+    if command.startswith("yarn "):
+        command = f"{BAO_BASE / 'run'} {command.removeprefix('yarn ')}"
+    return subprocess.run(
+        command, shell=True, cwd=where, capture_output=True, text=True, env={**os.environ, **_AS_IN_A_CLONE}
+    )
+
+
 # The commit times doctor shows, as git formats them in UTC: a second route to the same text.
 _IN_UTC = {**os.environ, "TZ": "UTC"}
 
@@ -592,41 +614,31 @@ def test_submodule_problems_says_nothing_when_every_claim_agrees(tmp_path):
     assert doctor.submodule_problems(host, []) == ([], [])
 
 
-def test_a_folder_holding_unpushed_commits_is_repaired_by_pushing_or_going_back(tmp_path):
+def test_a_folder_holding_unpushed_commits_is_kept_by_pushing_and_not_moved_back_past_them(tmp_path):
     # Making the repository point to a commit no remote holds breaks every other clone - the fault that
-    # started this work. So keeping the folder's version means pushing it first. Going back is git's update
-    # of the folder: the commit is on a branch, which keeps it.
+    # started this work. So keeping the folder's version means pushing it first. Going back is git dep's move to
+    # the commit the repository points to, which takes the folder's branch back. Only that branch holds the commit,
+    # so typed as printed it stops, and the folder stays where it is.
     sub = _init_repo(tmp_path / "sub")
     (sub / "a.txt").write_text("a")
     _git(sub, "add", ".")
     _git(sub, "commit", "-qm", "content")
     host = _init_repo(tmp_path / "host")
-    _submodule_at(host, sub)
+    recorded = _submodule_at(host, sub)
     (host / "lib" / "sub" / "a.txt").write_text("only here\n")
     _git(host / "lib" / "sub", "commit", "-qam", "only here")
+    mine = _head(host / "lib" / "sub")
 
     problems, _ = doctor.submodule_problems(host, [])
 
     repair = next(line for line in problems[0].splitlines() if "Repair:" in line)
     assert "To keep the folder's version: push it (git -C lib/sub push), then git add lib/sub." in repair, repair
-    going_back = "git submodule update --init --recursive -- lib/sub"
+    going_back = f"git dep update lib/sub {recorded[:10]}"
     assert f"To go back to the version host points to: {going_back}." in repair, repair
-    # Typed as printed, going back leaves nothing to report, and the commit is still on its branch.
-    branch = subprocess.run(
-        ["git", "-C", str(host / "lib" / "sub"), "symbolic-ref", "--short", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    subprocess.run(going_back, shell=True, cwd=host, check=True, capture_output=True)
-    assert doctor.submodule_problems(host, []) == ([], [])
-    kept = subprocess.run(
-        ["git", "-C", str(host / "lib" / "sub"), "log", "-1", "--format=%s", branch],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert kept == "only here"
+    stopped = _run_as_typed(host, going_back)
+    assert stopped.returncode == 1, stopped.stdout + stopped.stderr
+    assert mine[:10] in stopped.stderr, stopped.stderr
+    assert _head(host / "lib" / "sub") == mine
 
 
 def test_submodule_problems_reports_one_finding_carrying_its_own_repair(tmp_path):
@@ -656,10 +668,10 @@ def test_submodule_problems_reports_one_finding_carrying_its_own_repair(tmp_path
     assert f"{_shown(host / 'lib' / 'sub', recorded)}  host points to" in problems[0], problems[0]
     assert (
         "Repair: To keep the folder's version: git add lib/sub (host then points to it). "
-        "To go back to the version host points to: git submodule update --init --recursive -- lib/sub."
+        f"To go back to the version host points to: git dep update lib/sub {recorded[:10]}."
     ) in problems[0], problems[0]
     # Typed as printed, keeping it leaves nothing to report.
-    subprocess.run("git add lib/sub", shell=True, cwd=host, check=True, capture_output=True)
+    _typed(host, "git add lib/sub")
     assert doctor.submodule_problems(host, []) == ([], [])
 
 
@@ -742,7 +754,8 @@ def test_every_folder_at_its_recorded_commit_at_every_depth_is_no_finding(tmp_pa
 )
 def test_a_nested_folder_at_another_commit_is_a_finding_whatever_the_remappings(tmp_path, remappings):
     # Every folder is judged, at every depth, in the repository that points to it. lib/dep points to
-    # lib/child's commit, so the finding names lib/dep, and its commands reach lib/dep from the top.
+    # lib/child's commit, so the finding names lib/dep. Keeping the folder's version is git's add, typed in lib/dep
+    # from the top. Going back is git dep's move, typed in the project, which names the folder by its path.
     host = _nest(tmp_path)
     child = host / "lib" / "dep" / "lib" / "child"
     recorded = _head(child)
@@ -759,17 +772,17 @@ def test_a_nested_folder_at_another_commit_is_a_finding_whatever_the_remappings(
     assert f"{_shown(child, recorded)}  lib/dep points to" in finding, finding
     assert finding.splitlines()[-1] == (
         "  Repair: To keep the folder's version: git -C lib/dep add lib/child (lib/dep then points to it). "
-        "To go back to the version lib/dep points to: "
-        "git -C lib/dep submodule update --init --recursive -- lib/child."
+        f"To go back to the version lib/dep points to: git dep update lib/dep/lib/child {recorded[:10]}."
     ), finding
     # Typed as printed, keeping it leaves nothing to report.
-    subprocess.run("git -C lib/dep add lib/child", shell=True, cwd=host, check=True, capture_output=True)
+    _typed(host, "git -C lib/dep add lib/child")
     assert doctor.submodule_problems(host, remappings) == ([], [])
 
 
 def test_a_folder_three_levels_down_at_another_commit_is_a_finding(tmp_path):
     host = _three_deep(tmp_path)
     grandchild = host / "lib" / "dep" / "lib" / "child" / "lib" / "grandchild"
+    recorded = _head(grandchild)
     _moved_to_a_commit_its_remote_has(grandchild, tmp_path / "remotes" / "grandchild")
 
     problems, _ = doctor.submodule_problems(host, [])
@@ -778,18 +791,30 @@ def test_a_folder_three_levels_down_at_another_commit_is_a_finding(tmp_path):
     assert finding.splitlines()[0] == (
         "lib/dep/lib/child/lib/grandchild: the folder has a newer commit than the one lib/dep/lib/child points to"
     ), finding
-    going_back = "git -C lib/dep/lib/child submodule update --init --recursive -- lib/grandchild"
+    going_back = f"git dep update lib/dep/lib/child/lib/grandchild {recorded[:10]}"
     assert f"To go back to the version lib/dep/lib/child points to: {going_back}." in finding, finding
     # Typed as printed, going back leaves nothing to report.
-    subprocess.run(going_back, shell=True, cwd=host, check=True, capture_output=True)
+    _typed(host, going_back)
     assert doctor.submodule_problems(host, []) == ([], [])
 
 
-def _file_transport_allowed(monkeypatch) -> None:
-    """Let a command typed as printed fetch from the local repositories that stand for remotes."""
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+def test_a_nested_folder_behind_its_record_is_updated_by_git_dep_typed_in_the_project(tmp_path):
+    # lib/dep points to a newer commit of lib/child than the folder has. The repair is git dep's update, typed in the
+    # project: a dependency that is not bao-base's has no alias for git dep. Typed as printed, it checks the newer
+    # commit out, and nothing is left to report.
+    host = _nest(tmp_path)
+    child = host / "lib" / "dep" / "lib" / "child"
+    older = _head(child)
+    newer = _moved_to_a_commit_its_remote_has(child, tmp_path / "remotes" / "child")
+    _git(host / "lib" / "dep", "add", "lib/child")
+    _git(child, "checkout", "-q", "--detach", older)
+
+    (finding,), _ = doctor.submodule_problems(host, [])
+
+    assert _the_repair(finding) == "git dep update (this checks out the commits lib/dep points to)", finding
+    _typed(host, _steps(_the_repair(finding))[0])
+    assert _head(child) == newer
+    assert doctor.submodule_problems(host, []) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -800,11 +825,10 @@ def _file_transport_allowed(monkeypatch) -> None:
     ],
     ids=["one, the repository's own", "two, one of them nested"],
 )
-def test_folders_not_checked_out_share_one_finding_and_one_repair(tmp_path, monkeypatch, emptied, counted):
-    # An empty folder is a finding at every depth, with or without a remapping. One update, typed in the
-    # repository, checks every one of them out, and a folder checked out for the first time has none of the
-    # three git settings, so the repair is the update and the cookbook's command that writes them. The folders
-    # share one finding and that one repair.
+def test_folders_not_checked_out_share_one_finding_and_one_repair(tmp_path, emptied, counted):
+    # An empty folder is a finding at every depth, with or without a remapping. git dep's update, typed in the
+    # repository, checks every one of them out, and writes the three git settings, which a folder checked out for
+    # the first time has none of. The folders share one finding and that one repair.
     host = _nest(tmp_path)
     for parent, path in emptied:
         _git(host / parent, "submodule", "deinit", "-q", "-f", path)
@@ -817,17 +841,16 @@ def test_folders_not_checked_out_share_one_finding_and_one_repair(tmp_path, monk
             [
                 f"Nothing is checked out in {counted}:",
                 *(f"  {(pathlib.PurePosixPath(parent) / path).as_posix()}" for parent, path in emptied),
-                f"  Repair: git submodule update --init --recursive && {_IN_EVERY_FOLDER}",
+                "  Repair: git dep update",
             ]
         )
     ]
     # Typed as printed, the repair leaves nothing to report.
-    _file_transport_allowed(monkeypatch)
     _repaired(host, problems[0])
     assert doctor.submodule_problems(host, []) == ([], [])
 
 
-def test_the_repair_for_empty_folders_leaves_no_finding_for_their_settings(tmp_path, monkeypatch, isolated):
+def test_the_repair_for_empty_folders_leaves_no_finding_for_their_settings(tmp_path, isolated):
     # A clone made without --recurse-submodules has every folder empty, and the three settings in the clone
     # only, as the cookbook's first commands leave them. The folders the update checks out are new
     # repositories, with no settings. Typed as printed, the repair leaves nothing to report in the folder
@@ -840,7 +863,6 @@ def test_the_repair_for_empty_folders_leaves_no_finding_for_their_settings(tmp_p
     (finding,), _ = doctor.submodule_problems(clone, [])
     assert doctor.submodule_setting_problems(clone) == [], "no folder is checked out, so none lacks a setting"
 
-    _file_transport_allowed(monkeypatch)
     _repaired(clone, finding)
 
     assert doctor.submodule_problems(clone, []) == ([], [])
@@ -1046,10 +1068,9 @@ def test_a_dependency_pointed_back_fails_doctor_naming_both_ways_out(tmp_path):
         f"lib/sub: host points it to {_shown(sub, older)}, older than {_shown(sub, newer)}, which host's last commit "
         "points to.\n"
         "  Repair: To go back to the last commit's version: git restore --staged lib/sub, then "
-        "git submodule update --init --recursive -- lib/sub. If the older version is meant: git commit."
+        "git dep update. If the older version is meant: git commit."
     ]
     assert found[_FOLDER_CHECK] == []
-    assert found[_DETACHED] == [], "one fault, one finding: the detached folder follows from what is added"
 
 
 def test_two_dependencies_pointed_back_are_each_reported(tmp_path):
@@ -1068,284 +1089,191 @@ def test_two_dependencies_pointed_back_are_each_reported(tmp_path):
 
 
 def test_a_nested_folder_pointed_back_is_judged_in_the_dependency_that_points_to_it(tmp_path):
-    # lib/dep points its lib/child back. Every folder is judged, at every depth, so it is reported, with the
-    # commands run in lib/dep.
+    # lib/dep points its lib/child back. Every folder is judged, at every depth, so it is reported, with git's
+    # commands run in lib/dep. git dep's update, typed in the project, moves the folders at every depth. Typed as
+    # printed, going back leaves nothing to report.
     host = _nest(tmp_path)
     older, newer = _point_back(host / "lib" / "dep", "lib/child")
 
     child = host / "lib" / "dep" / "lib" / "child"
-    assert doctor.pointed_back_problems(host) == [
+    (finding,) = doctor.pointed_back_problems(host)
+    assert finding == (
         f"lib/dep/lib/child: lib/dep points it to {_shown(child, older)}, older than {_shown(child, newer)}, which "
         "lib/dep's last commit points to.\n"
         "  Repair: To go back to the last commit's version: git -C lib/dep restore --staged lib/child, then "
-        "git -C lib/dep submodule update --init --recursive -- lib/child. "
-        "If the older version is meant: git -C lib/dep commit."
-    ]
+        "git dep update. If the older version is meant: git -C lib/dep commit."
+    )
+    for step in _way_out(_the_repair(finding), "To go back to the last commit's version"):
+        _typed(host, step)
+    assert doctor.pointed_back_problems(host) == []
+    assert _head(child) == newer
 
 
-# ── no submodule that follows a branch is detached behind it ──────────────────────────────────────────────
+# ── every submodule folder that follows a branch is on a branch ───────────────────────────────────────────────
 #
-# git submodule update, which the editor's Discard also runs, leaves a folder on no branch at the commit its
-# repository points to. One that follows a branch, left at a commit its branch has passed, builds the older version,
-# and a git add there records the older commit. Doctor reports it.
+# A dependency whose entry in .gitmodules names a branch follows it: work in its folder goes on that branch, and git
+# dep's update moves the folder with it. git's update, which a fresh clone and the editor's Discard on a submodule also
+# run, leaves the folder on no branch, where a commit made goes on none. Doctor reports such a folder, and git dep's
+# update puts it on its branch.
 
-_DETACHED = "no submodule that follows a branch is detached behind it"
+_ON_ITS_BRANCH = "every submodule folder that follows a branch is on a branch"
+
+
+def _branch_of(folder: pathlib.Path) -> str:
+    """The branch `folder` is on, or "" when it is on none."""
+    return subprocess.run(
+        ["git", "-C", str(folder), "branch", "--show-current"], check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def _follows_its_branch(repository: pathlib.Path, path: str) -> str:
     """`.gitmodules` in `repository` says `path` follows the branch its folder is on, which it returns."""
-    branch = subprocess.run(
-        ["git", "-C", str(repository / path), "branch", "--show-current"], check=True, capture_output=True, text=True
-    ).stdout.strip()
+    branch = _branch_of(repository / path)
     _git(repository, "config", "-f", ".gitmodules", f"submodule.{path}.branch", branch)
     return branch
 
 
-def _detached_behind(folder: pathlib.Path) -> str:
-    """`folder`'s branch moved one commit on, on this computer only, and the folder detached where it was, as the
-    editor's Discard leaves it. Returns that commit."""
-    at = _head(folder)
-    commit_in(folder, "ahead")
-    _git(folder, "checkout", "-q", "--detach", at)
-    return at
+def _on_no_branch_finding(path: str, branch: str, update: str = "git dep update") -> str:
+    """The finding for the folder `path`, on no branch while it follows `branch`, with `update`, the repair."""
+    return f"{path}: the folder is on no branch, and follows the branch {branch}\n  Repair: {update}"
 
 
-def _detached_finding(path: str, branch: str, at: str, folder: pathlib.Path, add: str, git_in: str = "") -> str:
-    """The finding for `path` detached at `at` while its branch holds one commit more, on this computer only; `git_in`
-    is how its own git commands reach it, when not by `path`."""
-    (lacking,) = _shown_log(folder, f"refs/heads/{branch}", "--not", at)
-    git_in = git_in or f"git -C {path}"
-    return (
-        f"{path}: is detached at {_shown(folder, at)}, and its branch {branch} has 1 commit that {at[:10]} lacks:\n"
-        f"    {lacking}\n"
-        f"  Repair: To use the branch's version: {git_in} switch {branch}, then {add}. To take the branch back to "
-        f"{at[:10]}: push its commits first ({git_in} push origin {branch}), then {git_in} switch -C {branch} "
-        f"{at[:10]}."
-    )
-
-
-def test_no_submodule_detached_behind_its_branch_passes(tmp_path):
+def test_a_folder_that_follows_a_branch_and_is_on_no_branch_is_reported(tmp_path):
+    # lib/sub follows its branch, and is on no branch at the commit host points to, as git's update leaves it. The
+    # folder check passes, so this check is what sees it. Typed as printed, git dep's update puts the folder on its
+    # branch at that commit, and nothing is left to report.
     host = _host_with_a_dependency(tmp_path)
-    _follows_its_branch(host, "lib/sub")
-
-    assert _found(host)[_DETACHED] == []
-
-
-def test_a_dependency_detached_behind_its_branch_fails_doctor_naming_both_ways_out(tmp_path):
-    # The folder check passes - the folder has the commit host points to - so this check is what sees it. The
-    # branch's commit is on no remote, so taking the branch back pushes it first.
-    host = _host_with_a_dependency(tmp_path)
+    folder = host / "lib" / "sub"
     branch = _follows_its_branch(host, "lib/sub")
-    at = _detached_behind(host / "lib" / "sub")
+    at = _head(folder)
+    _git(folder, "switch", "-q", "--detach")
 
     found = _found(host)
 
-    assert found[_DETACHED] == [_detached_finding("lib/sub", branch, at, host / "lib" / "sub", "git add lib/sub")]
+    assert found[_ON_ITS_BRANCH] == [_on_no_branch_finding("lib/sub", branch)]
     assert found[_FOLDER_CHECK] == []
+    _repaired(host, found[_ON_ITS_BRANCH][0])
+    assert _found(host)[_ON_ITS_BRANCH] == []
+    assert (_branch_of(folder), _head(folder)) == (branch, at)
 
 
-def test_a_folder_detached_where_its_branch_takes_nothing_off_is_not_reported(tmp_path):
-    # Detached at its branch's own commit: sync stands it on the branch and nothing comes off.
+def test_a_folder_on_the_branch_it_follows_or_on_another_passes(tmp_path):
+    # On its branch is where git dep's update leaves it. On a branch of its own is work in the folder, on a branch.
     host = _host_with_a_dependency(tmp_path)
     _follows_its_branch(host, "lib/sub")
-    _git(host / "lib" / "sub", "checkout", "-q", "--detach")
 
-    assert _found(host)[_DETACHED] == []
+    on_its_branch = _found(host)[_ON_ITS_BRANCH]
+    _git(host / "lib" / "sub", "switch", "-q", "-c", "feature")
+    on_another = _found(host)[_ON_ITS_BRANCH]
+
+    assert (on_its_branch, on_another) == ([], [])
 
 
-def test_a_fresh_clone_detached_behind_a_branch_only_git_clone_has_set_is_not_reported(tmp_path):
-    # A recursive clone made after the dependency's remote moved on: git clone made the branch at the remote's tip,
-    # and the checkout detached at the commit host points to. Nothing on the branch is the developer's, and sync
-    # stands the folder on it at that commit without asking.
+def test_a_folder_that_follows_no_branch_on_no_branch_passes(tmp_path):
+    # .gitmodules names no branch for lib/sub: on no branch is where git dep's update leaves it.
     host = _host_with_a_dependency(tmp_path)
-    branch = _follows_its_branch(host, "lib/sub")
-    _git(host, "commit", "-qam", "lib/sub follows its branch")
-    commit_in(tmp_path / "sub", "moved on")
-    fresh = tmp_path / "fresh"
-    _git(tmp_path, "-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", str(host), str(fresh))
-    folder = fresh / "lib" / "sub"
-    assert len(_shown_log(folder, f"refs/heads/{branch}", "--not", "HEAD")) == 1, "the branch is one commit ahead"
+    _git(host / "lib" / "sub", "switch", "-q", "--detach")
 
-    assert _found(fresh)[_DETACHED] == []
+    assert _found(host)[_ON_ITS_BRANCH] == []
 
 
-def test_a_pinned_folder_or_one_on_another_branch_is_not_reported(tmp_path):
-    # A dependency .gitmodules names no branch for is pinned, and detached by nature; one on a branch of its own is
-    # not detached, whatever the branch it follows holds.
-    host = _host_with_a_dependency(tmp_path)
-    folder = host / "lib" / "sub"
-    branch = subprocess.run(
-        ["git", "-C", str(folder), "branch", "--show-current"], check=True, capture_output=True, text=True
-    ).stdout.strip()
-    at = _detached_behind(folder)
-
-    pinned = _found(host)[_DETACHED]
-    _git(host, "config", "-f", ".gitmodules", "submodule.lib/sub.branch", branch)
-    _git(folder, "checkout", "-q", "-b", "feature", at)
-    elsewhere = _found(host)[_DETACHED]
-
-    assert pinned == []
-    assert elsewhere == []
-
-
-def test_two_dependencies_detached_behind_their_branches_are_each_reported(tmp_path):
-    host = _host_with_a_dependency(tmp_path)
-    other = _init_repo(tmp_path / "other")
-    (other / "a.txt").write_text("a")
-    _git(other, "add", ".")
-    _git(other, "commit", "-qm", "content")
-    _submodule_at(host, other, "lib/other")
-    for path in ("lib/sub", "lib/other"):
-        _follows_its_branch(host, path)
-        _detached_behind(host / path)
-
-    found = _found(host)[_DETACHED]
-
-    assert [problem.partition(":")[0] for problem in found] == ["lib/sub", "lib/other"], found
-
-
-def test_a_nested_folder_detached_behind_its_branch_is_added_in_its_dependency(tmp_path):
-    # lib/dep says lib/child follows main. Every folder is judged, at every depth: the way to use the branch's
-    # version adds it in lib/dep.
+def test_a_nested_folder_that_follows_a_branch_and_is_on_no_branch_is_reported(tmp_path):
+    # lib/dep's .gitmodules says lib/child follows its remote's branch, and lib/child is on no branch, as git's
+    # update leaves it. Every folder is judged, at every depth. git dep's update, typed in the project, puts the
+    # folder on its branch.
     host = _nest(tmp_path)
     child = host / "lib" / "dep" / "lib" / "child"
-    _git(child, "checkout", "-q", "-B", "main")
-    _follows_its_branch(host / "lib" / "dep", "lib/child")
-    at = _detached_behind(child)
+    branch = _branch_of(tmp_path / "remotes" / "child")
+    _git(host / "lib" / "dep", "config", "-f", ".gitmodules", "submodule.lib/child.branch", branch)
 
-    assert doctor.detached_behind_branch_problems(host) == [
-        _detached_finding("lib/dep/lib/child", "main", at, child, "git -C lib/dep add lib/child")
-    ]
+    (finding,) = doctor.followed_branch_problems(host)
+
+    assert finding == _on_no_branch_finding("lib/dep/lib/child", branch)
+    _repaired(host, finding)
+    assert doctor.followed_branch_problems(host) == []
+    assert _branch_of(child) == branch
 
 
-def test_a_folder_off_the_commit_its_repository_points_to_is_not_also_reported_detached(tmp_path):
-    # Behind its record, the folder check reports it and sync moves it on; whether its branch takes anything off is
-    # judged at the commit sync puts it at, not at the one it has.
+def test_the_project_itself_on_no_branch_is_reported_when_its_parent_names_a_branch(tmp_path):
+    # Typed in lib/dep, the project is a folder that host lists, and host says it follows its branch: the case of
+    # harbor-yield's lib/bao-base, 2026-12-15. The repair is git dep's update of host, typed in lib/dep, and typed as
+    # printed it puts the project on its branch.
+    host = _main_folder_with_a_dependency(tmp_path)
+    dep = host / "lib" / "dep"
+    branch = _follows_its_branch(host, "lib/dep")
+    _git(dep, "switch", "-q", "--detach")
+    here = doctor.Here(dep, dep)
+
+    (finding,) = doctor.followed_branch_problems(dep, here, itself=True)
+
+    assert finding == _on_no_branch_finding("this project", branch, "git -C ../.. dep update")
+    _typed(dep, _the_repair(finding))
+    assert doctor.followed_branch_problems(dep, here, itself=True) == []
+    assert _branch_of(dep) == branch
+
+
+def test_a_fresh_clone_is_reported_until_git_dep_update(tmp_path):
+    # A recursive clone leaves every folder on no branch, lib/sub with it, whatever branch it follows. It is reported
+    # until git dep's update, which the cookbook has typed after a clone, puts it on its branch.
+    host = _host_with_a_dependency(tmp_path)
+    branch = _follows_its_branch(host, "lib/sub")
+    _git(host, "commit", "-qm", "lib/sub follows its branch", "--", ".gitmodules")
+    fresh = tmp_path / "fresh"
+    _git(tmp_path, "-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", str(host), str(fresh))
+
+    (finding,) = _found(fresh)[_ON_ITS_BRANCH]
+
+    assert finding == _on_no_branch_finding("lib/sub", branch)
+    _typed(fresh, "git dep update")
+    assert _found(fresh)[_ON_ITS_BRANCH] == []
+
+
+def test_a_folder_off_its_record_or_pointed_back_is_left_to_those_checks(tmp_path):
+    # One fault, one finding. Behind its record, the folder check reports it; pointed back, the check of what the
+    # last commit points to does. Each of their repairs runs git dep's update, which also puts the folder on its
+    # branch.
     host = _host_with_a_dependency(tmp_path)
     folder = host / "lib" / "sub"
     _follows_its_branch(host, "lib/sub")
+    _git(host, "commit", "-qm", "lib/sub follows its branch", "--", ".gitmodules")
     older = _head(folder)
     commit_in(folder, "newer")
-    _git(host, "commit", "-qam", "sub moved on")
+    _git(host, "commit", "-qm", "sub moved on", "--", "lib/sub")
     _git(folder, "checkout", "-q", "--detach", older)
 
-    found = _found(host)
+    behind = _found(host)
+    _git(host, "add", "lib/sub")
+    pointed_back = _found(host)
 
-    assert found[_FOLDER_CHECK] != []
-    assert found[_DETACHED] == []
-
-
-def test_the_way_to_the_branchs_version_first_keeps_a_commit_only_the_detached_head_holds(tmp_path):
-    # Switching to the branch would leave the detached HEAD's own commit reachable from nothing but git's reflog, so
-    # the repair puts it on a branch first. Taking the branch back to it keeps it there anyway.
-    host = _host_with_a_dependency(tmp_path)
-    folder = host / "lib" / "sub"
-    branch = _follows_its_branch(host, "lib/sub")
-    _git(folder, "checkout", "-q", "--detach")
-    commit_in(folder, "only on the detached HEAD")
-    at = _head(folder)
-    _git(host, "commit", "-qam", "sub at its detached commit")
-    _git(folder, "checkout", "-q", branch)
-    commit_in(folder, "on the branch")
-    _git(folder, "checkout", "-q", "--detach", at)
-
-    (finding,) = _found(host)[_DETACHED]
-
-    assert (
-        "  Repair: To use the branch's version: first put the 1 commit only this folder's HEAD holds on a branch of "
-        f"its own (git -C lib/sub branch <name>), then git -C lib/sub switch {branch}, then git add lib/sub."
-    ) in finding, finding
-
-
-# ── commands run from where doctor was typed ─────────────────────────────────────────────────────────────
-#
-# Typed in the main folder with -C, the repairs doctor prints carry the way there: git -C to the folder. A file a
-# repair names stays named as the project names it, under the `in <path>:` line.
-
-
-def test_doctor_root_prints_repairs_to_run_from_where_it_was_typed(tmp_path):
-    host = _nest(tmp_path)
-    dep = host / "lib" / "dep"
-    _with_tracked_lock(dep)
-    _point_back(dep, "lib/child")
-    here = doctor.Here(host, dep, "dep")
-
-    pointed = doctor.pointed_back_problems(dep, here)
-    lock = doctor.foundry_lock_problems(dep, here)
-
-    assert pointed[0].splitlines()[1] == (
-        "  Repair: To go back to the last commit's version: git -C lib/dep restore --staged lib/child, then "
-        "git -C lib/dep submodule update --init --recursive -- lib/child. "
-        "If the older version is meant: git -C lib/dep commit."
-    )
-    assert lock == [
-        "git tracks foundry.lock\n"
-        "  Repair: git -C lib/dep rm foundry.lock, then git -C lib/dep submodule update --init --recursive"
-    ]
+    assert behind[_FOLDER_CHECK] != [] and behind[_ON_ITS_BRANCH] == []
+    assert pointed_back[_POINTED_BACK] != [] and pointed_back[_ON_ITS_BRANCH] == []
 
 
 # ── the project itself, against the repository that lists it ──────────────────────────────────────────────
 #
-# A project checked with -C, or doctor run inside a submodule, is itself a submodule: the repository that lists it
-# can point it back, and it can sit detached behind the branch that repository says it follows. Both are reported
-# for it, as "this project", with repairs from where doctor was typed.
-
-
-def test_doctor_reports_the_project_itself_detached_behind_the_branch_it_follows(tmp_path):
-    host = _main_folder_with_a_dependency(tmp_path)
-    dep = host / "lib" / "dep"
-    branch = _follows_its_branch(host, "lib/dep")
-    _git(host, "commit", "-qam", "dep follows its branch")
-    at = _detached_behind(dep)
-
-    found = {
-        check.name: check.problems
-        for check in doctor.build_checks(dep, [], [], unused_files=False, here=doctor.Here(host, dep, "dep"))
-    }
-
-    assert found[_DETACHED] == [
-        _detached_finding("lib/dep", branch, at, dep, "git add lib/dep").replace(
-            "lib/dep: is detached", "this project: is detached", 1
-        )
-    ]
+# doctor typed inside a submodule checks a project that is itself a submodule: the repository that lists it can
+# point it back, and it can be on no branch while that repository says it follows one. Both are reported for it, as
+# "this project", with repairs typed where doctor was.
 
 
 def test_doctor_reports_the_project_itself_pointed_back_in_the_repository_listing_it(tmp_path):
+    # Typed in lib/dep, the repository listing it is the one above: git's commands and git dep's update climb the
+    # folders to it.
     host = _main_folder_with_a_dependency(tmp_path)
     dep = host / "lib" / "dep"
     older, newer = _point_back(host, "lib/dep")
 
     found = {
         check.name: check.problems
-        for check in doctor.build_checks(dep, [], [], unused_files=False, here=doctor.Here(host, dep, "dep"))
+        for check in doctor.build_checks(dep, [], [], unused_files=False, here=doctor.Here(dep, dep))
     }
 
     assert found[_POINTED_BACK] == [
         f"this project: host points it to {_shown(dep, older)}, older than {_shown(dep, newer)}, which host's last "
         "commit points to.\n"
-        "  Repair: To go back to the last commit's version: git restore --staged lib/dep, then "
-        "git submodule update --init --recursive -- lib/dep. If the older version is meant: git commit."
-    ]
-    assert found[_DETACHED] == []
-
-
-def test_a_plain_run_inside_a_submodule_checks_it_against_the_repository_listing_it(tmp_path):
-    # Typed in lib/dep, the repository listing it is the one above: git climbs the folders to it, dep the modules.
-    host = _main_folder_with_a_dependency(tmp_path)
-    dep = host / "lib" / "dep"
-    _point_back(host, "lib/dep")
-
-    found = {
-        check.name: check.problems
-        for check in doctor.build_checks(dep, [], [], unused_files=False, here=doctor.Here(dep, dep))
-    }
-
-    (finding,) = found[_POINTED_BACK]
-    assert finding.splitlines()[1] == (
         "  Repair: To go back to the last commit's version: git -C ../.. restore --staged lib/dep, then "
-        "git -C ../.. submodule update --init --recursive -- lib/dep. "
-        "If the older version is meant: git -C ../.. commit."
-    )
+        "git -C ../.. dep update. If the older version is meant: git -C ../.. commit."
+    ]
 
 
 def test_a_hand_edited_file_in_a_dependency_is_not_a_finding(tmp_path):
@@ -1820,7 +1748,7 @@ def test_a_tracked_lock_is_removed_with_git_rm(tmp_path):
     problems = doctor.foundry_lock_problems(_with_tracked_lock(_init_repo(tmp_path / "host")))
     assert len(problems) == 1
     assert problems[0].startswith("git tracks foundry.lock"), problems[0]
-    assert "Repair: git rm foundry.lock, then git submodule update --init --recursive" in problems[0], problems[0]
+    assert "Repair: git rm foundry.lock, then git dep update" in problems[0], problems[0]
 
 
 def test_a_tracked_lock_deleted_from_the_working_tree_is_still_a_finding(tmp_path):
@@ -1830,10 +1758,7 @@ def test_a_tracked_lock_deleted_from_the_working_tree_is_still_a_finding(tmp_pat
     problems = doctor.foundry_lock_problems(repo)
     assert len(problems) == 1
     assert problems[0].startswith("git tracks foundry.lock, and the working tree does not have it"), problems[0]
-    assert (
-        "Repair: git rm foundry.lock (this records the deletion), then git submodule update --init --recursive"
-        in problems[0]
-    ), problems[0]
+    assert "Repair: git rm foundry.lock (this records the deletion), then git dep update" in problems[0], problems[0]
 
 
 def test_an_untracked_lock_is_deleted(tmp_path):
@@ -1842,7 +1767,7 @@ def test_an_untracked_lock_is_deleted(tmp_path):
     problems = doctor.foundry_lock_problems(repo)
     assert len(problems) == 1
     assert problems[0].startswith("foundry.lock is in the working tree, and git does not track it"), problems[0]
-    assert "Repair: rm foundry.lock, then git submodule update --init --recursive" in problems[0], problems[0]
+    assert "Repair: rm foundry.lock, then git dep update" in problems[0], problems[0]
 
 
 # ── inline_config_problems: no test sets its own fuzz or invariant parameters ──
@@ -2434,12 +2359,13 @@ def test_the_editor_python_is_bao_bases_environment(tmp_path):
         assert doctor.vscode_settings_problems(project, bao_base) == expected, setting
 
 
-# ── -C/--root: doctor checks a dependency as a project of its own ──────────────────────────────────────
+# ── -C/--root: doctor typed as if in another folder ────────────────────────────────────────────────────
 #
-# From the main folder, `yarn doctor -C <dependency>` checks that dependency with the main folder's copy of doctor,
-# as if it were typed there: harbor-yield's doctor checking lib/harbor. The flag is `--root`, with `-C` as
-# its alias, and the dependency is named with or without the libs folder. build_checks is replaced
-# by a recorder, so what is asserted is which project doctor checks and which remappings it reads there.
+# `yarn doctor -C <path>` checks the project at <path> as if doctor were typed there, with this repository's copy of
+# doctor: harbor-yield's doctor checking lib/harbor. <path> is read from the folder typed in, as git reads its -C, and
+# the commands doctor prints are for typing in <path>. The flag is `--root`, with `-C` as its alias. build_checks is
+# replaced by a recorder, so what is asserted is which project doctor checks, which remappings it reads there, and
+# where its commands are typed.
 
 
 def _configured(repo: pathlib.Path, remapping: str) -> pathlib.Path:
@@ -2485,10 +2411,11 @@ def _run_doctor(monkeypatch, where: pathlib.Path, *arguments: str) -> int | None
     return doctor.main()
 
 
-def test_doctor_root_checks_the_named_dependency(tmp_path, monkeypatch):
-    # The project checked and the remappings read are lib/dep's; without the flag they are the main folder's. Either
-    # way the commands doctor prints are typed in the main folder, so they carry the way from there.
+def test_doctor_minus_c_checks_the_project_at_the_path_as_if_typed_there(tmp_path, monkeypatch):
+    # The project checked, the remappings read and the folder the commands are typed in are lib/dep's; without the
+    # flag they are the main folder's.
     host = _main_folder_with_a_dependency(tmp_path)
+    dep = host / "lib" / "dep"
     heres: list = []
     checked = _recording_checks(monkeypatch, heres)
 
@@ -2496,70 +2423,79 @@ def test_doctor_root_checks_the_named_dependency(tmp_path, monkeypatch):
     _run_doctor(monkeypatch, host)
 
     assert checked == [
-        (host / "lib" / "dep", ["dep-only/=src/"], ["dep-only/=src/"]),
+        (dep, ["dep-only/=src/"], ["dep-only/=src/"]),
         (host, ["host-only/=src/"], ["host-only/=src/"]),
     ]
-    assert heres == [doctor.Here(host, host / "lib" / "dep", "lib/dep"), doctor.Here(host, host)]
+    assert heres == [doctor.Here(dep, dep), doctor.Here(host, host)]
 
 
 def test_doctor_root_and_its_alias_c_check_the_same_project(tmp_path, monkeypatch, capsys):
     host = _main_folder_with_a_dependency(tmp_path)
     checked = _recording_checks(monkeypatch)
 
-    _run_doctor(monkeypatch, host, "--root", "dep")
+    _run_doctor(monkeypatch, host, "--root", "lib/dep")
     by_root = capsys.readouterr().out
-    _run_doctor(monkeypatch, host, "-C", "dep")
+    _run_doctor(monkeypatch, host, "-C", "lib/dep")
     by_alias = capsys.readouterr().out
 
     assert checked[0] == checked[1] and checked[0][0] == host / "lib" / "dep", checked
     assert by_alias == by_root
 
 
-def test_doctor_root_takes_the_name_with_or_without_the_libs_folder(tmp_path, monkeypatch):
-    host = _main_folder_with_a_dependency(tmp_path)
-    checked = _recording_checks(monkeypatch)
-
-    _run_doctor(monkeypatch, host, "-C", "dep")
-    _run_doctor(monkeypatch, host, "-C", "lib/dep")
-
-    assert [project for project, _, _ in checked] == [host / "lib" / "dep", host / "lib" / "dep"]
-
-
-def test_doctor_root_prints_the_project_it_checks_first(tmp_path, monkeypatch, capsys):
-    # The report that follows names paths as lib/dep names them, so the first line says which project that is.
+def test_doctor_minus_c_says_first_where_its_commands_are_typed(tmp_path, monkeypatch, capsys):
+    # Under -C the commands are for typing in <path>, not where doctor was typed, so the first line says so.
     host = _main_folder_with_a_dependency(tmp_path)
     _recording_checks(monkeypatch)
 
-    _run_doctor(monkeypatch, host, "-C", "dep")
+    _run_doctor(monkeypatch, host, "-C", "lib/dep")
+    under_c = capsys.readouterr().out
+    _run_doctor(monkeypatch, host)
+    plain = capsys.readouterr().out
 
-    assert capsys.readouterr().out.startswith("in lib/dep:\n")
+    assert under_c.startswith("Checked as if typed in lib/dep: type the commands below there.\n"), under_c
+    assert "Checked as if typed in" not in plain, plain
 
 
-def test_doctor_root_stops_for_a_dependency_not_checked_out(tmp_path, monkeypatch, capsys):
-    # A clone has lib/dep declared and its folder empty. doctor checks nothing out: it names the command that does.
+def test_doctor_minus_c_reads_the_path_from_the_folder_typed_in(tmp_path, monkeypatch):
+    # Typed in lib/dep, ../.. is the main folder. Typed in the main folder, src is a folder of the project: the project
+    # is the main folder, and the commands are typed in src.
     host = _main_folder_with_a_dependency(tmp_path)
-    clone = tmp_path / "clone"
+    (host / "src").mkdir()
+    heres: list = []
+    checked = _recording_checks(monkeypatch, heres)
+
+    _run_doctor(monkeypatch, host / "lib" / "dep", "-C", "../..")
+    _run_doctor(monkeypatch, host, "-C", "src")
+
+    assert [project for project, _, _ in checked] == [host, host]
+    assert heres == [doctor.Here(host, host), doctor.Here(host / "src", host)]
+
+
+def test_doctor_minus_c_to_a_folder_not_checked_out_checks_the_repository_around_it(tmp_path, monkeypatch):
+    # A clone has lib/dep declared and its folder empty. As git does there, doctor finds the repository around the
+    # folder, the clone, and checks it: its folder check names lib/dep. Its commands are typed in lib/dep.
+    host = _main_folder_with_a_dependency(tmp_path)
+    clone = (tmp_path / "clone").resolve()
     _git(tmp_path, "clone", "-q", str(host), str(clone))
-    checked = _recording_checks(monkeypatch)
+    heres: list = []
+    checked = _recording_checks(monkeypatch, heres)
 
-    assert _run_doctor(monkeypatch, clone, "-C", "dep") == 1
+    _run_doctor(monkeypatch, clone, "-C", "lib/dep")
 
-    error = capsys.readouterr().err.splitlines()
-    assert error[0].startswith("ERROR "), error
-    assert error[1:] == ["      lib/dep is not checked out. To check it out: git submodule update --init --recursive"]
-    assert checked == []
+    assert [project for project, _, _ in checked] == [clone]
+    assert heres == [doctor.Here(clone / "lib" / "dep", clone)]
     assert not (clone / "lib" / "dep" / ".git").exists()
 
 
-def test_doctor_root_stops_for_a_name_no_gitmodules_lists(tmp_path, monkeypatch, capsys):
+def test_doctor_minus_c_stops_at_a_path_that_is_no_folder(tmp_path, monkeypatch, capsys):
     host = _main_folder_with_a_dependency(tmp_path)
     checked = _recording_checks(monkeypatch)
 
-    assert _run_doctor(monkeypatch, host, "-C", "src") == 1
+    assert _run_doctor(monkeypatch, host, "-C", "nowhere") == 1
 
     error = capsys.readouterr().err.splitlines()
     assert error[0].startswith("ERROR "), error
-    assert error[1:] == ["      no .gitmodules file lists a submodule at lib/src."]
+    assert error[1:] == [f"      -C nowhere: there is no folder {host / 'nowhere'}"]
     assert checked == []
 
 
@@ -2570,25 +2506,6 @@ def test_doctor_stops_at_a_missing_config_file_naming_it(tmp_path):
 
     with pytest.raises(log.Failure, match=r"^Missing config file\(s\): wake\.toml\.$"):
         doctor.load_remappings(tmp_path)
-
-
-def test_doctor_root_takes_a_module_path_or_a_folder_path_from_inside_a_dependency(tmp_path, monkeypatch, capsys):
-    # Typed in lib/dep: .. is the main folder; ../dep climbs to it and names lib/dep again, as the folder path
-    # ../../lib/dep does by folders.
-    host = _main_folder_with_a_dependency(tmp_path)
-    inside = host / "lib" / "dep"
-    checked = _recording_checks(monkeypatch)
-
-    _run_doctor(monkeypatch, inside, "-C", "..")
-    up = capsys.readouterr().out
-    _run_doctor(monkeypatch, inside, "-C", "../dep")
-    by_module = capsys.readouterr().out
-    _run_doctor(monkeypatch, inside, "-C", "../../lib/dep")
-    by_folder = capsys.readouterr().out
-
-    assert [project for project, _, _ in checked] == [host, inside, inside]
-    assert up == "in ../..:\n"
-    assert by_module == by_folder == "in .:\n"
 
 
 # ── settings that make git push send tags nobody named ──
@@ -2621,9 +2538,11 @@ def _host_with_a_dependency(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def _repaired(host: pathlib.Path, problem: str) -> None:
-    """Run the finding's repair, as printed, from the repository root."""
+    """Run the finding's repair, as printed, from the repository root. A repair that fails stops the test with what it
+    printed."""
     repair = next(line for line in problem.splitlines() if line.startswith("  Repair: ")).removeprefix("  Repair: ")
-    subprocess.run(repair, shell=True, cwd=host, check=True, capture_output=True, text=True)
+    ran = _run_as_typed(host, repair)
+    assert ran.returncode == 0, f"{repair}\n{ran.stdout}{ran.stderr}"
 
 
 def test_push_follow_tags_is_a_finding_naming_where_it_is_set(tmp_path, isolated):
@@ -2961,7 +2880,7 @@ def test_deployment_tags_fails_when_origin_cannot_be_asked(tmp_path):
 # with lib/child beneath it, and lib/unlocked beside it. Each test runs with an empty global config.
 
 _THE_THREE = ("push.recurseSubmodules check", "diff.submodule log", "status.submoduleSummary true")
-# The cookbook's last settings command, which writes the three into every dependency folder.
+# A command that writes the three into every dependency folder, as the cookbook once gave it.
 _IN_EVERY_FOLDER = (
     "git submodule foreach --quiet --recursive "
     "'git config push.recurseSubmodules check; git config diff.submodule log; git config status.submoduleSummary true'"
@@ -2989,9 +2908,8 @@ def test_the_three_settings_in_force_everywhere_pass(tmp_path, isolated):
 def test_a_folder_without_a_setting_is_named_with_the_command_that_sets_it(tmp_path, isolated):
     # The repository lacks one setting. One folder lacks another. Two folders, one beneath the other, lack all
     # three, as folders do that were checked out after the settings were written. The repository's finding has
-    # the command for the repository. The folders that lack the same settings share one finding, naming each
-    # folder on a line of its own, with the cookbook's command for every folder. Run as printed, the repairs
-    # leave nothing to find.
+    # `yarn setup`, which a clone needs once. The folders that lack the same settings share one finding, naming
+    # each folder on a line of its own, with git dep's setup. Run as printed, the repairs leave nothing to find.
     host = _with_the_settings(_nest(tmp_path))
     _git(host, "config", "--unset", "push.recurseSubmodules")
     _git(host / "lib" / "unlocked", "config", "--unset", "diff.submodule")
@@ -3002,17 +2920,31 @@ def test_a_folder_without_a_setting_is_named_with_the_command_that_sets_it(tmp_p
     problems = doctor.submodule_setting_problems(host)
 
     assert problems == [
-        f"{host.name}: push.recurseSubmodules is not set\n  Repair: git config push.recurseSubmodules check",
+        f"{host.name}: push.recurseSubmodules is not set\n  Repair: yarn setup",
         "push.recurseSubmodules, diff.submodule and status.submoduleSummary are not set in 2 submodule folders:\n"
         + _listed("lib/dep", "lib/dep/lib/child")
-        + f"  Repair: {_IN_EVERY_FOLDER}",
-        "diff.submodule is not set in 1 submodule folder:\n"
-        + _listed("lib/unlocked")
-        + f"  Repair: {_IN_EVERY_FOLDER}",
+        + "  Repair: git dep setup",
+        "diff.submodule is not set in 1 submodule folder:\n" + _listed("lib/unlocked") + "  Repair: git dep setup",
     ]
     for problem in problems:
         _repaired(host, problem)
     assert doctor.submodule_setting_problems(host) == []
+
+
+def test_a_clone_without_the_alias_for_git_dep_is_reported(tmp_path, isolated):
+    # The repository holds the script, as a project holds lib/bao-base/bin/git-dep, and has the three settings
+    # everywhere, but not the alias git finds `git dep` through, which the repairs name. Typed as printed, the repair
+    # writes it, and `git dep` then runs there.
+    host = _with_the_settings(_nest(tmp_path))
+    (host / "bin").mkdir()
+    (host / "bin" / "git-dep").symlink_to(BAO_BASE / "bin" / "git-dep")
+
+    problems = doctor.submodule_setting_problems(host)
+
+    assert problems == [f"{host.name}: alias.dep is not set\n  Repair: yarn setup"]
+    _repaired(host, problems[0])
+    assert doctor.submodule_setting_problems(host) == []
+    assert subprocess.run(["git", "dep", "help"], cwd=host, capture_output=True).returncode == 0
 
 
 def test_a_setting_from_the_persons_own_config_counts(tmp_path, isolated):
@@ -3100,121 +3032,53 @@ def _a_commit_on_no_branch(folder: pathlib.Path) -> str:
     return _head(folder)
 
 
-def test_a_folder_at_a_commit_on_no_branch_that_it_made_and_no_remote_has_is_named(tmp_path, isolated):
-    # In a dependency's folder, and in a folder beneath a dependency. The folder's reflog shows that the commit
-    # was made in it, and the next update moves the folder and leaves the commit behind. Each finding gives both
-    # ways out: the command that puts the commit on a branch, and git's update of that one folder, which leaves
-    # the commit for the reflog alone. Typed with a name for the branch, the first leaves nothing to find.
+def _unreached_finding(path: str, folder: pathlib.Path, git_in: str = "") -> str:
+    """The finding for the folder `path`, at one commit on no branch, no tag and no remote; `git_in` is how a git
+    command reaches the folder, when not by `path`."""
+    (line,) = _shown_log(folder, "HEAD", "--not", "--branches", "--tags", "--remotes")
+    return (
+        f"{path}: 1 commit is on no branch, no tag and no remote:\n"
+        f"    {line}\n"
+        f"  Repair: put it on a branch: {git_in or f'git -C {path}'} switch -c <branch>"
+    )
+
+
+@pytest.mark.parametrize("how", ["made in the folder", "fetched from another clone"])
+def test_a_commit_on_no_branch_no_tag_and_no_remote_is_reported(tmp_path, isolated, how):
+    # A move of the folder would leave such a commit for git's reflog alone to find, and git dep refuses that move,
+    # wherever the commit came from: made in the folder on no branch, or fetched from another clone and checked out,
+    # as git dep's push leaves a folder that follows no branch. In a folder beneath a dependency too. Typed with a
+    # name for the branch, each repair leaves nothing to find.
     host = _nest(tmp_path)
     child, unlocked = host / "lib" / "dep" / "lib" / "child", host / "lib" / "unlocked"
-    in_child, in_unlocked = _a_commit_on_no_branch(child), _a_commit_on_no_branch(unlocked)
+    _a_commit_on_no_branch(child)
+    if how == "made in the folder":
+        _a_commit_on_no_branch(unlocked)
+    else:
+        work = tmp_path / "work"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "remotes" / "unlocked"), str(work))
+        commit_in(work, "made elsewhere")
+        _git(unlocked, "fetch", "-q", str(work), _head(work))
+        _git(unlocked, "checkout", "-q", "--detach", _head(work))
 
-    problems = doctor.commit_on_no_branch_problems(host)
+    problems = doctor.unreached_commit_problems(host)
 
-    assert problems == [
-        f"lib/dep/lib/child: {_shown(child, in_child)} is on no branch and on no remote, and was made here\n"
-        "  Repair: To keep it, put it on a branch: git -C lib/dep/lib/child switch -c <branch>. "
-        "To leave it, for git's reflog alone to find: git -C lib/dep submodule update --init -- lib/child.",
-        f"lib/unlocked: {_shown(unlocked, in_unlocked)} is on no branch and on no remote, and was made here\n"
-        "  Repair: To keep it, put it on a branch: git -C lib/unlocked switch -c <branch>. "
-        "To leave it, for git's reflog alone to find: git submodule update --init -- lib/unlocked.",
-    ]
-    for folder in (child, unlocked):
-        _git(folder, "switch", "-q", "-c", "kept")
-    assert doctor.commit_on_no_branch_problems(host) == []
+    assert problems == [_unreached_finding("lib/dep/lib/child", child), _unreached_finding("lib/unlocked", unlocked)]
+    for problem in problems:
+        _typed(host, _the_repair(problem).removeprefix("put it on a branch: ").replace("<branch>", "kept"))
+    assert doctor.unreached_commit_problems(host) == []
 
 
-def test_a_folder_at_a_commit_on_no_branch_that_it_did_not_make_is_not_named(tmp_path, isolated):
-    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep update --from`
-    # leaves. Its reflog shows no commit made in it, so an update loses nothing of the folder's.
+def test_a_commit_a_tag_or_a_branch_holds_is_not_reported(tmp_path, isolated):
+    # A tag holds a commit made on no branch. A branch holds a commit no remote has, in a folder somebody works in. A
+    # remote holds the commit of a folder on no branch, as git's update leaves lib/dep/lib/child. A move of the folder
+    # loses none of them.
     host = _nest(tmp_path)
     unlocked = host / "lib" / "unlocked"
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(tmp_path / "remotes" / "unlocked"), str(work))
-    commit_in(work, "made elsewhere")
-    _git(unlocked, "fetch", "-q", str(work), _head(work))
-    _git(unlocked, "checkout", "-q", "--detach", _head(work))
+    _git(unlocked, "tag", "kept", _a_commit_on_no_branch(unlocked))
+    commit_in(host / "lib" / "dep", "work on a branch")
 
-    assert doctor.commit_on_no_branch_problems(host) == []
-
-
-def test_a_commit_on_a_branch_or_on_a_remote_is_no_finding(tmp_path, isolated):
-    # A folder on no branch at a commit its remote has: how every folder stands after a clone or an update. A
-    # folder on a branch with a commit that no remote has: one that somebody works in. Neither is a finding.
-    host = _nest(tmp_path)
-    _git(host / "lib" / "unlocked", "switch", "-q", "--detach")
-    working_in = host / "lib" / "dep"
-    (working_in / "work.txt").write_text("work\n")
-    _git(working_in, "add", ".")
-    _git(working_in, "commit", "-qm", "work on a branch")
-
-    assert doctor.commit_on_no_branch_problems(host) == []
-
-
-# ── no git setting makes an update skip a submodule folder ─────────────────────────────────────────────
-#
-# git's update leaves a folder as it is when the setting submodule.<name>.update is none for it, and says
-# so in one line. Every folder is checked out at every depth, and every other repair here is that update,
-# so such a setting is a finding, wherever under the repository's git folder its config file is. The old
-# `yarn dep` wrote them. The cookbook's section for a clone it managed has the one command that takes
-# them all out.
-
-
-def _skipped_in_two_config_files(host: pathlib.Path) -> pathlib.Path:
-    """A host from `_nested_in` as the old `yarn dep` left one: lib/dep and lib/unlocked each have an update
-    setting of none in the host's config, and lib/dep's lib/child has one in lib/dep's config. lib/dep is not
-    checked out, so the last is in the config of a repository whose folder is empty. Returns `host`."""
-    _git(host / "lib" / "dep", "config", "submodule.lib/child.update", "none")
-    _git(host, "submodule", "deinit", "-q", "-f", "lib/dep")
-    _git(host, "config", "submodule.lib/dep.update", "none")
-    _git(host, "config", "submodule.lib/unlocked.update", "none")
-    return host
-
-
-def test_no_update_setting_of_none_passes(tmp_path):
-    # An update setting of checkout is git's own default written out: the update checks the folder out.
-    host = _nest(tmp_path)
-    _git(host, "config", "submodule.lib/unlocked.update", "checkout")
-
-    assert doctor.update_setting_problems(host) == []
-
-
-def test_an_update_setting_of_none_is_named_with_its_file_and_the_cookbooks_section(tmp_path):
-    host = _nest(tmp_path)
-    _git(host, "config", "submodule.lib/unlocked.update", "none")
-
-    (finding,) = doctor.update_setting_problems(host)
-
-    assert finding.splitlines()[:-1] == [
-        "1 git setting makes an update skip a submodule folder: a submodule.<name>.update that is none",
-        "  1 in .git/config",
-    ]
-    repair = finding.splitlines()[-1]
-    assert repair.startswith("  Repair: take it out as "), repair
-    assert repair.endswith(f'doc/dependencies.md, "{doctor.COOKBOOK_YARN_DEP_CLONE}" says'), repair
-
-
-def test_update_settings_of_none_are_counted_in_each_file_that_has_them(tmp_path):
-    # The repository's own config, and the config of a repository whose folder is not checked out.
-    host = _skipped_in_two_config_files(_nest(tmp_path))
-
-    (finding,) = doctor.update_setting_problems(host)
-
-    assert finding.splitlines()[:-1] == [
-        "3 git settings make an update skip a submodule folder: each a submodule.<name>.update that is none",
-        "  2 in .git/config",
-        "  1 in .git/modules/lib/dep/config",
-    ]
-    assert finding.splitlines()[-1].startswith("  Repair: take them out as "), finding
-
-
-def test_a_config_file_git_cannot_read_stops_the_check_with_an_error(tmp_path):
-    # A read that fails says nothing about the settings in that file, so it does not count as none set.
-    host = _nest(tmp_path)
-    (host / ".git" / "modules" / "lib" / "dep" / "config").write_text("not a config file\n")
-
-    with pytest.raises(RuntimeError, match=r"git config ended with status \d+ reading .*modules/lib/dep/config"):
-        doctor.update_setting_problems(host)
+    assert doctor.unreached_commit_problems(host) == []
 
 
 _COOKBOOK = pathlib.Path(__file__).resolve().parents[2] / "doc" / "dependencies.md"
@@ -3233,14 +3097,14 @@ def _cookbook_blocks(title: str) -> list[str]:
 # ── every repair, done where doctor was typed ──────────────────────────────────────────────────────────────
 #
 # Doctor is typed in three places: a clone's top folder; a dependency's folder, where .git is a file that names
-# the repository git keeps in the outer clone's git folder; and the outer clone's top folder, naming the
-# dependency with -C. A repair is for typing where doctor was typed. Each test below builds one finding in each
-# place, does what its repair says, there, and then finds nothing.
+# the repository git keeps in the outer clone's git folder; and a folder inside a clone. Under -C, doctor checks as
+# if typed in the folder -C names, which is one of these. A repair is for typing where doctor was typed. Each test
+# below builds one finding in each place, does what its repair says, there, and then finds nothing.
 #
 # The cookbook's commands are typed in the project's own folder, as it says. They are tried in the two places
 # that folder can be: a clone's top folder, and a dependency's folder.
 
-_PLACES = ("top", "in-a-dependency", "-C")
+_PLACES = ("top", "in-a-dependency", "in-a-subfolder")
 _PROJECT_FOLDERS = ("top", "in-a-dependency")
 
 
@@ -3256,7 +3120,8 @@ class _Placed(typing.NamedTuple):
 
 def _placed_host(tmp_path: pathlib.Path, place: str) -> _Placed:
     """A project `host` holding a.txt, on its branch at the one commit its bare origin has, in one of `_PLACES`. In a
-    dependency's folder, and under -C, it is lib/host of an outer repository, which points to that commit."""
+    dependency's folder, it is lib/host of an outer repository, which points to that commit. In a subfolder, doctor
+    is typed in host's src."""
     tmp_path = tmp_path.resolve()
     origin = tmp_path / "remotes" / "host.git"
     subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
@@ -3265,10 +3130,12 @@ def _placed_host(tmp_path: pathlib.Path, place: str) -> _Placed:
     _git(seed, "add", ".")
     _git(seed, "commit", "-qm", "host")
     _git(seed, "push", "-q", str(origin), "HEAD")
-    if place == "top":
+    if place in ("top", "in-a-subfolder"):
         host = tmp_path / "host"
         subprocess.run(["git", "clone", "-q", str(origin), str(host)], check=True, capture_output=True)
-        return _Placed(host, host, doctor.Here(host, host), host / ".git")
+        typed = host if place == "top" else host / "src"
+        typed.mkdir(exist_ok=True)
+        return _Placed(host, typed, doctor.Here(typed, host), host / ".git")
     outer = _init_repo(tmp_path / "outer")
     _git(outer, "-c", "protocol.file.allow=always", "submodule", "add", str(origin), "lib/host")
     _git(outer, "commit", "-qm", "add host")
@@ -3276,15 +3143,13 @@ def _placed_host(tmp_path: pathlib.Path, place: str) -> _Placed:
     kept = outer / ".git" / "modules" / "lib" / "host"
     # A test that finds a folder git keeps gone is only as good as the folder named, so the name is checked.
     assert (kept / "HEAD").is_file(), f"git keeps no repository at {kept}"
-    if place == "in-a-dependency":
-        return _Placed(host, host, doctor.Here(host, host), kept)
-    return _Placed(host, outer, doctor.Here(outer, host, "lib/host"), kept)
+    return _Placed(host, host, doctor.Here(host, host), kept)
 
 
 def _typed(where: pathlib.Path, command: str) -> str:
     """Run `command` as a person types it, in `where`. Returns what it prints. A command that fails stops the test
     with what it printed."""
-    ran = subprocess.run(command, shell=True, cwd=where, capture_output=True, text=True)
+    ran = _run_as_typed(where, command)
     assert ran.returncode == 0, f"{command}\n{ran.stdout}{ran.stderr}"
     return ran.stdout
 
@@ -3300,7 +3165,7 @@ def _steps(words: str) -> list[str]:
     brackets, "push it (git push)". A command can be followed by a remark in brackets, which is not typed."""
     steps = []
     for step in words.removesuffix(".").split(", then "):
-        named = re.fullmatch(r"[a-z' ]+ \((.+)\)", step)
+        named = re.fullmatch(r"[a-z' ]+ \(((?:git|yarn) .+)\)", step)
         steps.append(named.group(1) if named else step.partition(" (")[0].strip())
     return steps
 
@@ -3318,39 +3183,18 @@ def _accepting_pushes(remote: pathlib.Path) -> None:
 
 
 @pytest.mark.parametrize("place", _PLACES)
-def test_doctor_typed_in_each_place_composes_its_commands_for_typing_there(tmp_path, monkeypatch, capsys, place):
+def test_doctor_typed_in_each_place_composes_its_commands_for_typing_there(tmp_path, monkeypatch, place):
     # The `here` the tests below compose each repair with is the one doctor's command line makes, typed in that
-    # place. Under -C, the first line says which project the report is about.
+    # place: the folder typed in, and the project around it.
     placed = _placed_host(tmp_path, place)
     _configured(placed.host, "host-only/=src/")
     heres: list = []
     checked = _recording_checks(monkeypatch, heres)
 
-    _run_doctor(monkeypatch, placed.typed, *(["-C", "lib/host"] if place == "-C" else []))
+    _run_doctor(monkeypatch, placed.typed)
 
     assert [project for project, _, _ in checked] == [placed.host]
     assert heres == [placed.here]
-    printed = capsys.readouterr().out.splitlines()
-    assert (printed[:1] == ["in lib/host:"]) == (place == "-C"), printed
-
-
-@pytest.mark.parametrize("place", _PLACES)
-def test_after_the_cookbooks_command_the_update_checks_every_folder_out(tmp_path, monkeypatch, place):
-    # The repair the finding names, run to its end, typed where doctor was. The cookbook's command takes the setting
-    # out of every config file it reaches, the ones doctor counted among them. Doctor's repair for the empty folder
-    # then checks it out, and nothing is left to report.
-    placed = _placed_host(tmp_path, place)
-    host = _skipped_in_two_config_files(_nested_in(placed.host, tmp_path / "remotes"))
-    assert len(doctor.update_setting_problems(host, placed.here)) == 1
-    (command,) = _cookbook_blocks(doctor.COOKBOOK_YARN_DEP_CLONE)
-
-    _typed(placed.typed, command)
-
-    assert doctor.update_setting_problems(host, placed.here) == []
-    _file_transport_allowed(monkeypatch)
-    (empty,), _ = doctor.submodule_problems(host, [], placed.here)
-    _typed(placed.typed, _the_repair(empty))
-    assert doctor.submodule_problems(host, [], placed.here) == ([], [])
 
 
 @pytest.mark.parametrize("place", _PLACES)
@@ -3388,18 +3232,28 @@ def test_a_folder_at_a_newer_commit_is_repaired_either_way_typed_where_doctor_ra
 
 @pytest.mark.parametrize("place", _PLACES)
 @pytest.mark.parametrize("way", ["To keep the folder's version", "To go back to the version host points to"])
-def test_a_folder_holding_a_commit_no_remote_has_is_repaired_either_way_typed_where_doctor_ran(tmp_path, place, way):
-    # Keeping the folder's commit pushes it first. Going back leaves it on the folder's branch.
+def test_a_folder_holding_a_commit_no_remote_has_is_kept_or_refused_typed_where_doctor_ran(tmp_path, place, way):
+    # Keeping the folder's commit pushes it first, and then nothing is left to report. Going back would take the
+    # commit off the folder's branch, and only this computer has it: git dep refuses, and moves nothing.
     placed = _placed_host(tmp_path, place)
     host = _nested_in(placed.host, tmp_path / "remotes")
+    folder = host / "lib" / "unlocked"
     _accepting_pushes(tmp_path / "remotes" / "unlocked")
-    commit_in(host / "lib" / "unlocked", "only here")
+    commit_in(folder, "only here")
+    made = _head(folder)
 
     (finding,), _ = doctor.submodule_problems(host, [], placed.here)
 
-    for step in _way_out(_the_repair(finding), way):
-        _typed(placed.typed, step)
-    assert doctor.submodule_problems(host, [], placed.here) == ([], [])
+    steps = _way_out(_the_repair(finding), way)
+    if way == "To keep the folder's version":
+        for step in steps:
+            _typed(placed.typed, step)
+        assert doctor.submodule_problems(host, [], placed.here) == ([], [])
+    else:
+        (going_back,) = steps
+        refused = _run_as_typed(placed.typed, going_back)
+        assert refused.returncode == 1 and made[:10] in refused.stderr, refused.stderr
+        assert _head(folder) == made
 
 
 @pytest.mark.parametrize("place", _PLACES)
@@ -3474,12 +3328,11 @@ def test_a_folder_pointed_back_is_repaired_either_way_typed_where_doctor_ran(tmp
     assert doctor.pointed_back_problems(host, placed.here) == []
 
 
-@pytest.mark.parametrize("place", ["in-a-dependency", "-C"])
 @pytest.mark.parametrize("way", ["To go back to the last commit's version", "If the older version is meant"])
-def test_the_project_pointed_back_by_the_repository_listing_it_is_repaired_typed_where_doctor_ran(tmp_path, place, way):
+def test_the_project_pointed_back_by_the_repository_listing_it_is_repaired_typed_where_doctor_ran(tmp_path, way):
     # The project itself is a submodule here, and the outer repository points it back. Each way out runs as
     # printed, where doctor was typed.
-    placed = _placed_host(tmp_path, place)
+    placed = _placed_host(tmp_path, "in-a-dependency")
     _point_back(placed.host.parents[1], "lib/host")
 
     (finding,) = doctor.pointed_back_problems(placed.host, placed.here, itself=True)
@@ -3493,41 +3346,20 @@ def test_the_project_pointed_back_by_the_repository_listing_it_is_repaired_typed
 
 
 @pytest.mark.parametrize("place", _PLACES)
-@pytest.mark.parametrize("way", ["To use the branch's version", "To take the branch back to"])
-def test_a_folder_detached_behind_its_branch_is_repaired_either_way_typed_where_doctor_ran(tmp_path, place, way):
-    # Using the branch's version switches to it and adds it. Taking the branch back pushes its commits first, so
-    # none is left on this computer only.
+def test_a_folder_on_no_branch_that_follows_one_is_put_on_it_typed_where_doctor_ran(tmp_path, place):
+    # git dep's update, typed as printed, puts the folder on its branch at the commit host points to.
     placed = _placed_host(tmp_path, place)
     host = _nested_in(placed.host, tmp_path / "remotes")
-    _accepting_pushes(tmp_path / "remotes" / "unlocked")
-    _follows_its_branch(host, "lib/unlocked")
-    _git(host, "commit", "-qm", "lib/unlocked follows its branch", "--", ".gitmodules")
-    at = _detached_behind(host / "lib" / "unlocked")
+    folder = host / "lib" / "unlocked"
+    branch = _follows_its_branch(host, "lib/unlocked")
+    at = _head(folder)
+    _git(folder, "switch", "-q", "--detach")
 
-    (finding,) = doctor.detached_behind_branch_problems(host, placed.here)
+    (finding,) = doctor.followed_branch_problems(host, placed.here)
 
-    opening = way if way == "To use the branch's version" else f"{way} {at[:10]}"
-    for step in _way_out(_the_repair(finding), opening):
-        _typed(placed.typed, step)
-    assert doctor.detached_behind_branch_problems(host, placed.here) == []
-
-
-@pytest.mark.parametrize("place", ["in-a-dependency", "-C"])
-@pytest.mark.parametrize("way", ["To use the branch's version", "To take the branch back to"])
-def test_the_project_detached_behind_the_branch_it_follows_is_repaired_typed_where_doctor_ran(tmp_path, place, way):
-    # The outer repository says the project follows its branch, and the project is detached behind it.
-    placed = _placed_host(tmp_path, place)
-    outer = placed.host.parents[1]
-    _follows_its_branch(outer, "lib/host")
-    _git(outer, "commit", "-qm", "lib/host follows its branch", "--", ".gitmodules")
-    at = _detached_behind(placed.host)
-
-    (finding,) = doctor.detached_behind_branch_problems(placed.host, placed.here, itself=True)
-
-    opening = way if way == "To use the branch's version" else f"{way} {at[:10]}"
-    for step in _way_out(_the_repair(finding), opening):
-        _typed(placed.typed, step)
-    assert doctor.detached_behind_branch_problems(placed.host, placed.here, itself=True) == []
+    _typed(placed.typed, _the_repair(finding))
+    assert doctor.followed_branch_problems(host, placed.here) == []
+    assert (_branch_of(folder), _head(folder)) == (branch, at)
 
 
 @pytest.mark.parametrize("place", _PLACES)
@@ -3671,30 +3503,24 @@ def test_a_commit_amended_away_that_the_last_commit_records_is_mended_in_the_las
 
 
 @pytest.mark.parametrize("place", _PLACES)
-@pytest.mark.parametrize("way", ["To keep it, put it on a branch", "To leave it, for git's reflog alone to find"])
-def test_a_commit_on_no_branch_is_kept_or_left_typed_where_doctor_ran(tmp_path, place, way):
-    # Each way out, typed as printed, leaves nothing to find: the first with a name for the branch, which then
-    # holds the commit; the second with the folder back at the commit the repository points to.
+def test_a_commit_on_no_branch_no_tag_and_no_remote_is_put_on_a_branch_typed_where_doctor_ran(tmp_path, place):
+    # Typed as printed, with a name for the branch, the repair puts the commit on a branch, and nothing is left to
+    # find. The folder stays at the commit.
     placed = _placed_host(tmp_path, place)
     host = _nested_in(placed.host, tmp_path / "remotes")
     made = _a_commit_on_no_branch(host / "lib" / "unlocked")
 
-    (finding,) = doctor.commit_on_no_branch_problems(host, placed.here)
+    (finding,) = doctor.unreached_commit_problems(host, placed.here)
 
-    for step in _way_out(_the_repair(finding), way):
-        _typed(placed.typed, step.replace("<branch>", "kept"))
-    assert doctor.commit_on_no_branch_problems(host, placed.here) == []
-    if way.startswith("To keep"):
-        assert _head(host / "lib" / "unlocked") == made
-    else:
-        assert _head(host / "lib" / "unlocked") != made
+    _typed(placed.typed, _the_repair(finding).removeprefix("put it on a branch: ").replace("<branch>", "kept"))
+    assert doctor.unreached_commit_problems(host, placed.here) == []
+    assert _head(host / "lib" / "unlocked") == made
 
 
 @pytest.mark.parametrize("place", _PLACES)
 def test_each_settings_repair_typed_where_doctor_ran_clears_it(tmp_path, isolated, place):
-    # None of the three settings anywhere: a finding for each in the project, and one for the folders. Then another
-    # value in the project's own config and in a folder's: each names its file, and its repair sets the cookbook's
-    # value there.
+    # None of the three settings anywhere: one finding for the project, and one for the folders. Then another value in
+    # the project's own config and in a folder's: each names its file, and its repair sets the cookbook's value there.
     placed = _placed_host(tmp_path, place)
     host = _nested_in(placed.host, tmp_path / "remotes")
 
@@ -3791,29 +3617,9 @@ def test_an_old_names_repair_typed_where_doctor_ran_deletes_it_here_and_on_origi
 
 
 @pytest.mark.parametrize("place", _PLACES)
-def test_each_deployment_tag_repair_runs_the_projects_own_script_from_where_doctor_ran(tmp_path, place):
-    # A tag origin lacks, one origin holds another copy of, and one the tool replaces whose replacement origin lacks.
-    # Each repair runs a yarn script of the project, which typed where doctor was must run in the project's folder.
-    # yarn is not run here.
-    placed = _placed_host(tmp_path, place)
-    host = placed.host
-    head, tags = _two_deploys_recorded(host)
-    _git(host, "push", "-q", "origin", f"{head}:refs/tags/{tags[1]}")
-    _git(host, "push", "-q", "origin", f"{head}:refs/tags/deploy/mainnet/one@{head[:10]}")
-
-    findings = doctor.deployment_tag_problems(host, placed.here)
-
-    assert len(findings) == 3, findings
-    for finding in findings:
-        moves = re.findall(r"(?:\(cd (\S+) && )?yarn verify-audit", _the_repair(finding))
-        assert moves, finding
-        assert all((placed.typed / (move or ".")).resolve() == host for move in moves), finding
-
-
-@pytest.mark.parametrize("place", _PLACES)
 @pytest.mark.parametrize("state", ["committed", "deleted and still tracked", "not tracked"])
-def test_each_foundry_lock_repair_typed_where_doctor_ran_takes_it_away(tmp_path, monkeypatch, place, state):
-    # Each state git can know the lock in has its own removal, then git's update.
+def test_each_foundry_lock_repair_typed_where_doctor_ran_takes_it_away(tmp_path, place, state):
+    # Each state git can know the lock in has its own removal, then git dep's update.
     placed = _placed_host(tmp_path, place)
     host = _nested_in(placed.host, tmp_path / "remotes")
     (host / "foundry.lock").write_text("{}")
@@ -3822,7 +3628,6 @@ def test_each_foundry_lock_repair_typed_where_doctor_ran_takes_it_away(tmp_path,
         _git(host, "commit", "-qm", "lock")
     if state == "deleted and still tracked":
         (host / "foundry.lock").unlink()
-    _file_transport_allowed(monkeypatch)
 
     (finding,) = doctor.foundry_lock_problems(host, placed.here)
 

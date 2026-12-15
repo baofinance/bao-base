@@ -23,11 +23,9 @@ from bao_base import submodule_state
 from bao_base.submodule_state import (
     COOKBOOK,
     COOKBOOK_LEFT_BEHIND,
+    COOKBOOK_MOVE_TO_A_VERSION,
     COOKBOOK_SHARED,
-    COOKBOOK_UPGRADE,
-    COOKBOOK_YARN_DEP_CLONE,
     Here,
-    RootProject,
     UnreadableGitmodules,
     condition,
     conflicting_dependencies,
@@ -39,7 +37,6 @@ from bao_base.submodule_state import (
     pointed_back_problems,
     read_facts,
     repair,
-    root_project,
     submodules_at_every_depth,
     typed_in,
 )
@@ -52,12 +49,19 @@ def git(where: Path, *arguments: str, check: bool = True) -> subprocess.Complete
     return subprocess.run(["git", *FILE_TRANSPORT, *arguments], cwd=where, capture_output=True, text=True, check=check)
 
 
-def typed(where: Path, command: str) -> None:
+def typed(where: Path, command: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     """Run a command a repair prints, exactly as printed, in the folder `where`. The local repositories need the
-    file transport allowed, which the environment does without changing the command."""
-    allowing = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
-    subprocess.run(
-        command, shell=True, cwd=where, check=True, capture_output=True, text=True, env={**os.environ, **allowing}
+    file transport allowed, and `git dep` needs its alias, which `yarn setup` writes into a clone that holds the
+    script. The environment gives both without changing the command."""
+    allowing = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "protocol.file.allow",
+        "GIT_CONFIG_VALUE_0": "always",
+        "GIT_CONFIG_KEY_1": "alias.dep",
+        "GIT_CONFIG_VALUE_1": f"!{submodule_state.BAO_BASE / 'bin' / 'git-dep'}",
+    }
+    return subprocess.run(
+        command, shell=True, cwd=where, check=check, capture_output=True, text=True, env={**os.environ, **allowing}
     )
 
 
@@ -222,11 +226,11 @@ def test_an_older_commit_added_over_the_last_commit_is_pointed_back(world):
         f"lib/dep: project points it to {shown(dep, v1)}, older than {shown(dep, v2)}, which project's last commit "
         "points to.\n"
         "  Repair: To go back to the last commit's version: git restore --staged lib/dep, then "
-        "git submodule update --init --recursive -- lib/dep. If the older version is meant: git commit."
+        "git dep update. If the older version is meant: git commit."
     ]
     # Typed as printed, the two commands put the folder at the last commit's version, and nothing is reported.
     typed(world.project, "git restore --staged lib/dep")
-    typed(world.project, "git submodule update --init --recursive -- lib/dep")
+    typed(world.project, "git dep update")
     assert git(dep, "rev-parse", "HEAD").stdout.strip() == v2
     assert pointed_back_problems(world.project) == []
 
@@ -303,54 +307,39 @@ def test_an_unrelated_checkout_states_the_relation_and_names_both_repairs(world)
 
     assert found.name == "off-record", found
     assert found.relation == "unrelated histories", found
-    # The commit was made here and never pushed, so keeping it means pushing it first. It is on a branch, which
-    # keeps it when git's update moves the folder back.
+    # The commit was made here and never pushed, so keeping it means pushing it first. Going back is git dep's move
+    # to the commit the repository points to.
+    v1 = git(dep, "rev-parse", "v1").stdout.strip()
     assert repair(facts, found, keep_command(world.project, "lib/dep")) == (
         "To keep the folder's version: push it (git -C lib/dep push), then git add lib/dep. "
-        "To go back to the version this repository points to: git submodule update --init --recursive -- lib/dep."
+        f"To go back to the version this repository points to: git dep update lib/dep {v1[:10]}."
     )
 
 
-def test_going_back_from_a_commit_on_no_branch_says_to_put_it_on_a_branch_first(world):
-    # git's update moves a folder whatever it holds. A commit that is on no branch and on no remote would then be
-    # reachable from the reflog alone, so the repair puts it on a branch first. Typed as printed, the two commands
-    # leave the commit on that branch and the folder at the commit the repository points to.
+def test_going_back_moves_nothing_while_the_folder_holds_a_commit_on_no_branch(world):
+    # The repair names no step to keep the folder's commit: git dep refuses a move that would leave a commit on no
+    # branch, no tag and no remote, and names it. Typed as printed, going back stops and the folder stays where it is.
+    # Once a branch holds the commit, the same command goes back, and the branch keeps the commit.
     dep = world.project / "lib" / "dep"
-    add_commit(dep, "made on no branch")
-    made = git(dep, "rev-parse", "HEAD").stdout.strip()
+    made = add_commit(dep, "made on no branch")
+    v1 = git(dep, "rev-parse", "v1").stdout.strip()
 
     facts = facts_for(world.project)
     fix = repair(facts, condition(facts), keep_command(world.project, "lib/dep"))
 
+    going_back = f"git dep update lib/dep {v1[:10]}"
     assert fix == (
         "To keep the folder's version: push it (git -C lib/dep push), then git add lib/dep. "
-        "To go back to the version this repository points to: first put the folder's commit on a branch "
-        "(git -C lib/dep switch -c <branch>), then git submodule update --init --recursive -- lib/dep."
+        f"To go back to the version this repository points to: {going_back}."
     )
-    typed(world.project, "git -C lib/dep switch -c kept")
-    typed(world.project, "git submodule update --init --recursive -- lib/dep")
+    stopped = typed(world.project, going_back, check=False)
+    assert stopped.returncode == 1, stopped.stdout + stopped.stderr
+    assert made[:10] in stopped.stderr, stopped.stderr
+    assert git(dep, "rev-parse", "HEAD").stdout.strip() == made
+    typed(world.project, "git -C lib/dep branch kept")
+    typed(world.project, going_back)
     assert git(dep, "rev-parse", "kept").stdout.strip() == made
     assert condition(facts_for(world.project)).name == "consistent"
-
-
-def test_going_back_from_a_commit_the_folder_did_not_make_needs_no_branch_first(world):
-    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep update --from`
-    # leaves. Its reflog shows no commit made in it, so git's update loses nothing of the folder's, and the way
-    # back is the update alone.
-    dep = world.project / "lib" / "dep"
-    clone = world.project.parent / "work"
-    git(world.project.parent, "clone", "-q", str(world.dep_source), str(clone))
-    arrived = add_commit(clone, "made elsewhere")
-    git(dep, "fetch", "-q", str(clone), arrived)
-    git(dep, "checkout", "-q", "--detach", arrived)
-
-    facts = facts_for(world.project)
-    fix = repair(facts, condition(facts), keep_command(world.project, "lib/dep"))
-
-    assert fix == (
-        "To keep the folder's version: push it (git -C lib/dep push), then git add lib/dep. "
-        "To go back to the version this repository points to: git submodule update --init --recursive -- lib/dep."
-    )
 
 
 def test_an_uninitialised_submodule_outranks_every_other_reading(world):
@@ -518,9 +507,7 @@ def test_a_stale_checkout_is_never_repaired_by_staging(world):
     facts = facts_for(world.project)
     fix = repair(facts, condition(facts))
 
-    assert fix == (
-        "git submodule update --init --recursive -- lib/dep (this checks out the commits this repository points to)"
-    ), fix
+    assert fix == "git dep update (this checks out the commits this repository points to)", fix
     # Typed as printed, it brings the folder to the commit the repository points to.
     typed(world.project, fix.partition(" (")[0])
     assert condition(facts_for(world.project)).name == "consistent"
@@ -538,9 +525,10 @@ def test_a_move_names_gitmodules_beside_the_gitlink_when_its_entry_is_unstaged(w
     fix = repair(facts, condition(facts), keep_command(world.project, "lib/dep"))
 
     keeping = "git add lib/dep .gitmodules" if branch_recorded else "git add lib/dep"
+    v1 = git(world.project / "lib" / "dep", "rev-parse", "v1").stdout.strip()
     assert fix == (
         f"To keep the folder's version: {keeping} (this repository then points to it). "
-        "To go back to the version this repository points to: git submodule update --init --recursive -- lib/dep."
+        f"To go back to the version this repository points to: git dep update lib/dep {v1[:10]}."
     ), fix
     # Typed as printed, keeping it leaves nothing to report.
     typed(world.project, keeping)
@@ -808,13 +796,10 @@ def test_a_project_declaring_no_bao_base_has_none(tmp_path):
     assert own_bao_base(project) is None
 
 
-# ── the project -C/--root names ───────────────────────────────────────────────────────────────────────
+# ── commands as they are typed ────────────────────────────────────────────────────────────────────────
 #
-# `yarn doctor -C` acts on a project other than the one it runs in. The argument takes two forms,
-# told apart by the libs folder. One naming it is a folder path, read from the folder it was typed in, as git's -C
-# reads one. Any other is a module path: each name is a dependency of the module before it, and .. is the module
-# holding it, so the libs folders between are left out. Either must lead to a module of the tree of repositories the
-# folder lies in - the outermost repository, or a submodule some .gitmodules in it lists - and to nothing outside.
+# Every command doctor prints runs, as printed, from the folder the command was typed in. Typed in the project
+# itself they name only the folders inside it; typed elsewhere they carry the way from there.
 
 
 def with_foundry_toml(repo: Path) -> Path:
@@ -840,150 +825,6 @@ def module_tree(tmp_path: Path) -> Path:
     return project.resolve()
 
 
-def module_at(argument: str, typed: Path) -> RootProject:
-    """The module `root_project` finds for `argument`, typed in the folder `typed`. A refusal fails the test with its
-    reason."""
-    project = root_project(argument, typed)
-    assert isinstance(project, RootProject), project
-    return project
-
-
-def test_a_module_path_leaves_the_libs_folders_out(tmp_path):
-    # Each name is a dependency of the module before it, looked up in that module's libs folder.
-    project = module_tree(tmp_path)
-
-    harbor = module_at("harbor", project)
-    nested = module_at("harbor/bao-base", project)
-
-    assert harbor.folder == project / "lib" / "harbor" and harbor.shown == "lib/harbor"
-    assert nested.folder == project / "lib" / "harbor" / "lib" / "bao-base"
-    assert nested.not_checked_out is None
-
-
-def test_dot_dot_in_a_module_path_is_the_module_holding_the_one_before(tmp_path):
-    # From inside lib/harbor, .. is the project: ../bao-base is the project's bao-base, beside harbor, and
-    # ../harbor/bao-base comes back down to harbor's own.
-    project = module_tree(tmp_path)
-    harbor = project / "lib" / "harbor"
-
-    assert module_at("..", harbor).folder == project
-    assert module_at("../bao-base", harbor).folder == project / "lib" / "bao-base"
-    assert module_at("../harbor/bao-base", harbor).folder == harbor / "lib" / "bao-base"
-
-
-def test_a_path_naming_the_libs_folder_is_read_from_the_folder_it_was_typed_in(tmp_path):
-    project = module_tree(tmp_path)
-    harbor = project / "lib" / "harbor"
-    (project / "notes").mkdir()
-
-    assert module_at("lib/harbor", project).folder == harbor
-    assert module_at("../lib/harbor", project / "notes").folder == harbor
-    assert module_at("../../lib/harbor/lib/bao-base", project / "lib" / "bao-base").folder == (
-        harbor / "lib" / "bao-base"
-    )
-
-
-def test_the_two_forms_typed_inside_lib_harbor_name_one_module_alike(tmp_path):
-    # ../harbor/bao-base climbs one module and names two; ../../lib/harbor/lib/bao-base climbs two folders and names
-    # four. Both are harbor's own bao-base.
-    project = module_tree(tmp_path)
-    harbor = project / "lib" / "harbor"
-
-    by_module = module_at("../harbor/bao-base", harbor)
-    by_folder = module_at("../../lib/harbor/lib/bao-base", harbor)
-
-    assert (by_module.folder, by_module.shown, by_module.declared) == (
-        by_folder.folder,
-        by_folder.shown,
-        by_folder.declared,
-    )
-    assert by_module.shown == "lib/bao-base"
-
-
-def test_a_module_path_stops_at_the_outermost_repository(tmp_path):
-    # .. from a repository that is no submodule leads nowhere, so a clone lying beside the project is never reached.
-    project = module_tree(tmp_path)
-    make_repo(tmp_path, "elsewhere")
-
-    assert root_project("../elsewhere", project) == (
-        "project is not a submodule of another repository, so ../elsewhere cannot go above it."
-    )
-    assert root_project("../../../elsewhere", project / "lib" / "harbor") == (
-        "project is not a submodule of another repository, so ../../../elsewhere cannot go above it."
-    )
-
-
-def test_a_folder_path_leading_outside_the_outermost_repository_is_refused(tmp_path):
-    project = module_tree(tmp_path)
-    outside = make_repo(tmp_path, "elsewhere").resolve() / "lib"
-    outside.mkdir()
-
-    assert root_project("../elsewhere/lib", project) == f"../elsewhere/lib leads to {outside}, outside {project}."
-
-
-def test_a_folder_path_to_a_folder_no_gitmodules_lists_is_refused(tmp_path):
-    project = module_tree(tmp_path)
-
-    assert root_project("lib/harbor/lib", project) == "no .gitmodules file lists a submodule at lib/harbor/lib."
-
-
-def test_a_module_path_naming_no_dependency_is_refused(tmp_path):
-    # The path named is the folder the dependency would have, as seen from where the command was typed.
-    project = module_tree(tmp_path)
-
-    assert root_project("solady", project) == "no .gitmodules file lists a submodule at lib/solady."
-    assert root_project("../solady", project / "lib" / "harbor") == (
-        "no .gitmodules file lists a submodule at ../solady."
-    )
-
-
-def test_a_module_not_checked_out_is_found_and_named_with_the_command_that_checks_it_out(tmp_path):
-    # An empty folder is still a module some .gitmodules lists, so it is found. The command named is git's update,
-    # typed in the outermost repository, and typed as printed it checks the module out.
-    project = module_tree(tmp_path)
-    git(project, "submodule", "deinit", "-q", "--", "lib/bao-base")
-
-    found = module_at("bao-base", project)
-
-    assert found.folder == project / "lib" / "bao-base"
-    assert found.declared is not None and found.declared[0] == project
-    assert found.not_checked_out == (
-        "lib/bao-base is not checked out. To check it out: git submodule update --init --recursive"
-    )
-    typed(project, found.not_checked_out.partition("To check it out: ")[2])
-    assert module_at("bao-base", project).not_checked_out is None
-
-
-def test_a_module_path_through_a_module_not_checked_out_is_refused(tmp_path):
-    # The modules inside one are listed by its own .gitmodules, which an empty folder does not have.
-    project = module_tree(tmp_path)
-    git(project, "submodule", "deinit", "-q", "--force", "--", "lib/harbor")
-
-    assert root_project("harbor/bao-base", project) == (
-        "lib/harbor is not checked out, so harbor/bao-base cannot go through it. "
-        "To check it out: git submodule update --init --recursive"
-    )
-
-
-def test_the_command_that_checks_a_module_out_is_typed_from_where_doctor_was_typed(tmp_path):
-    # Typed inside lib/harbor about a module that is not checked out: the update is typed in the outermost
-    # repository, so it carries the way there.
-    project = module_tree(tmp_path)
-    git(project, "submodule", "deinit", "-q", "--", "lib/bao-base")
-
-    found = module_at("../bao-base", project / "lib" / "harbor")
-
-    assert found.not_checked_out == (
-        "../bao-base is not checked out. To check it out: git -C ../.. submodule update --init --recursive"
-    )
-
-
-# ── commands as they are typed ────────────────────────────────────────────────────────────────────────
-#
-# Every command doctor prints runs, as printed, from the folder the command was typed in. Typed in the project
-# itself they name only the folders inside it; under -C they carry the way from where they were typed to the project.
-
-
 def test_commands_typed_in_the_project_name_only_the_folders_inside_it(tmp_path):
     project = module_tree(tmp_path)
     here = Here(project, project)
@@ -992,19 +833,7 @@ def test_commands_typed_in_the_project_name_only_the_folders_inside_it(tmp_path)
     assert here.git(project / "lib" / "harbor") == "git -C lib/harbor"
     assert here.update(project) == "git submodule update --init --recursive"
     assert here.update(project, "lib/harbor") == "git submodule update --init --recursive -- lib/harbor"
-
-
-def test_commands_for_a_project_named_with_c_carry_the_way_from_where_they_are_typed(tmp_path):
-    # Typed in the main folder about lib/harbor: git goes there by folder, and so does its update.
-    project = module_tree(tmp_path)
-    harbor = project / "lib" / "harbor"
-    here = Here(project, harbor, "harbor")
-
-    assert here.git(harbor) == "git -C lib/harbor"
-    assert here.git(harbor / "lib" / "bao-base") == "git -C lib/harbor/lib/bao-base"
-    assert (
-        here.update(harbor, "lib/bao-base") == "git -C lib/harbor submodule update --init --recursive -- lib/bao-base"
-    )
+    assert here.dep(project, "update", "lib/harbor/lib/bao-base", "v1") == "git dep update lib/harbor/lib/bao-base v1"
 
 
 def test_commands_for_the_repository_holding_the_one_typed_in_climb_the_folders(tmp_path):
@@ -1015,6 +844,7 @@ def test_commands_for_the_repository_holding_the_one_typed_in_climb_the_folders(
 
     assert here.git(project) == "git -C ../.."
     assert here.update(project, "lib/harbor") == "git -C ../.. submodule update --init --recursive -- lib/harbor"
+    assert here.dep(project, "update") == "git -C ../.. dep update"
 
 
 def test_commands_for_a_neighbour_take_the_folders_as_they_are(tmp_path):
@@ -1032,9 +862,9 @@ def test_a_cookbook_section_is_named_with_the_file_as_the_folder_typed_in_reache
     # the command was typed.
     project = module_tree(tmp_path)
 
-    named = Here(project, project).cookbook(COOKBOOK_UPGRADE)
+    named = Here(project, project).cookbook(COOKBOOK_MOVE_TO_A_VERSION)
 
-    assert named.endswith(f'doc/dependencies.md, "{COOKBOOK_UPGRADE}"'), named
+    assert named.endswith(f'doc/dependencies.md, "{COOKBOOK_MOVE_TO_A_VERSION}"'), named
     assert (project / named.partition(",")[0]).resolve() == COOKBOOK
 
 
@@ -1042,7 +872,7 @@ def test_every_cookbook_section_a_repair_names_is_a_heading_of_the_cookbook():
     # A heading renamed in the cookbook would leave a repair pointing at nothing.
     headings = {line.removeprefix("## ") for line in COOKBOOK.read_text().splitlines() if line.startswith("## ")}
 
-    assert {COOKBOOK_UPGRADE, COOKBOOK_SHARED, COOKBOOK_LEFT_BEHIND, COOKBOOK_YARN_DEP_CLONE} <= headings
+    assert {COOKBOOK_MOVE_TO_A_VERSION, COOKBOOK_SHARED, COOKBOOK_LEFT_BEHIND} <= headings
 
 
 def test_the_folder_typed_in_is_yarns_init_cwd_when_the_command_runs_above_it(tmp_path):

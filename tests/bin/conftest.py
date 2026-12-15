@@ -266,8 +266,7 @@ def bao_base(tmp_path):
 @pytest.fixture(scope="session")
 def bao_base_dependencies() -> Path:
     """bao-base's lib folder, holding its own dependencies: every submodule its .gitmodules lists. Skips the test
-    where one of them is not checked out, as in a clone that the old `yarn dep` managed and that is not converted
-    yet (doc/dependencies.md)."""
+    where one of them is not checked out, which `git dep update` checks out."""
     listed = subprocess.run(
         ["git", "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
         cwd=BAO_BASE,
