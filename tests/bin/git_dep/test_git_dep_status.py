@@ -83,7 +83,7 @@ def test_status_names_a_commit_on_no_branch_that_the_folder_made(ready):
 
     assert found == [
         f"lib/shared: at {made[:10]}, and this repository records {recorded[:10]}",
-        keep_or_leave("lib/shared", made, again=False),
+        keep_or_leave("lib/shared", made),
         "lib/shared: 1 commit that no remote has",
         "7 dependency folders: 1 named above",
     ]

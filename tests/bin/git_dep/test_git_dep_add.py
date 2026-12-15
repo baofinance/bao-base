@@ -86,8 +86,8 @@ def test_add_takes_a_name_for_the_folder(ready):
 
 
 def test_add_with_a_branch_records_the_branch_it_follows(ready):
-    # `--branch` is for a repository of your own. .gitmodules gains its `branch` line, which `upgrade` typed
-    # with no version follows.
+    # `--branch` is for a repository of your own. .gitmodules gains its `branch` line, which `update` typed
+    # with a name and no version follows.
     project = ready.project
     kit = ready.remote("kit")
 

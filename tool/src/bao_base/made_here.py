@@ -4,7 +4,7 @@ folder's reflog.
 A folder on no branch can be at a commit that no branch and no remote has. git's update moves a folder whatever
 it holds, and such a commit is then reachable from git's reflog alone. That loses work when the folder made the
 commit: a commit made on no branch, against the cookbook's rule to work on a branch. It loses nothing when the
-folder checked the commit out: the work is where it was made, and the folder held a copy. `git dep upgrade
+folder checked the commit out: the work is where it was made, and the folder held a copy. `git dep update
 --from` leaves a folder so, at a clone's commit.
 
 The folder's reflog of HEAD tells the two apart. git writes an entry for each move of HEAD, and the entry's

@@ -29,7 +29,7 @@ from bao_base.deployment_baselines import (
 )
 from bao_base.forge_config import forge_config
 from bao_base.submodule_state import (
-    COOKBOOK_UPGRADE,
+    COOKBOOK_MOVE_TO_A_VERSION,
     COOKBOOK_YARN_DEP_CLONE,
     Condition,
     Facts,
@@ -310,7 +310,7 @@ def unpublished_commit_problems(repo_root: Path, here: Here | None = None) -> li
             if after and after != before:
                 pointed.setdefault(after, (f"the commit {parent}'s commit {sent[:10]} points to", False))
         at = checked_out(folder)
-        moving = f"move to a version a remote holds: {here.cookbook(COOKBOOK_UPGRADE)}"
+        moving = f"move to a version a remote holds: {here.cookbook(COOKBOOK_MOVE_TO_A_VERSION)}"
         # A nested path's commit is its dependency's to choose, so only pushing or recording it is offered there.
         or_moving = f", or {moving}" if directory == repo_root else ""
         for commit, (side, movable) in pointed.items():

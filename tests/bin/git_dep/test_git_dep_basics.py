@@ -114,10 +114,9 @@ def test_help_lists_every_command_with_what_it_does(ready):
     listed = listing.splitlines()
     assert listed[0::2] == [
         "  setup",
-        "  update",
+        "  update [<name> [<version>]] [--from <folder>]",
         "  status",
         "  add <url> [<name>] [--branch <branch> | --tag <tag>]",
-        "  upgrade <name> [<version>] [--from <folder>]",
         "  remove <name>",
         "  cookbook",
         "  help",
@@ -145,7 +144,8 @@ def test_a_command_typed_with_h_says_how_it_is_typed_and_what_it_takes(tmp_path)
     [
         ("status now", "status", "unrecognized arguments: now"),
         ("setup now", "setup", "unrecognized arguments: now"),
-        ("update tool", "update", "unrecognized arguments: tool"),
+        ("update tool v1 v2", "update [<name> [<version>]] [--from <folder>]", "unrecognized arguments: v2"),
+        ("update --from lib/dep", "update [<name> [<version>]] [--from <folder>]", "--from needs a <name>"),
         ("add", "add <url> [<name>] [--branch <branch> | --tag <tag>]", "the following arguments are required: <url>"),
         (
             "add url --branch main --tag v1",
@@ -157,8 +157,6 @@ def test_a_command_typed_with_h_says_how_it_is_typed_and_what_it_takes(tmp_path)
             "add <url> [<name>] [--branch <branch> | --tag <tag>]",
             "unrecognized arguments: more",
         ),
-        ("upgrade", "upgrade <name> [<version>] [--from <folder>]", "the following arguments are required: <name>"),
-        ("upgrade tool v1 v2", "upgrade <name> [<version>] [--from <folder>]", "unrecognized arguments: v2"),
         ("remove", "remove <name>", "the following arguments are required: <name>"),
         ("remove tool deep", "remove <name>", "unrecognized arguments: deep"),
     ],
@@ -167,8 +165,8 @@ def test_a_command_typed_with_arguments_it_does_not_take_is_refused_with_how_it_
     tmp_path, typed_after_git_dep, form, said
 ):
     # Too many arguments, too few, or two that exclude each other: the answer is the way the command is typed,
-    # and status 2. It is checked before anything else, so it holds outside a repository too. `update` takes no
-    # name: it is refused like any other, and the answer does not send the person to `upgrade`.
+    # and status 2. It is checked before anything else, so it holds outside a repository too. `--from` names where
+    # a dependency's commit comes from, so `update` refuses it without a name.
     command = typed_after_git_dep.split()[0]
 
     refused = typed(tmp_path, f"{SCRIPT} {typed_after_git_dep}")
@@ -219,7 +217,7 @@ def test_an_unknown_command_is_refused_and_the_known_ones_are_named(ready):
     assert no_such_command.returncode == 2
     assert no_such_command.stderr.strip() == (
         "git dep: frobnicate is not one of its commands. "
-        "They are: setup, update, status, add, upgrade, remove, cookbook, help"
+        "They are: setup, update, status, add, remove, cookbook, help"
     )
     assert no_such_argument.returncode == 2
     assert no_such_argument.stderr.splitlines()[-1] == "git dep status: error: unrecognized arguments: now"
@@ -229,17 +227,14 @@ def test_an_unknown_command_is_refused_and_the_known_ones_are_named(ready):
 
 def test_a_dependency_is_named_with_or_without_lib_in_front(ready):
     # `tool`, `lib/tool` and `lib/tool/` name the same dependency: each run types its git commands for
-    # lib/tool. lib/tool is at v1 already, so nothing is checked out there.
+    # lib/tool. lib/tool is at v1 already, so nothing is moved there.
     project = ready.project
 
     for name in ("tool", "lib/tool", "lib/tool/"):
-        done = typed(project, f"git dep upgrade {name} v1")
+        done = typed(project, f"git dep update {name} v1")
 
         assert done.returncode == 0, done.stderr
-        assert printed(done)[:2] == [
-            "$ git -C lib/tool fetch --tags",
-            "$ git -C lib/tool submodule update --init --recursive",
-        ], name
+        assert printed(done)[:2] == ["$ git -C lib/tool fetch --tags", "$ git add lib/tool"], name
 
 
 def test_a_name_that_is_not_a_dependency_is_refused_and_the_dependencies_are_named(ready):
@@ -248,7 +243,7 @@ def test_a_name_that_is_not_a_dependency_is_refused_and_the_dependencies_are_nam
     project = ready.project
     before = state(project)
 
-    for command in ("upgrade nosuch v2", "remove nosuch", "remove lib/dep/lib/shared"):
+    for command in ("update nosuch v2", "remove nosuch", "remove lib/dep/lib/shared"):
         refused = typed(project, f"git dep {command}")
 
         assert refused.returncode == 2, command
@@ -339,7 +334,7 @@ def test_a_command_stops_when_submodule_recurse_is_set_whatever_its_value_and_wh
     assert typed(project, f"{BY_PATH} update").returncode == 0
 
 
-@pytest.mark.parametrize("command", ["setup", "update", "add {kit}", "upgrade tool v2", "remove shared"])
+@pytest.mark.parametrize("command", ["setup", "update", "add {kit}", "update tool v2", "remove shared"])
 def test_each_command_that_changes_something_first_checks_that_submodule_recurse_is_not_set(world, command):
     # The check comes before the command's first change: no git command is run, and nothing is changed.
     project = world.project
@@ -358,7 +353,7 @@ def test_each_command_that_changes_something_first_checks_that_submodule_recurse
     assert setting(project, "push.recurseSubmodules") is None, "no setting was written"
 
 
-@pytest.mark.parametrize("command", ["update", "add {kit}", "upgrade tool v2"])
+@pytest.mark.parametrize("command", ["update", "add {kit}", "update tool v2"])
 def test_a_command_that_can_check_a_folder_out_ends_by_writing_the_settings(world, command):
     # A folder that is checked out for the first time holds none of the settings, so every command that can
     # check one out writes them last, in the repository and in every dependency folder.

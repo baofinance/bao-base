@@ -19,9 +19,10 @@ Type each command in the repository's top folder. Every command on this page was
    other.
 2. **Nothing moves the folders for you.** After a pull, a merge or a branch switch, each folder stays where
    it was until you run the update command below. Until then the build uses the old commits.
-3. **After a clone or an update, a folder is on no branch.** git calls this a detached HEAD. Put a folder on
-   a branch before you commit in it. The next update leaves behind a commit that was made on no branch, and
-   only `git reflog` finds it then.
+3. **After a clone or git's update, a folder is on no branch.** git calls this a detached HEAD. Put a folder
+   on a branch before you commit in it. git's next update leaves behind a commit that was made on no branch,
+   and only `git reflog` finds it then. `git dep update` puts a folder whose dependency follows a branch on
+   that branch.
 4. **You work on a dependency in its folder.** `lib/<name>` is a full repository. The build reads it as it
    is, uncommitted edits included.
 
@@ -43,7 +44,7 @@ each git command that changes something before it runs it. It never commits, and
 repository you are in.
 
 It is for what concerns the dependencies as such: the settings, the folders at every depth, and adding,
-upgrading and removing a dependency. It has no command for work inside a dependency. That is ordinary git in
+moving and removing a dependency. It has no command for work inside a dependency. That is ordinary git in
 the folder, and "Work in a dependency" says which two steps tie it back to this repository.
 
 - **The first time in a clone, type `yarn setup`.** It runs the script by its path, with `setup`:
@@ -99,7 +100,8 @@ and in every dependency folder. It moves no folder.
 git clone --recurse-submodules <url>
 ```
 
-Then write the settings above. Every folder is checked out, each on no branch.
+Then write the settings above. Every folder is checked out, each on no branch. `git dep update` puts each
+folder whose dependency follows a branch on that branch.
 
 For a clone made without `--recurse-submodules`, run the update command of the next section.
 
@@ -129,23 +131,27 @@ that is new.
   `Your local changes to the following files would be overwritten by checkout`, and the edit is intact. The
   other folders are still moved, and the command ends with an error status.
 
-**As a command:** `git dep update`. It differs from the plain command in three ways:
+**As a command:** `git dep update`. It moves one folder at a time, top down, each before the folders beneath
+it. For each folder that moves it prints a line: which way, by how many commits, and the branch the folder
+ends on. It differs from the plain command in these ways:
 
-- It stops, before it moves anything, where a folder that is on no branch is at a commit that no branch and
-  no remote has and that the folder made. It names the folder and both ways out: the command that puts the
-  commit on a branch, and git's update of that one folder, which leaves the commit for the reflog alone. A
-  folder at such a commit that it did not make, one it fetched and checked out as `git dep upgrade --from`
-  leaves it, is moved, and named: the work is where it was made. The folder's reflog tells the two apart. A
-  folder at the commit recorded for it is not moved, so it is no stop.
-- It leaves a folder that is on a branch where it is, and names it. The folders beneath that folder are still
-  put at the commits it records.
+- **A folder on a branch stays on it.** Where the recorded commit is ahead, the branch moves forward to it,
+  with `git -C <folder> merge --ff-only <commit>`. Otherwise the folder is left where it is, and named. The
+  folders beneath it are still moved to the commits it records.
+- **A folder on no branch whose dependency follows a branch is put on that branch,** at the recorded commit,
+  with `git -C <folder> switch -C <branch> <commit>`. `<branch>` is from the folder's `branch` line in
+  `.gitmodules`.
+- **It loses no commit.** Where a move would leave commits on no branch, no tag and no remote, it stops at
+  that folder. It names the commits, and the git command that makes the move anyway, with a warning: the
+  commits are then for `git reflog` alone to find. The folders it moved before stay moved.
+- **Where git refuses to move a folder,** because of an uncommitted edit or an untracked file, the run ends
+  there, with git's message and status. The plain command goes on with the other folders.
+- **It stops at a folder that git's update leaves empty,** such as one with an `update = none` setting. A git
+  command typed for an empty folder acts on the repository around it.
 - It writes the settings last, so a folder that was checked out for the first time has them.
 
-It also names a folder that git skipped because of an `update = none` setting, and the section of this page
-that takes every such setting out.
-
-Like the plain command, it puts back a folder that you moved on purpose and have not staged, such as an
-upgrade in progress. Nothing is deleted, but the folder is at the recorded commit again.
+Like the plain command, it puts a folder on no branch back at the recorded commit, such as one you moved on
+purpose and have not staged.
 
 ## See where things stand
 
@@ -268,7 +274,7 @@ lists it. It also looks at each repository git keeps for a folder that is gone. 
 commands, and its last line says what is left to you: the remappings and the commit. It runs `git rm` as it
 is, without `-f`: where git refuses, nothing is removed.
 
-## Upgrade a dependency
+## Move a dependency to a version
 
 To a release tag:
 
@@ -290,75 +296,65 @@ newest commit, type `git -C lib/<name> checkout --detach origin/main`.
 To the newest commit of the branch it follows, for a dependency with a `branch` line in `.gitmodules`:
 
 ```
-git submodule update --remote lib/<name>
+git -C lib/<name> switch <branch>
+git -C lib/<name> pull --ff-only
 git -C lib/<name> submodule update --init --recursive
 git add lib/<name>
 ```
 
+The switch puts the folder on its branch, where the branch was left. The pull moves the branch forward to the
+remote's newest commit. It refuses where the branch holds a commit that the remote lacks.
+
 To a commit that only this computer has, in another clone of the dependency: work that is not pushed yet, and
-that this repository has to be tested with. `<folder>` is the top folder of that clone, given whole, and
-`<commit>` is the commit's full hash:
+that this repository has to be tested with. `<folder>` is the top folder of that clone, given whole:
 
 ```
-git -C lib/<name> fetch --no-recurse-submodules <folder> <commit>
-git -C lib/<name> checkout --detach <commit>
+git -C lib/<name> switch <branch>
+git -C lib/<name> pull --ff-only <folder> <branch>
 git -C lib/<name> submodule update --init --recursive
+git add lib/<name>
 ```
 
-- Do not stage it. A commit of this repository that records a commit no remote has cannot be pushed: git's
-  push check refuses it until exactly that commit is on a remote, and an amend in the clone makes that never.
-  Test with the folder where it is. Once the work is pushed, record it with the upgrade above.
-- Give the hash whole. git reads a short one as the name of a branch or a tag in `<folder>`, and finds none.
-- `--no-recurse-submodules` keeps the fetch to `lib/<name>`. Without it, git also fetches each commit that
-  `<commit>` records beneath, from the remote of the folder beneath. Where that remote lacks one, git ends with
-  status 1, though `<commit>` arrived.
-- Where `<commit>` records, beneath, a commit that only this computer has, fetch that one first, in the same
-  way, from the matching folder of the clone:
-  `git -C lib/<name>/lib/<inner> fetch --no-recurse-submodules <folder>/lib/<inner> <commit beneath>`.
-  Without it, the third command stops with `lib/<name>` moved and nothing staged.
+- git's push check refuses to push this repository until a remote has the commit. Push the work from the other
+  clone first.
+- Where that work is amended in the other clone, the pull refuses: the branch here holds the commit from before
+  the amend.
+- The pull takes the commits of `lib/<name>` alone. Where the commit records, beneath, a commit that only the
+  other clone has, fetch that one first, from the matching folder of the clone:
+  `git -C lib/<name>/lib/<inner> fetch <folder>/lib/<inner> <commit beneath>`.
 - Do not add `<folder>` to the dependency as a remote. git's push check accepts a commit that is on the
   branches of any remote, so it would let this repository's commit be pushed while the dependency's commit is
   on this computer alone.
-- Until the commit is pushed, `git dep status` names `lib/<name>`: it is not at the recorded commit, and its
-  commit is on no remote.
 
-**As a command:** `git dep upgrade <name> <version>`, where `<version>` is a tag or a commit,
-`git dep upgrade <name>` for the newest commit of the branch the dependency follows, and
-`git dep upgrade <name> [<version>] --from <folder>` for a commit that only this computer has. It runs the
-commands above, then writes the settings. It differs from them in these ways:
+**As a command:** `git dep update <name> <version>`, where `<version>` is a tag or a commit,
+`git dep update <name>` for the newest commit of the branch the dependency follows, and
+`git dep update <name> [<version>] --from <folder>` for a commit that only this computer has. It moves the
+folder, back or forward, and prints a line that says which. It then moves the folders beneath it as
+`git dep update` does, stages `lib/<name>`, and writes the settings. It differs from the commands above in
+these ways:
 
-- It stops, before it moves anything, where the folder or a folder beneath it is on no branch, at a commit
-  that no branch and no remote has and that the folder made: its reflog shows the commit made in it. It names
-  the folder and both ways out: the command that puts the commit on a branch, and git's update of that one
-  folder, which leaves the commit for the reflog alone. A folder at such a commit that it did not make, one it
-  fetched and checked out as `--from` leaves it, is moved, and named. A folder that the new version moves to a
-  commit that descends from the one it is at is moved too: the commit stays reachable. So a second upgrade
-  from the same `--from` clone moves the folder on, whether the clone's work went on or was amended.
-- Without `--from`, it stops where `<version>` names a branch of the folder's own, and names the command for
-  the remote's branch. It stops where the folder has no tag and no commit of that name after the fetch. It then
-  names each other copy of the dependency in the tree that has one, with the command that takes it from there.
-  A copy is a folder whose clone fetches from the same URL.
+- **The folder stays on its branch, or goes onto the one it follows.** A folder on a branch moves with its
+  branch: forward with `git merge --ff-only`, otherwise with `git reset --keep`. A folder on no branch whose
+  dependency follows a branch is put on that branch with `git switch -C <branch>`. A folder whose dependency
+  follows no branch stays on no branch, with `git checkout --detach`.
+- **It loses no commit.** Where a move would leave commits on no branch, no tag and no remote, it stops at
+  that folder. It names the commits, and the git command that makes the move anyway, with a warning. A stop at
+  a folder beneath leaves `lib/<name>` moved and not staged.
 - With no version, it stops for a dependency that has no `branch` line. git alone would move that one to the
   newest commit of its remote's default branch. Otherwise its version is `origin/<branch>`, `<branch>` from
-  that line. It follows neither a `branch` line of `.` nor a branch set in `.git/config`.
-- Before it moves anything, it makes sure that each folder beneath, at every depth, holds the commit that the
-  new version records for it. A folder that lacks it fetches it by its full hash, from its remote. Where the
-  remote lacks it too, it stops with nothing moved or staged, and names the folder and the commit.
-- With `--from`, `<folder>` is the top folder of a clone, named from this repository's top folder or given
-  whole. `<version>` is read there, so a short hash, a tag or a branch of that clone serves. With no version,
-  it is the commit that clone is at: its uncommitted changes are not taken, and are named. The commit is
-  fetched from there on every run. A commit beneath is fetched from the matching folder of that clone where
-  that folder holds it, and otherwise from its remote. Nothing is staged: a commit that records a commit no
-  remote has could not be pushed. The last line says how to record a version once a remote has it.
-- It leaves the dependency's folder on no branch, unless the folder is at the version already. Then it checks
-  out nothing, as git's update leaves such a folder, and a folder on a branch stays there and is named. It leaves
-  a folder beneath it that is on a branch where it is, and names it.
-- Its last line says whether a commit is left to you. After it, it names a folder beneath the dependency that
-  git skipped because of an `update = none` setting.
+  that line.
+- With `--from`, it fetches from `<folder>` with `git -C lib/<name> fetch <folder> <version>`, and moves to
+  the commit fetched. `<folder>` is named from this repository's top folder or given whole. `<version>` is read
+  in that clone, so a short hash, a tag or a branch of that clone serves. With no version, it is the commit
+  that clone is at. Where `<folder>` is not a clone, git's fetch says so. It fetches nothing beneath from
+  `<folder>`.
+- It stages `lib/<name>`, after `--from` too: git's push check holds this repository's push until a remote has
+  the commit.
+- Its last line says whether a commit is left to you.
 
 ## A nested folder that a new version no longer uses
 
-When an upgrade moves `lib/<name>` to a version that no longer has one of its own dependencies, git leaves
+When an update moves `lib/<name>` to a version that no longer has one of its own dependencies, git leaves
 that folder behind. It prints `warning: unable to rmdir 'lib/<gone>': Directory not empty`, and
 `git -C lib/<name> status` then lists `lib/<gone>/` as untracked. Nothing uses the folder any more.
 
@@ -388,8 +384,9 @@ fetch, merge, push. There is no `git dep` command for it. Two steps are about th
 the work. Both are typed back in the repository's top folder:
 
 - **After a switch, a merge or a pull in the folder,** `git dep update` brings the folders beneath it to the
-  commits it now records. It leaves the folder itself on its branch. The plain command for it is typed in
-  the folder: `git submodule update --init --recursive`.
+  commits it now records. It leaves the folder itself on its branch, and names it while the commit this
+  repository records is not ahead of the branch. The plain command for it is typed in the folder:
+  `git submodule update --init --recursive`.
 - **To record the work,** `git add lib/<name>`, and commit.
 
 **Start.** Put the folder on a branch before you commit in it. A new branch, at the commit the repository
@@ -446,8 +443,8 @@ git push
 git refuses the last push while the commit recorded for `lib/<name>` is on no remote. Its message begins
 `The following submodule paths contain changes that can not be found on any remote`.
 
-When the branch has been merged upstream, upgrade the dependency to the newest commit of the branch it
-follows, as above.
+When the branch has been merged upstream, move the dependency to the newest commit of the branch it follows,
+as above: `git dep update <name>`.
 
 ## A shared dependency, in every place that has it
 
@@ -482,10 +479,10 @@ git push
 There are two working copies of `<shared>` in the tree: `lib/<shared>` and `lib/<name>/lib/<shared>`. Edit
 only the first. The second only follows, by the checkout above.
 
-**As a command:** typed inside `lib/<name>`, `git dep upgrade <shared> <commit>` does the first four of the
+**As a command:** typed inside `lib/<name>`, `git dep update <shared> <commit>` does the first four of the
 six commands for `<name>`. It moves `lib/<name>/lib/<shared>` to the commit, brings along what is beneath it,
 and stages it in `<name>`. The commit and the push in `<name>` stay yours. Typed there, `git dep` runs the
-copy of the script that `<name>` holds, so that copy has to have `upgrade`.
+copy of the script that `<name>` holds, so that copy has to have `update` with a name.
 
 ## A merge where both branches moved a dependency
 
@@ -526,10 +523,11 @@ local deployment tag with the remote's tag of the same name, which `git fetch --
 | `git push` ends with `changes that can not be found on any remote` | The repository records a dependency commit that is not pushed | Push that dependency's branch, then push again |
 | `git pull` prints `Could not access submodule` | The pull brought in a dependency whose folder is not there yet | The update command, then the last settings command |
 | A folder is empty, and `git submodule status` shows a `-` in front of it | It is not checked out | The update command |
-| After an upgrade, git warns `unable to rmdir`, and a folder inside the dependency is listed as untracked | The new version no longer uses that folder | "A nested folder that a new version no longer uses" |
+| After an update to a version, git warns `unable to rmdir`, and a folder inside the dependency is listed as untracked | The new version no longer uses that folder | "A nested folder that a new version no longer uses" |
 | `git submodule add -b <branch>` ends with `is not a commit and a branch '<branch>' cannot be created from it` | The remote has no such branch. git has cloned already: it leaves `lib/<name>`, holding nothing but `.git`, and the repository it keeps for it. Typed again with the right branch, the add stages the folder as it is, with no file in it | `rm -rf lib/<name> "$(git rev-parse --git-path modules/lib/<name>)"`, then add again |
 | `git rm lib/<name>` ends with `the following file has changes staged in the index` | The dependency was added, or its new commit was staged, and that is not committed | To undo an add: `git rm -f lib/<name>`, then the other two commands of "Remove a dependency" |
-| After `git -C lib/<name> checkout main`, the folder is on a branch, at an older commit | That is the folder's own branch, left where the remote was on the day of the clone | `git -C lib/<name> checkout --detach origin/main` |
+| After `git -C lib/<name> checkout main`, the folder is on a branch, at an older commit | That is the folder's own branch, left where the remote was on the day of the clone | `git dep update`: it moves the branch forward to the commit this repository records |
+| `git dep update` says `not moved`, and names commits | The move would leave those commits on no branch, no tag and no remote | To keep them, put them on a branch: `git -C <folder> branch <branch> <commit>`. To lose them, type the command it gives |
 | A merge commit in a dependency folder is on no branch | The merge was made while the folder was on no branch. git does not warn about it then | `git -C lib/<name> switch -c <branch>` puts the commit on a branch |
 | A merge stops with `Failed to merge submodule lib/<name> (not checked out)` | The folder is empty | The update command, then merge again |
 | A merge stops with `Failed to merge submodule lib/<name> (commits don't follow merge-base)`, although one commit follows the other | Seen once on git 2.43, where the folder's repository held commit-graph files. What sets it off is not known | `git -c core.commitGraph=false merge <branch>` merged it |
@@ -545,7 +543,8 @@ local deployment tag with the remote's tag of the same name, which `git fetch --
 An older bao-base, such as the copy inside a dependency, still has `yarn dep`. Do not run it in a clone set
 up as this page describes: its `sync` leaves only the folders the build reads checked out.
 
-`yarn doctor` counts these settings by config file, and `git dep update` names each folder they left empty.
+`yarn doctor` counts these settings by config file. `git dep update` stops at the first folder they leave
+empty.
 
 Take the settings out, once. Type the command in the top folder of the clone, and it reaches every
 repository in the clone. Type it in a dependency's folder, and it reaches the settings that doctor typed

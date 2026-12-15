@@ -268,9 +268,10 @@ the cookbook `doc/dependencies.md` gives them, never with forge's `install`, `up
   `false` can switch off the push check.
 - `git dep help` lists the cookbook's procedures; `yarn setup` once per clone; `yarn doctor` reports a
   folder that differs from what the repository points to.
-- **Propose the `git dep` procedure, never plain git with a commit hash**: `git dep upgrade <name>
-  [<version>]` moves a dependency and stages it, `git dep update` puts every folder at the commit recorded
-  for it, `git dep status` reports. The cookbook's raw commands only where no procedure covers the task.
+- **Propose the `git dep` procedure, never plain git with a commit hash**: `git dep update <name>
+  [<version>]` moves a dependency back or forward and stages it, `git dep update` moves every folder to the
+  commit recorded for it, `git dep status` reports. The cookbook's raw commands only where no procedure
+  covers the task.
 
 ### Bash: know what `set -e` misses
 Use `set -o pipefail` with `set -e`. Even so, bash does not stop when the failing command is tested (an

@@ -35,7 +35,7 @@ TOOLCHAIN = "bao-base"
 # that a repair names. A repair that is one command prints the command. One that is a procedure names its
 # section.
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
-COOKBOOK_UPGRADE = "Upgrade a dependency"
+COOKBOOK_MOVE_TO_A_VERSION = "Move a dependency to a version"
 COOKBOOK_SHARED = "A shared dependency, in every place that has it"
 COOKBOOK_LEFT_BEHIND = "A nested folder that a new version no longer uses"
 COOKBOOK_YARN_DEP_CLONE = "A clone that `yarn dep` managed"

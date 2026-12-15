@@ -157,15 +157,15 @@ def test_remove_works_on_a_folder_that_is_not_checked_out(ready):
 
 
 def test_remove_stops_at_work_in_a_repository_git_keeps_for_a_folder_that_is_gone(ready):
-    # An upgrade to a version that no longer has one of its dependencies leaves that folder behind, and
+    # An update to a version that no longer has one of its dependencies leaves that folder behind, and
     # deleting the folder leaves the repository git keeps for it. That repository is deleted with the
     # dependency, so a commit that only it holds stops the removal.
     project = ready.project
     tool = project / "lib" / "tool"
-    assert typed(project, "git dep upgrade tool v2").returncode == 0
+    assert typed(project, "git dep update tool v2").returncode == 0
     git(tool / "lib" / "shared", "switch", "-q", "-c", "work")
     a_commit_in(tool / "lib" / "shared", "shared work")
-    assert typed(project, "git dep upgrade tool v1").returncode == 0
+    assert typed(project, "git dep update tool v1").returncode == 0
     git(tool, "clean", "-ffdq", "--", "lib/shared")
 
     stopped = typed(project, "git dep remove tool")

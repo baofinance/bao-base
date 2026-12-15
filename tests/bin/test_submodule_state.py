@@ -334,7 +334,7 @@ def test_going_back_from_a_commit_on_no_branch_says_to_put_it_on_a_branch_first(
 
 
 def test_going_back_from_a_commit_the_folder_did_not_make_needs_no_branch_first(world):
-    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep upgrade --from`
+    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep update --from`
     # leaves. Its reflog shows no commit made in it, so git's update loses nothing of the folder's, and the way
     # back is the update alone.
     dep = world.project / "lib" / "dep"

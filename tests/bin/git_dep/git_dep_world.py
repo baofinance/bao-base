@@ -163,27 +163,54 @@ def leave(where: str) -> str:
     return f"git submodule update --init -- {where}"
 
 
-def keep_or_leave(where: str, made: str, verdict: str = "was made here", again: bool = True) -> str:
-    """The line for a commit in `where` that a move would lose, with its two ways out: as `update` and `upgrade` stop
-    with it, and without the closing words, as `status` names it."""
-    line = (
+def keep_or_leave(where: str, made: str, verdict: str = "was made here") -> str:
+    """The line `status` prints for a commit in `where` that is on no branch and no remote, with its two ways out."""
+    return (
         f"{where}: its commit {made[:10]} is on no branch and on no remote, and {verdict}. "
         f"To keep it, put it on a branch: git -C {where} switch -c <branch>. "
         f"To leave it, for git's reflog alone to find: {leave(where)}"
     )
-    return f"{line}, then type the command again." if again else line
 
 
-def moves_on(where: str, *commits: str) -> str:
-    """The line for the commits in `where` that no branch and no remote has and that the folder did not make, newest
-    first: a move loses nothing of the folder's, so it goes ahead."""
-    short = [commit[:10] for commit in commits]
-    if len(short) == 1:
-        named = f"its commit {short[0]} is on no branch and on no remote, and was not made here"
-    else:
-        listed = f"{', '.join(short[:-1])} and {short[-1]}"
-        named = f"its commits {listed} are on no branch and on no remote, and were not made here"
-    return f"{where}: {named}. The folder moves on."
+def commits(count: int) -> str:
+    """A count of commits, as a run says it: `1 commit`, `2 commits`."""
+    return f"{count} commit{'' if count == 1 else 's'}"
+
+
+def went(where: str, start: str, end: str, on: str | None, back: int = 0, forward: int = 0) -> str:
+    """The line a run prints for a folder it moves: which way and by how many commits, from where to where, and the
+    branch the folder ends on, or none."""
+    ways = [f"back {commits(back)}"] if back else []
+    ways += [f"forward {commits(forward)}"] if forward else []
+    return f"{where}: {' and '.join(ways)}, {start[:10]} to {end[:10]}, on {on or 'no branch'}"
+
+
+def at(where: str, commit_id: str, on: str | None) -> str:
+    """The line a run prints for a folder that is at the commit it would move to: it is not moved."""
+    return f"{where}: at {commit_id[:10]}, on {on or 'no branch'}"
+
+
+def left_on(where: str, on: str, commit_id: str, record: str) -> str:
+    """The line `update` with no name prints for a folder on a branch that the recorded commit is not ahead of."""
+    return f"{where}: left on its branch {on} at {commit_id[:10]}: the recorded {record[:10]} is not ahead of it."
+
+
+def refused(where: str, start: str, end: str, lost: list[str], forced: str) -> str:
+    """What a run says when a move would leave commits on no branch, no tag and no remote, newest first: the folder is
+    not moved, and the git command that moves it anyway comes with a warning that it loses them."""
+    return (
+        f"{where}: not moved. Moving it from {start[:10]} to {end[:10]} leaves {commits(len(lost))} on no branch, "
+        f"no tag and no remote: {', '.join(commit_id[:10] for commit_id in lost)}.\n"
+        f"Warning: this command moves it and loses them, for git's reflog alone to find: {forced}. "
+        "Then type the command again."
+    )
+
+
+def a_clone_of(world: World, remote: str, name: str) -> Path:
+    """A clone of `remote` outside the tree: the person's other clone on this computer. Returns its folder."""
+    clone = world.root / name
+    git(world.root, "clone", "-q", str(world.remote(remote)), str(clone))
+    return clone
 
 
 def made_elsewhere(world: World, remote: str, folder: Path, subject_line: str, dated: str | None = None) -> str:

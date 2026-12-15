@@ -996,10 +996,10 @@ def test_each_pointed_commit_no_remote_holds_is_reported_with_its_repair(tmp_pat
     assert of_the_repository.startswith(
         "  Repair: push it (git -C lib/dep push), or move to a version a remote holds: "
     ), of_the_repository
-    assert of_the_repository.endswith('doc/dependencies.md, "Upgrade a dependency"'), of_the_repository
+    assert of_the_repository.endswith('doc/dependencies.md, "Move a dependency to a version"'), of_the_repository
     of_the_dependency = problems[1].splitlines()[-1]
     assert of_the_dependency.startswith("  Repair: move to a version a remote holds: "), problems[1]
-    assert of_the_dependency.endswith('doc/dependencies.md, "Upgrade a dependency"'), problems[1]
+    assert of_the_dependency.endswith('doc/dependencies.md, "Move a dependency to a version"'), problems[1]
 
 
 def test_no_pointed_commit_is_reported_when_a_remote_holds_each(tmp_path):
@@ -3125,7 +3125,7 @@ def test_a_folder_at_a_commit_on_no_branch_that_it_made_and_no_remote_has_is_nam
 
 
 def test_a_folder_at_a_commit_on_no_branch_that_it_did_not_make_is_not_named(tmp_path, isolated):
-    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep upgrade --from`
+    # The folder is at a commit it fetched and checked out, which no remote has: what `git dep update --from`
     # leaves. Its reflog shows no commit made in it, so an update loses nothing of the folder's.
     host = _nest(tmp_path)
     unlocked = host / "lib" / "unlocked"
@@ -3667,7 +3667,7 @@ def test_a_commit_amended_away_that_the_last_commit_records_is_mended_in_the_las
         finding
     )
     assert _the_repair(finding).startswith(f"{repair}a version a remote holds: "), finding
-    assert _the_repair(finding).endswith('doc/dependencies.md, "Upgrade a dependency"'), finding
+    assert _the_repair(finding).endswith('doc/dependencies.md, "Move a dependency to a version"'), finding
 
 
 @pytest.mark.parametrize("place", _PLACES)
