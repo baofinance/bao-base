@@ -1,7 +1,8 @@
-> **Status.** Filed as https://github.com/alloy-rs/alloy/issues/4477 on 2026-11-04. Seen on forge 1.9.0, which
-> carries alloy-json-rpc 2.5.0 and alloy-transport 2.5.0; the predicate is the same on main. Until alloy retries
-> it, bao-base's test runner re-runs the suites such an answer failed, once, and says so
-> (bin/forge_test_runs.py). The text below is the body as filed.
+> **Status.** Filed as https://github.com/alloy-rs/alloy/issues/4477 on 2026-11-04, and closed as completed on
+> 2026-11-06 by https://github.com/alloy-rs/alloy/pull/4492, which retries Infura's transient precondition failures.
+> Which forge release first carries it: not checked. Seen on forge 1.9.0, which carries alloy-json-rpc 2.5.0 and
+> alloy-transport 2.5.0. Until forge carries the fix, bao-base's test runner re-runs the suites such an answer
+> failed, once, and says so (`tool/src/bao_base/forge_test_runs.py`). The text below is the body as filed.
 
 ### Title
 RetryBackoffLayer does not retry Infura's -32603 "precondition failure"

@@ -7,6 +7,9 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/U
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
 
+/// @dev The Harbor multisig: the pauser's owner, written into its code for a deterministic deployment.
+address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
+
 /**
  * @title HarborPauser
  * @author rootminus0x1
@@ -31,13 +34,6 @@ import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
 // solhint-disable-next-line contract-name-capwords
 contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313 {
     /*//////////////////////////////////////////////////////////////////////////
-                                    CONSTANTS
-    //////////////////////////////////////////////////////////////////////////*/
-
-    /// @notice Harbor multisig address - hardcoded for deterministic deployment
-    address private constant _OWNER = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
-
-    /*//////////////////////////////////////////////////////////////////////////
                                     ERRORS
     //////////////////////////////////////////////////////////////////////////*/
 
@@ -51,7 +47,7 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313 {
     /// @notice Deploy the pauser with fixed ownership to Harbor multisig
     /// @dev No parameters - deterministic bytecode for CREATE3 deployment
     /// @custom:oz-upgrades-unsafe-allow constructor
-    constructor() HarborFixedOwnable(address(0), _OWNER, 0) {}
+    constructor() HarborFixedOwnable(address(0), HARBOR_MULTISIG, 0) {}
 
     /*//////////////////////////////////////////////////////////////////////////
                                   PUBLIC FUNCTIONS

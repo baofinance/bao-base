@@ -70,6 +70,8 @@ abstract contract FactoryDeployer is DeployReporting {
     ///         the state of OpenZeppelin's `Initializable`, and the owner slot of bao-base's ownership mixins. The
     ///         run cannot read whether a proxy on it is initialized.
     error ImplementationInitializationGuardNotFound(address implementation);
+    /// @notice `predicted`, the factory's address for the salt `salt`, holds code.
+    error AddressHoldsCode(string salt, address predicted);
 
     // ========== CONFIGURATION STATE ==========
 
@@ -333,6 +335,21 @@ abstract contract FactoryDeployer is DeployReporting {
         );
         require(proxy == predictedProxy, "Proxy address mismatch");
         _recordProxyAndRegister(stateData, proxyId, proxy, implementation);
+    }
+
+    /// @notice Deploys the contract `initCode` creates through the factory, at the address the salt prefix and `key`
+    ///         give, for a contract that is not a proxy. The caller records it (`_recordImplementation`).
+    /// @dev An address that holds code is refused by name: there the factory's CREATE3 reverts `DeploymentFailed()`,
+    ///      which names neither the salt nor the address.
+    function _deployContract(string memory key, bytes memory initCode) internal returns (address deployed) {
+        string memory salt = _saltString(key);
+        address predicted = _predictAddressFromFullSalt(salt);
+        if (predicted.code.length != 0) {
+            revert AddressHoldsCode(salt, predicted);
+        }
+        IBaoFactory factory = IBaoFactory(baoFactory());
+        _requireDeployerOwnerMayDeploy(factory);
+        deployed = factory.deploy(initCode, keccak256(abi.encodePacked(salt)));
     }
 
     /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.

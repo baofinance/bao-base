@@ -27,6 +27,13 @@ contract MockHarborOwnable is Initializable, UUPSUpgradeable, HarborOwnable {
     function _authorizeUpgrade(address) internal override onlyOwner {}
 }
 
+/// @notice A contract that is not a proxy, with no immutables, so its deployed code is its runtime code.
+contract MockPlainContract {
+    function answer() external pure returns (uint256) {
+        return 42;
+    }
+}
+
 /// @notice Concrete implementation of FactoryDeployer for testing.
 contract TestableFactoryDeployer is FactoryDeployer {
     address private _treasuryAddr;
@@ -127,6 +134,10 @@ contract TestableFactoryDeployer is FactoryDeployer {
         bytes memory initData
     ) external returns (address proxy) {
         return _deployProxyAndRecord(stateData, proxyId, implementation, initData);
+    }
+
+    function deployContract(string memory key, bytes memory initCode) external returns (address) {
+        return _deployContract(key, initCode);
     }
 
     /// @dev Records the implementation and deploys its proxy, as a deploy does, and returns the state they were recorded
@@ -608,6 +619,47 @@ contract FactoryDeployerTest is BaoTest {
         address proxy = deployer.deployProxyAndRecord(state, "contract", address(impl), initData);
 
         assertEq(proxy, predicted, "the deploy matches the predicted address");
+    }
+
+    // ========== Deployment of a contract that is not a proxy ==========
+
+    /// @dev The contract is at the factory's address for the salt prefix and the key, and its code there is the code
+    ///      of the contract given.
+    function test_deployContract_isAtThePredictedAddress() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("contract_test");
+        address expected = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("contract_test::plain")));
+
+        address deployed = deployer.deployContract("plain", type(MockPlainContract).creationCode);
+
+        assertEq(deployed, expected, "at the factory's address for the salt");
+        assertEq(expected.code, type(MockPlainContract).runtimeCode, "the code there is the contract given");
+    }
+
+    /// @dev A deployer owner the factory lists no allowance for is refused by name, as for a proxy.
+    function test_deployContract_refusesADeployerOwnerWithNoAllowance() public {
+        address factory = _ensureBaoFactory();
+        deployer.setSaltPrefix("no_allowance");
+        bytes memory initCode = type(MockPlainContract).creationCode;
+
+        vm.expectRevert(
+            abi.encodeWithSelector(FactoryDeployer.DeployerOwnerIsNotAnOperator.selector, address(deployer), factory)
+        );
+        deployer.deployContract("plain", initCode);
+    }
+
+    /// @dev A second deploy at a key is refused by name, with the salt and the address that holds code.
+    function test_deployContract_refusesAnAddressThatHoldsCode() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("holds_code");
+        bytes memory initCode = type(MockPlainContract).creationCode;
+        address predicted = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("holds_code::plain")));
+        deployer.deployContract("plain", initCode);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(FactoryDeployer.AddressHoldsCode.selector, "holds_code::plain", predicted)
+        );
+        deployer.deployContract("plain", initCode);
     }
 
     // ========== State Persistence Tests ==========
