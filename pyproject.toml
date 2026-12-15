@@ -6,6 +6,10 @@ requires-python = ">=3.9,<3.14"
 
 dependencies = [
   "ruff==0.15.22",
+  # lint-python's type checker: Pyright, the checker inside Pylance, at the version the Pylance in use carries, so
+  # lint-python reports what the editor shows. Its wheel holds Pyright, and the nodejs extra's wheel holds Node, so
+  # nothing is downloaded when lint-python runs.
+  "pyright[nodejs]==1.1.414",
   # lint-bash's shellcheck and shfmt: each package is a wheel holding the tool, so every computer and CI run the
   # same version, and nothing is downloaded when lint-bash runs.
   "shellcheck-py==0.11.0.1",
@@ -120,3 +124,8 @@ extend-exclude = ["lib"]
 # git runs the script as `git dep`, so it has no .py ending, and ruff reads only files that have one unless told.
 # `run`, which starts every tool, has none either, nor has `bin/ruff`, named after the command it runs.
 extend-include = ["run", "bin/git-dep", "bin/ruff"]
+
+# lint-python's Pyright reads the level here, and so does Pylance, the editor's checker built on it. A level set here
+# overrides the one in a user's editor settings, so the editor shows what lint-python reports.
+[tool.pyright]
+typeCheckingMode = "standard"
