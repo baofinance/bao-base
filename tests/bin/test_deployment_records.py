@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from bao_base.deployment_records import read_records
+from bao_base.deployment_records import Entry, read_records
 
 
 def git(where: Path, *arguments: str) -> None:
@@ -40,8 +40,13 @@ def repo(tmp_path):
     return tmp_path
 
 
-def by_name(entries):
-    return {e.name: e for e in entries}
+def by_name(entries: list[Entry]) -> dict[str, Entry]:
+    """Each entry by the name of its contract. Every entry these tests read names a contract, and no two the same."""
+    found: dict[str, Entry] = {}
+    for entry in entries:
+        assert entry.name is not None and entry.name not in found, entry
+        found[entry.name] = entry
+    return found
 
 
 def test_a_repository_with_no_deployments_records_nothing(repo):
@@ -74,7 +79,7 @@ def test_an_ignored_record_is_not_this_repositorys_claim(repo):
         track=False,
     )
 
-    assert sorted(e.name for e in read_records(repo)) == ["Fresh", "Real"]
+    assert sorted(by_name(read_records(repo))) == ["Fresh", "Real"]
 
 
 def test_format_a_pairs_the_address_it_is_keyed_by_with_the_source_it_names(repo):

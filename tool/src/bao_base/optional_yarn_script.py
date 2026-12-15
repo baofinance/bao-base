@@ -18,14 +18,14 @@ import logging
 import subprocess
 from pathlib import Path
 
-from bao_base import log
+from bao_base import log, summary
 
 LOGGER = logging.getLogger(__name__)
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="optional-yarn-script", description=__doc__.partition("\n")[0])
+    parser = argparse.ArgumentParser(prog="optional-yarn-script", description=summary(__doc__))
     parser.add_argument("script_name", help="the package.json script to run, when the project defines it")
     parser.add_argument("--output-means-failure", action="store_true", help="fail when the script prints anything")
     arguments = parser.parse_args(argv)

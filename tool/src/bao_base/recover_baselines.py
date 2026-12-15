@@ -46,6 +46,7 @@ from bao_base.deployment_baselines import (
     drop,
     held_objects,
     held_tags,
+    identity_of,
     key,
     label_error_lines,
     label_errors,
@@ -484,7 +485,7 @@ def _environment() -> dict[str, str]:
 class _Wanted:
     """One contract still looking for its baseline, and everything already known about it."""
 
-    entry: object
+    entry: Entry
     onchain: bytes
     block: int
     deployed: str
@@ -655,7 +656,7 @@ def _problem_rows(problems: list[Problem]) -> list[tuple[str, str, str, str]]:
     records, which is what a reader greps for."""
     return [
         (
-            key(problem.entry.chain_id, problem.entry.address)
+            key(*identity_of(problem.entry))
             if problem.entry.chain_id and problem.entry.address
             else (problem.entry.recorded_path or problem.entry.name or "(unidentified)"),
             problem.entry.name or "(unnamed)",
@@ -691,7 +692,7 @@ def _listings(account: list[Problem], found: Review, searched: str = "") -> None
     )
 
 
-def _selected(wanted: str, chain_id: int | None, chain: str, address: str) -> bool:
+def _selected(wanted: str, chain: str, chain_id: int, address: str) -> bool:
     """Whether `--only` names this deployed contract, by either spelling. An empty selector names all.
 
     ONE definition for both modes. Recovery narrows the backlog and `--reprove` narrows the record -
@@ -816,7 +817,8 @@ def recover(
     LOGGER.info(f"reading the chain for {len(outstanding)} contract(s)")
     pending: dict[str, _Wanted] = {}
     for position, entry in enumerate(outstanding, start=1):
-        entry_key = key(entry.chain_id, entry.address) if entry.chain_id else f"{entry.chain}/{entry.address}"
+        chain_id, address = identity_of(entry)
+        entry_key = key(chain_id, address)
         LOGGER.info(f"[{position:>3}/{len(outstanding)}] {entry.chain}/{entry.address}  {entry.name}")
         if not entry.name:
             LOGGER.info("  the manifest names no contract, so nothing can be located or built")
@@ -827,7 +829,7 @@ def recover(
             drop(pending, account, entry_key, entry, "no deployment time recorded")
             continue
         with _stage("chain: deployed code", f"chain: deployed code of {entry.address}"):
-            onchain, refusal = _deployed_code(entry.address, entry.chain)
+            onchain, refusal = _deployed_code(address, entry.chain)
         if onchain is None:
             # The chain's own words where the chain is what stopped it, so a broken endpoint does not
             # read as a finding about the contract.
@@ -836,7 +838,7 @@ def recover(
             drop(pending, account, entry_key, entry, f"no deployed code to compare against: {why}")
             continue
         with _stage("chain: creation block", f"chain: creation block of {entry.address}"):
-            deployment, refusal = _deployment(entry.address, entry.chain, entry.deployed_at)
+            deployment, refusal = _deployment(address, entry.chain, entry.deployed_at)
         if deployment is None:
             why = refusal or f"no block on {entry.chain} is where it was created"
             LOGGER.info(f"  could not place the deploy: {why}")
@@ -848,12 +850,12 @@ def recover(
         # as before the deploy and which as after, which is the whole two-pass split.
         LOGGER.log(log.INFO1, f"          created in block {block} at {deployed}, {len(onchain)} bytes on chain")
         with _stage("chain: creation payload", f"chain: creation payload of {entry.address}"):
-            payload, why = _creation_payload(entry.address, entry.chain, block)
+            payload, why = _creation_payload(address, entry.chain, block)
         if payload is None:
             LOGGER.info(f"  not searched: {why}")
             drop(pending, account, entry_key, entry, f"not searched: {why}")
             continue
-        pending[key(entry.chain_id, entry.address)] = _Wanted(entry, onchain, block, deployed, payload)
+        pending[entry_key] = _Wanted(entry, onchain, block, deployed, payload)
 
     # THE DEPLOY BLOCK DECIDES WHICH COMMIT, not the order things happen to be tried in. Many commits
     # compile identically, so "the first that matches" is arbitrary; "the LATEST at or before the
@@ -930,6 +932,9 @@ def recover(
                 # of the search on a SCREEN is one no later commit is ever tried for.
                 wants = pending[entry_key]
                 entry = wants.entry
+                chain_id, address = identity_of(entry)
+                # a contract the manifest names no contract for leaves before the search
+                assert entry.name, f"{entry_key}: a contract without a name reached the search"
                 # A build that links a library cannot be CONSTRUCTED as it stands, so its addresses
                 # are read from the deployed runtime code first. The HASH is taken from the unlinked
                 # form, which is what the source, compiler and settings determine - the addresses are
@@ -982,8 +987,8 @@ def recover(
                     strip_metadata(wants.onchain),
                     strip_metadata(produced),
                     [
-                        own_address_immutable(immutable_regions, entry.address),
-                        library_own_address(artefact["deployedBytecode"], entry.address),
+                        own_address_immutable(immutable_regions, address),
+                        library_own_address(artefact["deployedBytecode"], address),
                     ],
                 )
                 if unexplained:
@@ -1033,9 +1038,9 @@ def recover(
                 baselines = add(
                     baselines,
                     Baseline(
-                        chainId=entry.chain_id,
+                        chainId=chain_id,
                         chain=entry.chain,
-                        address=entry.address,
+                        address=address,
                         contractType=entry.name,
                         source=source,
                         # EVERY manifest describing it, in the order met - the merge already gathered
@@ -1338,7 +1343,7 @@ def publish(root: Path) -> int:
     if found.unrecovered:
         LOGGER.info(f"{len(found.unrecovered)} deployed contract(s) have no baseline, so no tag was pushed:")
         for entry in found.unrecovered:
-            LOGGER.info(f"  {key(entry.chain_id, entry.address)}  {entry.name}")
+            LOGGER.info(f"  {key(*identity_of(entry))}  {entry.name}")
         LOGGER.info("Run yarn verify-audit --write to record them, commit, then run yarn verify-audit --push again.")
         return 1
     recorded = [*found.recorded, *found.orphaned]
@@ -1545,7 +1550,7 @@ def run(
         # a person copies what they see.
         wanted = only.lower()
         outstanding = [
-            entry for entry in found.unrecovered if _selected(wanted, entry.chain_id, entry.chain, entry.address)
+            entry for entry in found.unrecovered if _selected(wanted, entry.chain, *identity_of(entry))
         ]
 
         # Named once because both the head-line below and the closing reconciliation read them.
@@ -1569,7 +1574,7 @@ def run(
             recorded = {
                 entry_key: baseline
                 for entry_key, baseline in read_baselines(root).items()
-                if _selected(wanted, baseline.chainId, baseline.chain, baseline.address)
+                if _selected(wanted, baseline.chain, baseline.chainId, baseline.address)
             }
             if not recorded:
                 # The message names the set it looked in. "No contract without a baseline" would be true of
@@ -1674,19 +1679,20 @@ def run(
             changes = difference.changes
             if changes:
                 LOGGER.info(f"{len(changes)} baseline(s) regeneration would change:")
+                # a change has a baseline on one side at least: a key of neither record is no change
                 for entry_key, was, now in changes:
-                    if was is None:
+                    if was is not None and now is not None:
+                        LOGGER.info(
+                            f"  {entry_key}  {now.contractType}  recorded at {was.commit[:10]},"
+                            f" regenerates at {now.commit[:10]}"
+                        )
+                    elif now is not None:
                         LOGGER.info(f"  {entry_key}  {now.contractType}  would be ADDED, at {now.commit[:10]}")
-                    elif now is None:
+                    elif was is not None:
                         # The hazard E16 measured: a from-scratch run took a record from 85 to 80, and six
                         # of those were contracts it could no longer recover rather than entries it fixed.
                         LOGGER.info(
                             f"  {entry_key}  {was.contractType}  would be REMOVED, recorded at {was.commit[:10]}"
-                        )
-                    else:
-                        LOGGER.info(
-                            f"  {entry_key}  {now.contractType}  recorded at {was.commit[:10]},"
-                            f" regenerates at {now.commit[:10]}"
                         )
                 return 1
             LOGGER.info(f"the record is exactly what regeneration produces: {len(baselines)} baseline(s)")

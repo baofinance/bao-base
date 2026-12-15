@@ -64,6 +64,14 @@ def _receipt(block):
     return {"blockNumber": hex(block)}
 
 
+def _found(local: bool) -> script_deploy.Deployed:
+    """The deploy of SCRIPT that `deployed` finds on the local node, or on mainnet. Finding none fails the test with how
+    that is known."""
+    found, how = script_deploy.deployed(SCRIPT, "mainnet", local)
+    assert found is not None, how
+    return found
+
+
 # The deploy is forge's newest broadcast of the script whose every transaction the node holds a receipt of; its
 # transactions are those the record names, in the order sent; its block is that of its last transaction. How that is
 # known names the record. A record of another chain, whose transaction the node does not hold, is passed over.
@@ -97,7 +105,7 @@ def test_deployed_passes_over_newer_records_the_node_holds_no_receipt_of(tmp_pat
     run = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
     _saved(tmp_path, run, "SILVER@harbor_multisig", folder="deployments/mainnet/batch")
 
-    found, _ = script_deploy.deployed(SCRIPT, "mainnet", False)
+    found = _found(False)
 
     assert (found.record, found.block) == (_record_path("1", RECORDED), 12)
     assert set(asked) == {"mainnet"}
@@ -139,7 +147,7 @@ def test_deployed_takes_the_batches_its_run_saved_in_order(tmp_path, monkeypatch
     _saved(tmp_path, run, "SILVER@harbor_multisig", script="EmptyMarkets_GOLD_mainnet")
     _saved(tmp_path, datetime(2026, 12, 4, 11, 0, 0, tzinfo=timezone.utc), "SILVER@harbor_multisig")
 
-    found, _ = script_deploy.deployed(SCRIPT, "mainnet", True)
+    found = _found(True)
 
     assert found.saved == files
 
@@ -160,7 +168,7 @@ def test_deployed_takes_no_batch_an_earlier_run_saved(tmp_path, monkeypatch):
             dry.parent.mkdir(parents=True)
             dry.write_text(json.dumps({"transactions": [{"hash": None}], "timestamp": written}))
 
-        found, _ = script_deploy.deployed(SCRIPT, "mainnet", True)
+        found = _found(True)
 
         assert (found.record, found.saved) == (_record_path("1", LATER), []), name
 
@@ -173,7 +181,7 @@ def test_deployed_on_a_network_takes_its_batches_from_the_networks_folder(tmp_pa
     _saved(tmp_path, run, "SILVER@harbor_multisig")
     files = _saved(tmp_path, run, "SILVER@harbor_multisig", folder="deployments/mainnet/batch")
 
-    found, _ = script_deploy.deployed(SCRIPT, "mainnet", False)
+    found = _found(False)
 
     assert found.saved == files
 
@@ -207,7 +215,7 @@ def test_deployed_passes_over_batches_a_later_run_left_pending(tmp_path, monkeyp
     _project(tmp_path, monkeypatch, {"0xa": _receipt(11), "0xb": _receipt(12)})
     _saved(tmp_path, LATER, "SILVER@harbor_multisig", folder="deployments/mainnet/batch.pending")
 
-    found, _ = script_deploy.deployed(SCRIPT, "mainnet", False)
+    found = _found(False)
 
     assert (found.record, found.saved) == (_record_path("1", RECORDED), [])
 

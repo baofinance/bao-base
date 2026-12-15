@@ -6,7 +6,7 @@ import json
 import tomllib
 from pathlib import Path
 
-import eth_abi
+import eth_abi.abi
 import pytest
 
 from bao_base import check_approval
@@ -609,7 +609,7 @@ def test_the_builds_errors_are_keyed_by_their_selectors(tmp_path: Path):
 
 def _answer(types: list[str], *values: object) -> str:
     """`values` ABI-encoded as `types`, as the check writes a view's raw answer: `0x` and its bytes in hex."""
-    return "0x" + eth_abi.encode(types, list(values)).hex()
+    return "0x" + eth_abi.abi.encode(types, list(values)).hex()
 
 
 # A schedule, as Minter's IncentiveConfig, and a view answering two, as Minter's config(), in a build's ABI

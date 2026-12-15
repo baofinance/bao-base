@@ -66,6 +66,7 @@ class Refuse(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests = body if isinstance(body, list) else [body]
+        assert isinstance(self.server, Refusing), self.server
         self.server.chain_id_requests += sum(request["method"] == "eth_chainId" for request in requests)
         payload = b'{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"Too Many Requests"}}'
         self.send_response(429)
@@ -74,7 +75,7 @@ class Refuse(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         pass
 
 

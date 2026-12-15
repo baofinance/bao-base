@@ -13,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 import tomllib
+from collections.abc import Mapping
 
 import pytest
 
@@ -120,7 +121,7 @@ def _forge_saw(
     return calls[0] | {"status": result.returncode, "calls": calls, "stderr": result.stderr}
 
 
-def _results(**suites: dict[str, str | None]) -> dict:
+def _results(**suites: Mapping[str, str | None]) -> dict:
     """forge's results file for `suites`, each a suite's name to its tests' failure reasons, None for a pass."""
     return {
         suite: {
@@ -560,7 +561,8 @@ def _verify_run(
     for when, (name, content) in enumerate((batches or {}).items()):
         file = work / "deployments" / "local" / "mainnet" / "batch" / name
         file.write_text(json.dumps(content))
-        os.utime(file, ns=(1_000_000_000 * (when + 1),) * 2)
+        saved = 1_000_000_000 * (when + 1)
+        os.utime(file, ns=(saved, saved))
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir(parents=True, exist_ok=True)
     for name, body in (("forge", _STUB_FORGE), ("cast", _STUB_CAST)):

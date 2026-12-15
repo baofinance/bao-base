@@ -27,6 +27,7 @@ from bao_base.submodule_state import (
     COOKBOOK_UPGRADE,
     COOKBOOK_YARN_DEP_CLONE,
     Here,
+    RootProject,
     UnreadableGitmodules,
     condition,
     conflicting_dependencies,
@@ -839,12 +840,20 @@ def module_tree(tmp_path: Path) -> Path:
     return project.resolve()
 
 
+def module_at(argument: str, typed: Path) -> RootProject:
+    """The module `root_project` finds for `argument`, typed in the folder `typed`. A refusal fails the test with its
+    reason."""
+    project = root_project(argument, typed)
+    assert isinstance(project, RootProject), project
+    return project
+
+
 def test_a_module_path_leaves_the_libs_folders_out(tmp_path):
     # Each name is a dependency of the module before it, looked up in that module's libs folder.
     project = module_tree(tmp_path)
 
-    harbor = root_project("harbor", project)
-    nested = root_project("harbor/bao-base", project)
+    harbor = module_at("harbor", project)
+    nested = module_at("harbor/bao-base", project)
 
     assert harbor.folder == project / "lib" / "harbor" and harbor.shown == "lib/harbor"
     assert nested.folder == project / "lib" / "harbor" / "lib" / "bao-base"
@@ -857,9 +866,9 @@ def test_dot_dot_in_a_module_path_is_the_module_holding_the_one_before(tmp_path)
     project = module_tree(tmp_path)
     harbor = project / "lib" / "harbor"
 
-    assert root_project("..", harbor).folder == project
-    assert root_project("../bao-base", harbor).folder == project / "lib" / "bao-base"
-    assert root_project("../harbor/bao-base", harbor).folder == harbor / "lib" / "bao-base"
+    assert module_at("..", harbor).folder == project
+    assert module_at("../bao-base", harbor).folder == project / "lib" / "bao-base"
+    assert module_at("../harbor/bao-base", harbor).folder == harbor / "lib" / "bao-base"
 
 
 def test_a_path_naming_the_libs_folder_is_read_from_the_folder_it_was_typed_in(tmp_path):
@@ -867,9 +876,9 @@ def test_a_path_naming_the_libs_folder_is_read_from_the_folder_it_was_typed_in(t
     harbor = project / "lib" / "harbor"
     (project / "notes").mkdir()
 
-    assert root_project("lib/harbor", project).folder == harbor
-    assert root_project("../lib/harbor", project / "notes").folder == harbor
-    assert root_project("../../lib/harbor/lib/bao-base", project / "lib" / "bao-base").folder == (
+    assert module_at("lib/harbor", project).folder == harbor
+    assert module_at("../lib/harbor", project / "notes").folder == harbor
+    assert module_at("../../lib/harbor/lib/bao-base", project / "lib" / "bao-base").folder == (
         harbor / "lib" / "bao-base"
     )
 
@@ -880,8 +889,8 @@ def test_the_two_forms_typed_inside_lib_harbor_name_one_module_alike(tmp_path):
     project = module_tree(tmp_path)
     harbor = project / "lib" / "harbor"
 
-    by_module = root_project("../harbor/bao-base", harbor)
-    by_folder = root_project("../../lib/harbor/lib/bao-base", harbor)
+    by_module = module_at("../harbor/bao-base", harbor)
+    by_folder = module_at("../../lib/harbor/lib/bao-base", harbor)
 
     assert (by_module.folder, by_module.shown, by_module.declared) == (
         by_folder.folder,
@@ -934,7 +943,7 @@ def test_a_module_not_checked_out_is_found_and_named_with_the_command_that_check
     project = module_tree(tmp_path)
     git(project, "submodule", "deinit", "-q", "--", "lib/bao-base")
 
-    found = root_project("bao-base", project)
+    found = module_at("bao-base", project)
 
     assert found.folder == project / "lib" / "bao-base"
     assert found.declared is not None and found.declared[0] == project
@@ -942,7 +951,7 @@ def test_a_module_not_checked_out_is_found_and_named_with_the_command_that_check
         "lib/bao-base is not checked out. To check it out: git submodule update --init --recursive"
     )
     typed(project, found.not_checked_out.partition("To check it out: ")[2])
-    assert root_project("bao-base", project).not_checked_out is None
+    assert module_at("bao-base", project).not_checked_out is None
 
 
 def test_a_module_path_through_a_module_not_checked_out_is_refused(tmp_path):
@@ -962,7 +971,7 @@ def test_the_command_that_checks_a_module_out_is_typed_from_where_doctor_was_typ
     project = module_tree(tmp_path)
     git(project, "submodule", "deinit", "-q", "--", "lib/bao-base")
 
-    found = root_project("../bao-base", project / "lib" / "harbor")
+    found = module_at("../bao-base", project / "lib" / "harbor")
 
     assert found.not_checked_out == (
         "../bao-base is not checked out. To check it out: git -C ../.. submodule update --init --recursive"

@@ -22,7 +22,7 @@ import secrets
 import sys
 from pathlib import Path
 
-from bao_base import log, logged_run
+from bao_base import log, logged_run, summary
 
 LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ DEFAULT_FUZZ_RUNS = "5000"
 def main():
     # allow_abbrev=False: forge's own flags pass through untouched, rather than being taken for an
     # abbreviation of --log-file
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=summary(__doc__), allow_abbrev=False)
     parser.add_argument("--log-file", type=Path, help="append to this log instead of creating a new one")
     options, forge_args = parser.parse_known_args()
 

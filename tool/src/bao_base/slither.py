@@ -63,6 +63,7 @@ def main(arguments: list[str] | None = None) -> int:
     with subprocess.Popen(
         command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as slither:
+        assert slither.stdout is not None, "Popen was given stdout=PIPE"
         for line in slither.stdout:
             print(line, end="", flush=True)
             lines.append(line)

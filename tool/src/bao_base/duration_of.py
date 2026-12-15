@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bao_base import BAO_BASE, extract_duration, log, ratchet
+from bao_base import BAO_BASE, extract_duration, log, ratchet, summary
 
 COMPARE = "bao_base.compare_duration"
 
@@ -49,7 +49,7 @@ def measure_name(args):
 
 @log.entry_point
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser = argparse.ArgumentParser(description=summary(__doc__))
     parser.add_argument("command", help="the run to time: a target of `run`")
     parser.add_argument("arguments", nargs=argparse.REMAINDER, help="the run's own arguments, flags included")
     parsed = parser.parse_args()

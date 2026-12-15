@@ -184,7 +184,8 @@ def emit(policy, sections, committed_text, changes):
     emitted = header_line(policy)
     # Compare the header TEXT, not parsed values: a key the committed header merely omits would
     # otherwise read as agreement while the emitted line is different.
-    policy_changed = committed_header is not None and committed_header.group(0).strip() != emitted
+    committed_policy = committed_header.group(0).strip() if committed_header is not None else None
+    policy_changed = committed_policy is not None and committed_policy != emitted
 
     sys.stdout.write("\n".join([emitted, "", render_tables(sections)]) + "\n")
 
@@ -193,7 +194,7 @@ def emit(policy, sections, committed_text, changes):
         # so a real change across the migration is flagged rather than silently accepted.
         sys.stderr.write("format migrated to the new regression format - commit the result\n")
     if policy_changed:
-        sys.stderr.write(f"policy changed:\n  was: {committed_header.group(0).strip()}\n  now: {emitted}\n")
+        sys.stderr.write(f"policy changed:\n  was: {committed_policy}\n  now: {emitted}\n")
     for path, name, kind, old, new in changes:
         sys.stderr.write(f"{kind}: {path} :: {name}: {old} -> {new}\n")
     return 1 if (changes or migrating or policy_changed) else 0

@@ -365,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         open(root / REPORT, "w", encoding="utf-8") as kept,
         subprocess.Popen(upgrades_core, stdout=subprocess.PIPE, text=True, encoding="utf-8") as process,
     ):
+        assert process.stdout is not None, "Popen was given stdout=PIPE"
         for line in process.stdout:
             sys.stdout.write(line)
             kept.write(line)

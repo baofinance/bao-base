@@ -225,7 +225,9 @@ def test_the_check_needs_no_compiler(tmp_path):
     write(tmp_path, "src/Exact.sol", contract("Exact", "0.8.30"))
     write(tmp_path, "src/Caret.sol", contract("Caret", "^0.8.30"))
     (tmp_path / "home").mkdir()
-    only_node = {"PATH": str(Path(shutil.which("node")).parent), "HOME": str(tmp_path / "home")}
+    node = shutil.which("node")
+    assert node is not None, "node is not on PATH"
+    only_node = {"PATH": str(Path(node).parent), "HOME": str(tmp_path / "home")}
     result = check(tmp_path, "src", environment=only_node)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "src/Caret.sol: deployable contract 'Caret'" in result.stdout

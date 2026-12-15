@@ -63,7 +63,7 @@ from pathlib import Path
 
 import tabulate
 
-from bao_base import columns, compare, log
+from bao_base import columns, compare, log, summary
 from bao_base.forge_test_runs import GAS_BUILD
 from bao_base.provider_failures import reads_as_the_providers
 
@@ -133,7 +133,7 @@ def _time(timestamp: int) -> str:
 def main(arguments: Sequence[str] | None = None) -> int:
     """Print gas.txt's functions that change state in dollars; 0, or a Failure when gas.txt or a contract's build
     file is missing or a chain read did not answer. `arguments` are by default the command line's."""
-    argparse.ArgumentParser(prog="gas-usd", description=(__doc__ or "").splitlines()[0]).parse_args(arguments)
+    argparse.ArgumentParser(prog="gas-usd", description=summary(__doc__)).parse_args(arguments)
     if not _GAS_REPORT.is_file():
         raise log.Failure(f"no {_GAS_REPORT} in {Path.cwd()}: `yarn gas` writes it")
     # each deployed contract's functions that change state, with their gas, and what is left out

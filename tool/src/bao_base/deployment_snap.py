@@ -81,9 +81,10 @@ def view_outputs(outputs: list[dict]) -> str:
     kinds = [_abi_kind(output["type"]) for output in outputs]
     if not kinds:
         return "-"
-    if None in kinds:
+    elementary = [kind for kind in kinds if kind is not None]
+    if len(elementary) < len(kinds):
         return "raw"
-    return ",".join(kinds)
+    return ",".join(elementary)
 
 
 def listed_views(abi: list[dict]) -> list[tuple[str, dict]]:
@@ -195,7 +196,10 @@ def _values(types: dict, type_id: str, label: str, slot: int, offset: int, place
         return
     if "base" in type_def:
         # a static array: each element starts a slot of its own when it fills one, else they pack
-        length = int(_STATIC_ARRAY_LENGTH.search(type_def["label"]).group(1))
+        length_in_label = _STATIC_ARRAY_LENGTH.search(type_def["label"])
+        if length_in_label is None:
+            raise log.Failure(f"the static array type {type_def['label']!r} does not end with its length")
+        length = int(length_in_label.group(1))
         size = int(types[type_def["base"]]["numberOfBytes"])
         for index in range(length):
             if size >= 32:
@@ -310,7 +314,7 @@ def _cast(arguments: list[str], failure: str) -> str:
     return done.stdout.strip()
 
 
-def _parse_arguments(argv: list[str]) -> argparse.Namespace:
+def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="snap",
         description="Read a deployment's contracts at a block, and write the readings to a sorted file.",

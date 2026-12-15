@@ -1523,6 +1523,7 @@ def test_file_signature_is_identical_across_a_pure_rename(fix, tmp_path, monkeyp
         builds.ensure_tree()
         built, report = builds.overlay_and_build_revision("deploy/test", ["src/Old.sol"], ["src/Old.sol"])
         assert built, report
+        assert builds.tree_out is not None
         signature_old = verify_audit._file_signature(builds.tree_out, "src/Old.sol")
         signature_new = verify_audit._file_signature(head_out, "src/New.sol")
         builds.restore_overlay(["src/Old.sol"])

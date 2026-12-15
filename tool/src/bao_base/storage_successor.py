@@ -175,7 +175,7 @@ def _is_unsigned_widen(a_type_id, b_type_id):
     `a_type_id`. Judged on the id, `t_uint<bits>`, and not on the label: a user-defined value type may be named
     `uint7`, and its label then reads as an integer, while its id says `t_userDefinedValueType`."""
     a, b = re.fullmatch(r"t_uint(\d+)", a_type_id), re.fullmatch(r"t_uint(\d+)", b_type_id)
-    return bool(a and b) and int(b.group(1)) > int(a.group(1))
+    return a is not None and b is not None and int(b.group(1)) > int(a.group(1))
 
 
 def _compare_type(
@@ -523,9 +523,10 @@ def successor_errors(a_layout, b_layout, retyped=None, added=None, renamed=None,
 # ── build-env access: find the pairs, namespaces, and retype declarations BY NAME from the build-info ───────
 
 
-def _doc(node):
+def _doc(node) -> str:
+    """The NatSpec text of a syntax-tree node; empty for one without. solc gives every documentation its text."""
     d = node.get("documentation") if isinstance(node, dict) else None
-    return d.get("text") if isinstance(d, dict) else ""
+    return d["text"] if isinstance(d, dict) else ""
 
 
 def _contracts(build_info):

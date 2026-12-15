@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, lint_bash, log
 
 RUN = BAO_BASE / "run"
 # lint-bash's entry point, in the folder of the environment's commands
@@ -162,6 +162,21 @@ def test_a_flag_given_to_lint_bash_reaches_shellcheck(tmp_path):
     (tmp_path / "subject.sh").write_text(BASH + "unused=1\n")
     status, output = run_lint_bash(tmp_path, "--lint", "--exclude=SC2034", "subject.sh")
     assert status == 0, output
+
+
+def test_a_version_output_holding_no_version_stops_the_lint(tmp_path, monkeypatch):
+    # The line before a tool's report names the version its --version prints. Output holding no version stops the
+    # run, quoting the output. The tool is a stub in the folder lint-bash takes the environment's tools from.
+    stub = tmp_path / "shellcheck"
+    stub.write_text(BASH + "echo 'shellcheck, a build without a version'\n")
+    stub.chmod(0o755)
+    monkeypatch.setattr(lint_bash, "_TOOLS", tmp_path)
+
+    with pytest.raises(log.Failure) as raised:
+        lint_bash._version("shellcheck")
+
+    said = "'shellcheck, a build without a version\\n'"
+    assert str(raised.value) == f"shellcheck --version said {said}, which holds no version"
 
 
 def test_both_checks_report_when_both_find_something(tmp_path):

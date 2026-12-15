@@ -17,7 +17,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from bao_base import log
+from bao_base import log, summary
 
 LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def is_replayable(command: str) -> bool:
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="CI", description=__doc__.partition("\n")[0])
+    parser = argparse.ArgumentParser(prog="CI", description=summary(__doc__))
     parser.add_argument(
         "action", nargs="?", help="one folder of bao-base's .github/actions; without it, each one the workflows use"
     )

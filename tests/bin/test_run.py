@@ -63,6 +63,38 @@ def uv_flags(uv) -> list[list[str]]:
     return [arguments[: arguments.index("run")] for arguments in uv.calls() if "run" in arguments]
 
 
+def copy_of_run(tmp_path: Path, pyproject: str | None = None) -> Path:
+    """A folder `bao-base` in `tmp_path` holding a copy of `run` and the package it logs with, which the copy takes for
+    bao-base's root, and `pyproject` as its pyproject.toml when given. Returns the folder."""
+    root = tmp_path / "bao-base"
+    shutil.copytree(BAO_BASE / "tool" / "src" / "bao_base", root / "tool" / "src" / "bao_base")
+    shutil.copy2(RUN, root / "run")
+    if pyproject is not None:
+        (root / "pyproject.toml").write_text(pyproject)
+    return root
+
+
+MISSING_PACKAGE = "no-such-package-for-bao-base-tests"
+
+
+def run_where_uv_cannot_build(tmp_path: Path) -> tuple[Path, subprocess.CompletedProcess]:
+    """`run tool` at the default verbosity, from a copy whose pyproject.toml declares `bao-tool` and depends on a
+    package that does not exist. uv runs offline, so it reads only its cache, and cannot build the environment.
+    Returns the copy's folder, and what the run did."""
+    root = copy_of_run(
+        tmp_path,
+        '[project]\nname = "scratch"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        f'dependencies = ["{MISSING_PACKAGE}"]\n\n[project.scripts]\nbao-tool = "scratch:main"\n',
+    )
+    result = run_script(
+        "tool",
+        cwd=tmp_path,
+        run=root / "run",
+        env={"BAO_BASE_VERBOSITY": "0", "UV_OFFLINE": "1", "UV_PROJECT_ENVIRONMENT": str(root / ".venv")},
+    )
+    return root, result
+
+
 def test_run_runs_the_uv_found_on_the_path(recording_stub):
     # `run` runs a tool with the uv that uv's installer put on the PATH, and installs none of its own.
     uv = recording_stub("uv")
@@ -96,16 +128,38 @@ def test_a_name_runs_its_entry_point_with_the_arguments_unchanged(recording_stub
 
 @pytest.mark.parametrize(
     ("verbosity", "flags"),
-    [("-1", ["-qq", "--no-progress"]), ("0", ["-qq"]), ("1", ["-q"]), ("2", []), ("3", ["--verbose"])],
+    [("-1", ["-q", "--no-progress"]), ("0", ["-q"]), ("1", ["-q"]), ("2", []), ("3", ["--verbose"])],
 )
 def test_uv_is_as_quiet_as_the_verbosity_asks(recording_stub, verbosity, flags):
-    # BAO_BASE_VERBOSITY sets how much uv says: nothing at 0 and below, more as it rises.
+    # BAO_BASE_VERBOSITY sets how much uv says: only its errors at 1 and below, more as it rises.
     uv = recording_stub("uv")
 
     result = run_script("validate", path=uv.environ["PATH"], env={"BAO_BASE_VERBOSITY": verbosity})
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert uv_flags(uv) == [flags]
+
+
+def test_uvs_error_is_shown_at_the_default_verbosity(tmp_path):
+    # When uv cannot build the environment, the tool never starts, and uv's error says why.
+    _, result = run_where_uv_cannot_build(tmp_path)
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert MISSING_PACKAGE in result.stderr, result.stderr
+
+
+def test_a_tool_uv_could_not_start_is_reported_by_what_was_observed(tmp_path):
+    # pyproject.toml declares the tool, but uv fails before it starts, so the environment holds no entry point. The
+    # line after the run says what was observed: the exit code, the entry point that is not there, and the file that
+    # declares the tools. Nothing says the tool is unknown.
+    root, result = run_where_uv_cannot_build(tmp_path)
+
+    report = (
+        f"tool failed with exit code {result.returncode}. There is no {root / '.venv' / 'bin' / 'bao-tool'}. "
+        f"Each tool is an entry point declared in {root / 'pyproject.toml'}.\n"
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert report in result.stderr, result.stderr
 
 
 def test_run_starts_the_tool_unbuffered(tmp_path):
@@ -194,13 +248,16 @@ def test_a_tool_that_succeeds_exits_zero():
 
 
 def test_an_unknown_name_is_reported():
-    # A name with no entry point fails, and the report names it and the file that declares the entry points. uv itself
-    # says nothing at the default verbosity, so `run` must.
+    # A name with no entry point fails. The report names the entry point that is not there, in whichever environment
+    # uv uses, and the file that declares the entry points. uv itself names only the program it could not start.
     result = run_script("no-such-tool")
 
     assert result.returncode != 0
-    report = f"no tool named no-such-tool: no entry point bao-no-such-tool in {BAO_BASE / 'pyproject.toml'}\n"
-    assert report in result.stderr, result.stdout + result.stderr
+    report = (
+        rf"no-such-tool failed with exit code {result.returncode}\. There is no /\S+/bin/bao-no-such-tool\. "
+        rf"Each tool is an entry point declared in {re.escape(str(BAO_BASE / 'pyproject.toml'))}\.\n"
+    )
+    assert re.search(report, result.stderr), result.stdout + result.stderr
 
 
 def test_runs_lines_go_to_standard_error_with_the_time_taken():
@@ -242,9 +299,7 @@ def test_a_script_sees_one_uv_cache_wherever_its_children_run(tmp_path):
 def test_a_name_runs_its_entry_point_though_bin_holds_a_bash_file_of_that_name(tmp_path, recording_stub):
     # Every name runs its entry point, `bao-<name>`: a bash file of that name in bin/ is not run in its place. The
     # starter is a copy, with the package it logs with, in a folder whose bin/ holds a bash file of the test's own.
-    root = tmp_path / "bao-base"
-    shutil.copytree(BAO_BASE / "tool" / "src" / "bao_base", root / "tool" / "src" / "bao_base")
-    shutil.copy2(RUN, root / "run")
+    root = copy_of_run(tmp_path)
     ran = tmp_path / "ran"
     (root / "bin").mkdir()
     bash_file = root / "bin" / "tool"

@@ -94,12 +94,19 @@ def run_main(monkeypatch, capsys, source_path, *extra_args):
     return capsys.readouterr().out
 
 
+def number(pattern: str, output: str) -> int:
+    """The number `pattern`'s group matches in `output`. Output without a match fails the test, and is shown."""
+    found = re.search(pattern, output)
+    assert found is not None, output
+    return int(found.group(1))
+
+
 def header_total(output: str) -> int:
-    return int(re.search(r"total (\d+) bytes", output).group(1))
+    return number(r"total (\d+) bytes", output)
 
 
 def reported_total(output: str) -> int:
-    return int(re.search(r"(\d+)\s+TOTAL attributed", output).group(1))
+    return number(r"(\d+)\s+TOTAL attributed", output)
 
 
 def test_linked_bytecode_is_decoded_rather_than_crashing(tmp_path, monkeypatch, capsys):
@@ -114,7 +121,7 @@ def test_totals_reconcile_when_only_public_functions_are_listed(tmp_path, monkey
     its bytes are reported as a named line, never silently dropped from the sum."""
     output = run_main(monkeypatch, capsys, build_artifact(tmp_path))
     assert reported_total(output) == EXPECTED_TOTAL == header_total(output)
-    unlisted = int(re.search(r"(\d+)\s+functions not listed above", output).group(1))
+    unlisted = number(r"(\d+)\s+functions not listed above", output)
     assert unlisted == EXPECTED_BETA
 
 

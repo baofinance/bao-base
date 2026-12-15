@@ -104,11 +104,13 @@ def upgrades(proxy: str, chain_id: int, fetch: Callable[[dict[str, str]], dict])
             "offset": str(PAGE),
         }
     )
-    events = answer.get("result")
     if answer.get("status") != "1":
         if answer.get("message") == "No records found":
             return []
-        raise EtherscanRefused(f"Etherscan refused the events of {proxy}: {answer.get('message')}: {events}")
+        raise EtherscanRefused(
+            f"Etherscan refused the events of {proxy}: {answer.get('message')}: {answer.get('result')}"
+        )
+    events = answer["result"]
     if len(events) >= PAGE:
         raise EtherscanRefused(f"{proxy} has {len(events)} events, a full page: the rest would be another request")
     ordered = sorted(
@@ -181,7 +183,7 @@ def etherscan(key_of: Callable[[], str], attempts: int = 5) -> Callable[[dict[st
             if "rate limit" not in str(answer.get("result", "")).lower() or attempt == attempts - 1:
                 return answer
             time.sleep(1 + attempt)
-        return answer
+        raise ValueError(f"attempts is {attempts}: a fetch makes at least one")
 
     return fetch
 

@@ -23,12 +23,14 @@ from bao_base.deployment_baselines import (
     add,
     commit_reach,
     derived_tags,
+    identity_of,
     key,
     label_error_lines,
     label_errors,
     read_baselines,
     write_baselines,
 )
+from bao_base.deployment_records import Entry
 from bao_base.deployment_recovery import GitFailed
 
 SETTINGS = {
@@ -177,6 +179,35 @@ def test_the_chain_is_identified_by_its_id_not_by_a_name(tmp_path):
     # would have noticed.
     assert key(1, "0xAA") != key(42161, "0xAA"), "one address, two chains, two contracts"
     assert key(1, "0xAA") == key(1, "0xAA")
+
+
+def _entry(chain_id: int | None, address: str | None) -> Entry:
+    """A record's entry for a contract, on the chain `chain_id`, at `address`."""
+    return Entry(
+        address=address,
+        name="Token",
+        recorded_path="src/Token.sol",
+        chain_id=chain_id,
+        recorded_chain_id=chain_id,
+        chain="mainnet",
+        deployed_at="2025-01-01T00:00:00Z",
+        manifest="deployments/mainnet/state.json",
+        section="oracles",
+    )
+
+
+def test_an_identified_entry_gives_its_chain_and_address():
+    # a deployed contract is a chain and an address, the two parts of its key
+    assert identity_of(_entry(1, "0xAA")) == (1, "0xAA")
+
+
+@pytest.mark.parametrize(
+    "chain_id, address", [(None, "0xAA"), (1, None), (1, "")], ids=["no chain", "no address", "an empty address"]
+)
+def test_an_entry_without_a_chain_or_an_address_has_no_identity(chain_id, address):
+    # such an entry cannot be keyed: review reports it, and nothing after review may key it
+    with pytest.raises(ValueError, match="deployments/mainnet/state.json"):
+        identity_of(_entry(chain_id, address))
 
 
 def test_recording_the_same_fact_twice_is_a_no_op(tmp_path):

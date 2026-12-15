@@ -8,12 +8,12 @@ PATH, which yarn starts with the project's node_modules/.bin.
 import argparse
 import subprocess
 
-from bao_base import BAO_BASE, log
+from bao_base import BAO_BASE, log, summary
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="lint-sol", description=__doc__.partition("\n")[0], allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="lint-sol", description=summary(__doc__), allow_abbrev=False)
     parser.add_argument("--test", action="store_true", help="lint test/ and script/ with bao-base's rules for them")
     arguments, solhint_arguments = parser.parse_known_args(argv)
     if arguments.test:

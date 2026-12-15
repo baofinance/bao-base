@@ -230,6 +230,25 @@ def test_a_struct_is_listed_by_member_and_a_static_array_by_element():
     ]
 
 
+def test_a_static_array_whose_label_does_not_end_with_its_length_stops_the_listing():
+    # A static array's length is read from the end of its label, as solc writes it (`uint128[3]`): without it the
+    # elements cannot be counted.
+    types = {
+        "t_uint128": elementary("uint128", 16),
+        "t_array(t_uint128)3_storage": {
+            "base": "t_uint128",
+            "encoding": "inplace",
+            "label": "uint128[]",
+            "numberOfBytes": "64",
+        },
+    }
+
+    with pytest.raises(log.Failure) as raised:
+        storage([entry("caps", 14, "t_array(t_uint128)3_storage")], types)
+
+    assert str(raised.value) == "the static array type 'uint128[]' does not end with its length"
+
+
 def test_a_mapping_by_any_key_is_listed_as_an_entry_with_its_key_kind():
     types = {
         "t_address": elementary("address", 20),

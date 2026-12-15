@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from bao_base import BAO_BASE, run_batch
 
@@ -334,12 +335,12 @@ def test_a_call_that_fails_in_the_block_leaves_nothing_of_the_batch_applied(tmp_
 
 def test_a_block_that_does_not_hold_exactly_the_batch_leaves_nothing_applied(tmp_path):
     # A block's gas holds only some of the calls, the rest left pending; or someone else's transaction is in it.
-    for case, (setting, problem) in enumerate(
-        (
-            ({"block_capacity": 2}, "block 101 holds 2 of the batch's 3 calls"),
-            ({"foreign": FOREIGN}, f"block 101 holds transactions not in the batch: {FOREIGN}"),
-        )
-    ):
+    # Each case is the node's settings, of mixed types, and the problem reported.
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"block_capacity": 2}, "block 101 holds 2 of the batch's 3 calls"),
+        ({"foreign": FOREIGN}, f"block 101 holds transactions not in the batch: {FOREIGN}"),
+    ]
+    for case, (setting, problem) in enumerate(cases):
         folder = tmp_path / str(case)
         folder.mkdir()
         done, node, _ = run(folder, [batch_file(folder, "a", range(1, 4))], **setting)

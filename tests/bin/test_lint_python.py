@@ -29,12 +29,13 @@ TYPE_ERROR_RULE = "reportAssignmentType"
 
 
 def run_lint_python(cwd, *arguments, env=None, command=(str(RUN), "lint-python")):
-    """Run lint-python with these arguments in `cwd`, started by `command`; return its exit status and combined
-    output."""
+    """Run lint-python with these arguments in `cwd`, started by `command`; return its exit status and its output, both
+    streams in the order written."""
     done = subprocess.run(
         [*command, *map(str, arguments)],
         cwd=cwd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         stdin=subprocess.DEVNULL,
         timeout=120,
@@ -45,7 +46,7 @@ def run_lint_python(cwd, *arguments, env=None, command=(str(RUN), "lint-python")
             **(env or {}),
         },
     )
-    return done.returncode, done.stdout + done.stderr
+    return done.returncode, done.stdout
 
 
 # --- what fails a run ------------------------------------------------------------------------------------------
@@ -99,6 +100,63 @@ def test_without_a_path_the_conventional_folders_are_checked(tmp_path):
     status, output = run_lint_python(tmp_path)
     assert status != 0
     assert TYPE_ERROR_RULE in output, output
+
+
+# --- which files Pyright checks: those ruff checks ---------------------------------------------------------------
+
+
+def test_a_file_without_py_that_ruff_includes_is_type_checked(tmp_path):
+    # ruff's settings name a Python script that has no .py ending, inside a folder. Pyright checks it too.
+    (tmp_path / "pyproject.toml").write_text('[tool.ruff]\nextend-include = ["bin/tool"]\n')
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tool").write_text(TYPE_ERROR)
+    status, output = run_lint_python(tmp_path)
+    assert status != 0
+    assert TYPE_ERROR_RULE in output, output
+
+
+def test_a_file_ruff_excludes_is_not_type_checked(tmp_path):
+    # ruff's settings leave out a folder, such as a repository's lib. Pyright leaves it out too.
+    (tmp_path / "pyproject.toml").write_text('[tool.ruff]\nextend-exclude = ["generated"]\n')
+    (tmp_path / "tool" / "generated").mkdir(parents=True)
+    (tmp_path / "tool" / "generated" / "subject.py").write_text(TYPE_ERROR)
+    (tmp_path / "tool" / "clean.py").write_text(CLEAN)
+    status, output = run_lint_python(tmp_path)
+    assert status == 0, output
+
+
+def test_with_no_python_file_pyright_checks_nothing(tmp_path):
+    # The conventional folder holds no Python file. Pyright, given no file, would check the whole working folder and
+    # find the type error outside the folders lint-python checks.
+    (tmp_path / "tool").mkdir()
+    (tmp_path / "tool" / "notes.txt").write_text("no Python here\n")
+    (tmp_path / "subject.py").write_text(TYPE_ERROR)
+    status, output = run_lint_python(tmp_path)
+    assert status == 0, output
+
+
+# --- what a run shows ------------------------------------------------------------------------------------------
+
+
+def test_each_tool_is_named_before_its_report(tmp_path):
+    # ruff's report and Pyright's follow one another, so a line naming each tool and its version comes before what the
+    # tool says. The names and versions are as each tool reports them.
+    (tmp_path / "subject.py").write_text(CLEAN)
+    ruff = subprocess.run([str(ENVIRONMENT / "ruff"), "--version"], capture_output=True, text=True, check=True)
+    pyright = subprocess.run(
+        [str(ENVIRONMENT / "pyright"), "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "PYRIGHT_PYTHON_IGNORE_WARNINGS": "1"},
+    )
+    status, output = run_lint_python(tmp_path, "subject.py")
+    assert status == 0, output
+    # each tool's line, then the tool's own summary of a file without findings
+    shown = [ruff.stdout.strip(), "All checks passed!", pyright.stdout.strip(), "0 errors"]
+    positions = [output.find(text) for text in shown]
+    assert -1 not in positions, output
+    assert positions == sorted(positions), output
 
 
 # --- Pyright: the version bao-base's environment pins, in that environment ----------------------------------------

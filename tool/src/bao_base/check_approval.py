@@ -49,8 +49,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
+from typing import Any
 
-import eth_abi
+import eth_abi.abi
 from Crypto.Hash import keccak
 from eth_abi.exceptions import DecodingError
 
@@ -319,10 +320,11 @@ def _field(kind: str, value: object) -> str:
     return str(value)
 
 
-def _leaves(path: str, argument: Mapping, value: object) -> Iterator[tuple[str, str]]:
+def _leaves(path: str, argument: Mapping, value: Any) -> Iterator[tuple[str, str]]:
     """Each elementary field of `value`, decoded as `argument`, by its path after `path`, and its value (`_field`): a
     tuple's components by `.` and their names, or `[i]` for one with none; a dynamic array by `.length`, then each
-    element by `[i]`; a fixed array by its elements."""
+    element by `[i]`; a fixed array by its elements. `value` is what eth_abi decodes, which it types as Any: an array
+    or a tuple is a tuple, and the type in `argument` says which."""
     kind = argument["type"]
     if kind.endswith("]"):
         element = {**argument, "type": kind[: kind.rindex("[")]}
@@ -352,7 +354,7 @@ def _expanded(lines: list[str], views: Views) -> list[str]:
         if outputs is not None and RAW.fullmatch(value) is not None:
             whole = outputs[0] if len(outputs) == 1 else {"type": "tuple", "components": outputs}
             with suppress(DecodingError, UnicodeDecodeError):
-                answer = eth_abi.decode([_canonical(output) for output in outputs], bytes.fromhex(value[2:]))
+                answer = eth_abi.abi.decode([_canonical(output) for output in outputs], bytes.fromhex(value[2:]))
                 fields = list(_leaves(reading, whole, answer[0] if len(outputs) == 1 else answer))
         expanded.extend(f"{contract}\t{path}\t{written}" for path, written in fields)
     return expanded
@@ -439,7 +441,7 @@ def render(
     names = [line.entries[0] for line in approved_lines if line.section == "names" and line.entries]
     name_of = {address.lower(): name for name, address in names}
     used = set(name_of.values())
-    proposed = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
+    proposed_names = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
 
     was, now = (_values(_expanded(lines, views or {})) for lines in (readings.before, readings.after))
     changes = [
@@ -454,8 +456,8 @@ def render(
         for address in ADDRESS.findall(line):
             if address.lower() in name_of:
                 continue
-            if address.lower() in proposed:
-                base = proposed[address.lower()]
+            if address.lower() in proposed_names:
+                base = proposed_names[address.lower()]
                 name, suffix = base, 1
                 while name in used:
                     suffix += 1

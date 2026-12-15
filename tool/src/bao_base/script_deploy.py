@@ -48,10 +48,11 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
     folder = Path(forge_config(Path.cwd())["broadcast"]) / f"{script}.s.sol"
     batches = (Path("deployments") / "local" / network if local else Path("deployments") / network) / "batch"
     pending = batches.with_name("batch.pending")
+    # a file whose name gives its script gives its time too: both are read from the one name
     times = {
-        file: batch_execution.saved_at(file)
+        file: started
         for file in batches.glob("*.json")
-        if batch_execution.script_of(file) == script
+        if batch_execution.script_of(file) == script and (started := batch_execution.saved_at(file)) is not None
     }
     if next(folder.rglob("*.json"), None) is None:
         unrecorded = f"forge holds no record of the script in {folder}, a broadcast or a dry run"
@@ -104,7 +105,9 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
         left = sorted(
             file
             for file in pending.glob("*.json")
-            if batch_execution.script_of(file) == script and since < batch_execution.saved_at(file) <= recorded
+            if batch_execution.script_of(file) == script
+            and (started := batch_execution.saved_at(file)) is not None
+            and since < started <= recorded
         )
         if left:
             states = sorted(batches.parent.glob("*.state.json.pending"))

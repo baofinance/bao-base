@@ -31,6 +31,7 @@ import subprocess
 import tomllib
 from collections import Counter
 from collections.abc import Iterable
+from typing import TypeVar
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
@@ -204,6 +205,17 @@ def key(chain_id: int, address: str) -> str:
     The address is lowercased because manifests checksum it, and two spellings of one address would
     otherwise become two baselines for one artefact."""
     return f"{chain_id}/{address.lower()}"
+
+
+def identity_of(entry: Entry) -> tuple[int, str]:
+    """The chain id and the address of a contract the record identifies, the parts of its `key`. An entry without
+    either cannot be identified: `review` reports it as unreadable, and nothing after `review` meets one."""
+    if not entry.chain_id or not entry.address:
+        raise ValueError(
+            f"{entry.manifest} ({entry.section}): the entry for {entry.name} has chain id {entry.chain_id!r} and "
+            f"address {entry.address!r}, so it has no identity"
+        )
+    return entry.chain_id, entry.address
 
 
 # Every tag the record derives starts with this, which is what lets one fetch take origin's version of
@@ -588,7 +600,7 @@ def replaced_labels(repo_root: Path, labels: dict[str, object], derived: dict[st
         for tag in derived
         if isinstance(labels.get(tag), str)
         for entry, text in _earlier_entries(tag, derived, labels, held).items()
-        if text == labels[tag]
+        if isinstance(text, str) and text == labels[tag]
     }
 
 
@@ -952,7 +964,8 @@ def push_to_origin(
             holding = "none" if here is None else "another"
             to_pull.append((tag, f"origin's copy is what the record derives, and this clone holds {holding}"))
             continue
-        if here_faults:
+        # a tag that is not here has the fault of not being here
+        if here is None or here_faults:
             to_write.append((tag, ", ".join(here_faults)))
             continue
         lease = "" if there is None else there.object
@@ -1365,7 +1378,10 @@ class Review:
     untagged_libraries: list[Baseline]
 
 
-def drop(pending: dict[str, object], account: list[Problem], entry_key: str, entry: Entry, reason: str) -> None:
+_Pending = TypeVar("_Pending")
+
+
+def drop(pending: dict[str, _Pending], account: list[Problem], entry_key: str, entry: Entry, reason: str) -> None:
     """Take a contract out of a run and record why, in ONE call so neither can happen without the other.
 
     Every stage of a recovery narrows what is still being looked for - an entry that cannot be keyed, a
@@ -1476,7 +1492,7 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     # empty by itself.
     baselines = {} if ignoring_the_record else read_baselines(repo_root)
     retired = retired_state_files(repo_root, baselines.values())
-    claimed = {key(e.chain_id, e.address) for e in identified}
+    claimed = {key(*identity_of(e)) for e in identified}
     # Over EVERY identified entry, not only the unrecorded ones. Merging just the ones without a baseline
     # meant a disagreement about a RECORDED address was never computed, so a complete record drove the
     # count to zero - and zero read as health. What the manifests say about each other cannot depend on
@@ -1488,7 +1504,7 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     unrecovered = [
         entry
         for entry in merged
-        if key(entry.chain_id, entry.address) not in baselines and key(entry.chain_id, entry.address) not in elsewhere
+        if key(*identity_of(entry)) not in baselines and key(*identity_of(entry)) not in elsewhere
     ]
     # Asked once per distinct COMMIT, not once per baseline: twelve commits carry the aggregators'
     # eighty-three records, so this is twelve `--contains` calls rather than eighty-three. Every one of
@@ -1674,7 +1690,7 @@ def _by_address(entries: Iterable[Entry]) -> tuple[list[Entry], list[Problem]]:
     claimed: dict[str, dict[str, tuple[str, object]]] = {}
     contested: dict[str, set[str]] = {}
     for entry in entries:
-        entry_key = key(entry.chain_id, entry.address)
+        entry_key = key(*identity_of(entry))
         claims = claimed.setdefault(entry_key, {})
         disputed = contested.setdefault(entry_key, set())
         held = merged.get(entry_key)

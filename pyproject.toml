@@ -2,7 +2,8 @@
 name = "bao-base"
 version = "0.1.0"
 description = "Bao Finance base library with regression testing"
-requires-python = ">=3.9,<3.14"
+# 3.11 gives the standard library's tomllib, which the tools import
+requires-python = ">=3.11,<3.14"
 
 dependencies = [
   "ruff==0.15.22",
@@ -16,6 +17,9 @@ dependencies = [
   "shfmt-py==4.3.0",
   # Core data utilities
   "pandas~=2.2.3",
+  # pandas' types for lint-python's Pyright, which the pandas team publishes beside pandas: the release for the pandas
+  # above.
+  "pandas-stubs==2.2.3.250527",
   "tabulate~=0.9.0",
   "toml~=0.10.2",
   "python-dotenv~=1.1.0",

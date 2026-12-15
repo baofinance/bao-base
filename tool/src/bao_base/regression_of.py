@@ -27,14 +27,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE, log, ratchet
+from bao_base import BAO_BASE, log, ratchet, summary
 
 LOGGER = logging.getLogger(__name__)
 
 
 @log.entry_point
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser = argparse.ArgumentParser(description=summary(__doc__))
     parser.add_argument("type", help="the run whose metric is checked: gas, coverage, sizes, ...")
     parser.add_argument("arguments", nargs=argparse.REMAINDER, help="the run's own arguments, flags included")
     parsed = parser.parse_args()
@@ -63,6 +63,7 @@ def main():
             text=True,
             encoding="utf-8",
         )
+        assert process.stdout is not None, "Popen was given stdout=PIPE"
         for line in process.stdout:
             sys.stdout.write(line)
             copy.write(line)

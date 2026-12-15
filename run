@@ -49,10 +49,11 @@ def main(arguments: list[str]) -> int:
         )
         return 1
     verbosity = log.verbosity(os.environ)
+    # -q is uv's quietest level that still shows its errors: -qq hides them too
     if verbosity < 0:
-        quiet = ["-qq", "--no-progress"]
+        quiet = ["-q", "--no-progress"]
     elif verbosity == 0:
-        quiet = ["-qq"]
+        quiet = ["-q"]
     elif verbosity == 1:
         quiet = ["-q"]
     elif verbosity == 2:
@@ -93,10 +94,14 @@ def main(arguments: list[str]) -> int:
         status = 128 - status
     # uv's environment, which UV_PROJECT_ENVIRONMENT names when it is not .venv; a relative path is from bao-base
     installed = BAO_BASE / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv") / "bin" / entry_point
-    if status != 0 and not installed.exists():
-        LOGGER.error(f"no tool named {name}: no entry point {entry_point} in {BAO_BASE / 'pyproject.toml'}")
-    elif status != 0:
-        LOGGER.error(f"{name} failed with exit code {status}")
+    if status != 0:
+        failure = f"{name} failed with exit code {status}"
+        # the tool did not start: an unknown name, or an environment uv could not build, whose error it showed
+        if not installed.exists():
+            failure += (
+                f". There is no {installed}. Each tool is an entry point declared in {BAO_BASE / 'pyproject.toml'}."
+            )
+        LOGGER.error(failure)
     return status
 
 

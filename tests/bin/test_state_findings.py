@@ -68,7 +68,8 @@ _MINTER_RECORD = _baseline(
 )
 
 
-def _never(address, estimate):
+def _never(address, *_):
+    """A creation finder that fails the test: `complete`'s, which is also told the network, and the one it hands on."""
     raise AssertionError(f"the chain was asked about {address}")
 
 
@@ -756,7 +757,9 @@ class _Response:
 
 
 def test_a_rate_limit_is_waited_out_and_the_key_read_once(monkeypatch):
-    answers = [{"status": "0", "message": "NOTOK", "result": "Max calls per sec rate limit reached (5/sec)"}]
+    answers: list[dict[str, object]] = [
+        {"status": "0", "message": "NOTOK", "result": "Max calls per sec rate limit reached (5/sec)"}
+    ]
     answers.append({"status": "1", "message": "OK", "result": []})
     urls = []
 
@@ -797,6 +800,18 @@ def test_an_unreachable_etherscan_is_refused_without_the_key(monkeypatch):
     with pytest.raises(state_findings.EtherscanRefused) as refused:
         state_findings.etherscan(lambda: "SECRETKEY")({"module": "logs"})
     assert "SECRETKEY" not in str(refused.value)
+
+
+def test_a_fetch_allowed_no_attempt_is_refused(monkeypatch):
+    # A fetch makes at least one request: allowed none, it has no answer to give, and asks Etherscan nothing.
+    urls = []
+    monkeypatch.setattr(state_findings.urllib.request, "urlopen", lambda url, timeout: urls.append(url))
+
+    with pytest.raises(ValueError) as refused:
+        state_findings.etherscan(lambda: "SECRETKEY", attempts=0)({"module": "logs"})
+
+    assert str(refused.value) == "attempts is 0: a fetch makes at least one"
+    assert urls == []
 
 
 def test_incomplete_counts_the_entries_each_file_would_take_reading_no_chain(repo):

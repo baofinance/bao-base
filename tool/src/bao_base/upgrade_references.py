@@ -78,12 +78,12 @@ def check(upgrades_core_report: Path, bao_predecessor: Mapping[str, str], scope:
         version = int(versioned["version"])
         oz_predecessor = contract["predecessor"]
         bao = bao_predecessor.get(name)
+        predecessor = oz_predecessor if oz_predecessor is not None else bao
         if oz_predecessor is not None and bao is not None:
             problems.append(
                 f"{name}: declares BOTH @custom:oz-upgrades-from and @custom:bao-upgrades-from — use exactly one"
             )
-        elif oz_predecessor is not None or bao is not None:
-            predecessor = oz_predecessor if oz_predecessor is not None else bao
+        elif predecessor is not None:
             tag = "oz" if oz_predecessor is not None else "bao"
             predecessor_versioned = _VERSIONED.match(predecessor)
             if predecessor_versioned is None or predecessor_versioned["family"] != family:

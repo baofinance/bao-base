@@ -34,7 +34,7 @@ def run_ci(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([str(RUN), "CI", *args], cwd=BAO_BASE, capture_output=True, text=True)
 
 
-def run_ci_against(base_dir: Path, *args: str, cwd: Path = None) -> subprocess.CompletedProcess:
+def run_ci_against(base_dir: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     """bao-CI against a substitute BAO_BASE_DIR, so the actions it finds can be controlled.
 
     Invoked directly rather than through `run`, which would supply the real BAO_BASE_DIR.

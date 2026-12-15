@@ -24,3 +24,10 @@ def default_paths() -> list[str]:
 def run(*args: str) -> int:
     """Run the ruff of the environment this runs in, bao-base's; return ruff's exit code."""
     return subprocess.run(["ruff", *args]).returncode
+
+
+def files(*paths: str) -> list[str]:
+    """The files `ruff check` checks under `paths`, each an absolute path. Ruff's settings decide which files are
+    Python: its `extend-include` adds scripts without a .py ending, and its excludes leave folders such as lib out."""
+    listed = subprocess.run(["ruff", "check", "--show-files", *paths], stdout=subprocess.PIPE, text=True, check=True)
+    return listed.stdout.splitlines()

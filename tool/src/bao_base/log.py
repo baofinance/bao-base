@@ -31,7 +31,7 @@ import sys
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import Mapping, TextIO
+from typing import Mapping, Protocol
 
 # The levels between INFO and DEBUG, each shown from the verbosity of its number.
 INFO1 = logging.INFO - 2
@@ -100,7 +100,17 @@ class _Formatter(logging.Formatter):
         return f"{level}{text}"
 
 
-def configure(environ: Mapping[str, str], stream: TextIO) -> None:
+class Stream(Protocol):
+    """What `configure` uses of the stream it shows messages on: whether it is a terminal, a write and a flush."""
+
+    def isatty(self) -> bool: ...
+
+    def write(self, text: str, /) -> int: ...
+
+    def flush(self) -> None: ...
+
+
+def configure(environ: Mapping[str, str], stream: Stream) -> None:
     """Show every message on `stream`, as `environ`'s BAO_BASE_VERBOSITY, DEBUG and NO_COLOR ask. Configuring again
     replaces what an earlier configuration set: its handlers, known by their formatter, and its levels. A handler
     another put on the root logger, such as pytest's log capture, stays."""
@@ -159,7 +169,7 @@ def entry_point(main: Callable[..., int | None]) -> Callable[..., int | None]:
                     raised.filename,
                     raised.lineno or 0,
                     str(failure),
-                    None,
+                    (),
                     None,
                     raised.name,
                 )

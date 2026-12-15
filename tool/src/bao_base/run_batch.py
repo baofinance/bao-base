@@ -190,6 +190,8 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
     before = int(_ask(["block-number"]))
     snapshot = _rpc("evm_snapshot")
     failure = None
+    # the block the batch is mined in; it holds the whole batch when no failure is found
+    block = None
     _rpc("evm_setAutomine", "false")
     try:
         nonce = int(_ask(["nonce", signer]))
@@ -208,11 +210,11 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
             problem = block_problem(held, transactions)
             if problem:
                 failure = f"block {block} {problem}"
-        if failure is None:
-            for number, (call, transaction) in enumerate(zip(batch.calls, transactions), start=1):
-                if _rpc("eth_getTransactionReceipt", transaction)["status"] != "0x1":  # type: ignore[index]
-                    failure = f"call {number} of {count}, to {call.to}, failed in block {block}"
-                    break
+            else:
+                for number, (call, transaction) in enumerate(zip(batch.calls, transactions), start=1):
+                    if _rpc("eth_getTransactionReceipt", transaction)["status"] != "0x1":  # type: ignore[index]
+                        failure = f"call {number} of {count}, to {call.to}, failed in block {block}"
+                        break
         if failure is not None:
             _rpc("anvil_dropAllTransactions")
             reverted = _rpc("evm_revert", str(snapshot))

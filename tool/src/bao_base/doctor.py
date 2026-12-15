@@ -1323,6 +1323,7 @@ def _setting_paths(root: Path, key: str, value: str | list[str]) -> list[str]:
     environment on the computer shares: only its folders are followed, so one environment's python does not pass for
     another's."""
     if key == INTERPRETER:
+        assert isinstance(value, str), f"{INTERPRETER} is one path, not {value!r}"
         path = root / value
         return [str(path.parent.resolve() / path.name)]
     return [str((root / entry).resolve()) for entry in value]

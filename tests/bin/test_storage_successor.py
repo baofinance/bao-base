@@ -18,6 +18,7 @@ is a pool's reward integrals: the inner key of `mapping(address => mapping(uint8
 import copy
 import json
 import os
+from typing import Any
 
 import pytest
 
@@ -29,7 +30,7 @@ def _int(bits, signed=False):
     return {"encoding": "inplace", "label": ("int" if signed else "uint") + str(bits), "numberOfBytes": str(bits // 8)}
 
 
-BASE_TYPES = {
+BASE_TYPES: dict[str, dict[str, Any]] = {
     "t_uint256": _int(256),
     "t_uint192": _int(192),
     "t_uint136": _int(136),
@@ -125,6 +126,8 @@ def contained(kind, amount="t_uint104"):
             "value": "t_inner",
         }
         member = "t_outer"
+    else:
+        raise ValueError(f"no container kind {kind!r}")
     types["t_root"] = {
         "encoding": "inplace",
         "label": "struct Root",
@@ -258,6 +261,8 @@ def keyed(kind, key="t_uint8", amount=None):
             "value": "t_inner",
         }
         member = "t_outer"
+    else:
+        raise ValueError(f"no container kind {kind!r}")
     types["t_root"] = {
         "encoding": "inplace",
         "label": "struct Root",
@@ -1857,7 +1862,7 @@ def _compiled(layouts, requested=("abi", "storageLayout")):
     contracts = {}
     for contract, storage in layouts.items():
         source, name = contract.split(":")
-        entry = {"abi": []}
+        entry: dict[str, object] = {"abi": []}
         if storage:
             entry["storageLayout"] = {"storage": storage, "types": {}}
         contracts.setdefault(source, {})[name] = entry

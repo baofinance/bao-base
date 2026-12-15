@@ -413,11 +413,11 @@ class _Forge:
         self.pending_written = None
         self.pending_seen_by_forge = None
         self.forge_environment = None
-        self.batches = ()
+        self.batches: tuple[str, ...] = ()
         self.broadcast_folder = "broadcast"
-        self.recorded = None
-        self.receipts = None
-        self.linked = ()
+        self.recorded: tuple[str, ...] | None = None
+        self.receipts: dict[str, str] | None = None
+        self.linked: tuple[str, ...] = ()
         self.git_status = ""
         self.without_code = set()
         self.reports = []

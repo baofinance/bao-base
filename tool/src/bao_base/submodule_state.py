@@ -637,7 +637,7 @@ def read_facts(repo_root: Path, path: str, display: str | None = None) -> Facts:
         path=display or path,
         directory=submodule,
         index_gitlink=staged[1] if len(staged) > 1 else None,
-        worktree=checked_out.stdout.strip() if readable else None,
+        worktree=checked_out.stdout.strip() if checked_out is not None and readable else None,
         # The first line only: git puts what it could not do there, and repeats itself afterwards
         # about which command it gave up on, which the reader already knows.
         unreadable=refusal[0] if refusal else None,

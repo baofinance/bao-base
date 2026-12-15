@@ -165,7 +165,7 @@ def main(argv: list[str] | None = None) -> None:
         raise log.Failure("give --block or --tx, one of them: the node forks at it")
 
     if arguments.transaction is not None:
-        spec = arguments.transaction
+        spec: str = arguments.transaction
         transaction = spec
         if not TRANSACTION_HASH.fullmatch(spec):
             _, transactions = _fork_block_registry()
