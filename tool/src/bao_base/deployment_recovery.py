@@ -32,7 +32,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bao_base.dependency_folders import UnreadableGitmodules, checked_out, declared_submodules, submodules_at_every_depth
+from bao_base.dependency_folders import (
+    UnreadableGitmodules,
+    checked_out,
+    declared_submodules,
+    repository_identity,
+    submodules_at_every_depth,
+)
 
 
 class GitFailed(RuntimeError):
@@ -575,7 +581,7 @@ def checkouts_of(parent_repo: Path, parent_commit: str, path: str, checkouts: di
         return
     entry = next((entry for entry in declared if entry.path == path), None)
     if entry is not None and entry.url is not None:
-        yield from checkouts.get(_repository_identity(entry.url), [])
+        yield from checkouts.get(repository_identity(entry.url), [])
 
 
 def submodules_at(repo_root: Path, commit: str, checkouts: dict) -> dict[str, tuple[str, Path | None]]:
@@ -699,25 +705,6 @@ def source_blobs(
     return found
 
 
-def _repository_identity(url: str) -> str:
-    """What a remote URL NAMES, independent of how it happens to be written.
-
-    `git@host:org/repo.git`, `https://host/org/repo` and `ssh://git@host/org/repo/` are one
-    repository. Comparing the text instead would miss the checkout that holds the objects, purely
-    because it was cloned over a different transport."""
-    text = url.strip().rstrip("/")
-    for scheme in ("https://", "http://", "ssh://", "git://"):
-        if text.startswith(scheme):
-            text = text[len(scheme) :]
-    if "@" in text:
-        # `user@host:org/repo` - the colon separates host from path in scp-style form, and is not
-        # one in any of the others by this point.
-        text = text.partition("@")[2].replace(":", "/", 1)
-    if text.endswith(".git"):
-        text = text[: -len(".git")]
-    return text.lower()
-
-
 def holds(repo: Path, commit: str) -> bool:
     """Whether `repo`'s object store has `commit`. The only thing that makes a checkout a source.
 
@@ -744,7 +731,7 @@ def checkouts_by_repository(repo_root: Path) -> dict[str, list[Path]]:
     for repo in [repo_root, *(folder for folder in folders if checked_out(folder) is not None)]:
         origin = subprocess.run(["git", "remote", "get-url", "origin"], cwd=repo, capture_output=True, text=True)
         if origin.returncode == 0:
-            found.setdefault(_repository_identity(origin.stdout), []).append(repo)
+            found.setdefault(repository_identity(origin.stdout.strip()), []).append(repo)
     return found
 
 

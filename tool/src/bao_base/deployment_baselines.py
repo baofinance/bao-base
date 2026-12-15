@@ -1254,6 +1254,16 @@ def retired_state_files(repo_root: Path, baselines: Iterable[Baseline]) -> set[s
     }
 
 
+def also_naming(baselines: dict[str, Baseline], taken: dict[str, str]) -> dict[str, Baseline]:
+    """`baselines` with each baseline that names a state file of `taken` naming too the state file that took it, so
+    that retiring the taken file keeps the baseline. Each other baseline is as it was."""
+    named: dict[str, Baseline] = {}
+    for entry_key, baseline in baselines.items():
+        takers = {taken[state_file] for state_file in baseline.stateFiles if state_file in taken}
+        named[entry_key] = replace(baseline, stateFiles=sorted({*baseline.stateFiles, *takers})) if takers else baseline
+    return named
+
+
 def without_retired(baselines: dict[str, Baseline], retired: set[str]) -> dict[str, Baseline]:
     """`baselines` with each of `retired` taken off every baseline's state files, and each baseline that names no
     other dropped: the record lists only what live state files name."""

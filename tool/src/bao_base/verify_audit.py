@@ -13,8 +13,11 @@ needs an RPC, which is why it is a switch and not part of every run. It is ADDIT
 an entry: delete `deployed.json` to rebuild the record from nothing, or delete one entry to correct it.
 The one thing it takes off the record is a retired state file: one moved, at its full path, under
 `deprecated/`, which retires its deployment. Each entry only retired files name is dropped, and the tags of
-that deployment are then derived no more. Then it makes, and corrects where they differ from what the record derives, the tag each recorded commit
-derives - on this computer only, where they and the record can be checked before anything is published.
+that deployment are then derived no more. First it takes each older state file, a deploy's `state.json` with
+no salt prefix, into the one state file beside it, and retires it: each entry it named then names the file
+that took it, and keeps its commit. Then it makes, and corrects where they differ from what the record
+derives, the tag each recorded commit derives - on this computer only, where they and the record can be
+checked before anything is published.
 
 `--push` publishes the current branch and those tags: only from a clean checkout (`git status` lists
 nothing), and only the names the record derives. One atomic push carries the branch, every tag origin

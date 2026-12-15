@@ -20,7 +20,12 @@ from typing import NamedTuple
 import pytest
 
 from bao_base import dependency_folders, submodule_state
-from bao_base.dependency_folders import UnreadableGitmodules, declared_submodules, submodules_at_every_depth
+from bao_base.dependency_folders import (
+    UnreadableGitmodules,
+    declared_submodules,
+    repository_identity,
+    submodules_at_every_depth,
+)
 from bao_base.submodule_state import (
     COOKBOOK,
     COOKBOOK_LEFT_BEHIND,
@@ -1010,3 +1015,22 @@ def test_a_gitmodules_git_cannot_read_in_a_commit_or_the_index_is_reported(tmp_p
         declared_submodules(tmp_path, revision)
 
     assert "bad config line" in str(refused.value), refused.value
+
+
+@pytest.mark.parametrize(
+    ("spelling", "identity"),
+    [
+        ("git@github.com:BaoFinance/bao-base.git", "github.com/baofinance/bao-base"),
+        ("https://github.com/baofinance/bao-base", "github.com/baofinance/bao-base"),
+        ("https://github.com/baofinance/bao-base.git/", "github.com/baofinance/bao-base"),
+        ("ssh://git@github.com/baofinance/bao-base/", "github.com/baofinance/bao-base"),
+        ("github.com:baofinance/bao-base", "github.com/baofinance/bao-base"),
+        ("/home/me/bao-base", "home/me/bao-base"),
+        ("/home/me/bao-base.git", "home/me/bao-base"),
+        ("file:///home/me/bao-base/", "home/me/bao-base"),
+    ],
+)
+def test_every_spelling_of_one_repository_has_one_identity(spelling, identity):
+    # A repository's URL can be written with or without its scheme, a user, `:` or `/` after the host, a trailing
+    # `.git` or `/`, and in any case. On disk, as a path or a file:// URL. Each spelling names the one repository.
+    assert repository_identity(spelling) == identity

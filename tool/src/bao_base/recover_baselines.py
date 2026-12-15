@@ -40,6 +40,7 @@ from bao_base.deployment_baselines import (
     UnreadableRecord,
     add,
     add_labels,
+    also_naming,
     commit_reach,
     delete_replaced_tags,
     derived_tags,
@@ -102,6 +103,7 @@ from bao_base.state_findings import (
     UnreadableStateFile,
     etherscan,
     etherscan_key,
+    take_older_state_files,
     upgrades,
     verified_source,
 )
@@ -1527,10 +1529,18 @@ def run(
     # The failing endings' closing line, said after the timings.
     verdict = ""
     try:
-        # A state file moved under deprecated/ at its full path retires its deployment: the record keeps only what
-        # live state files name, so the retired file's tags are derived no more. First, so nothing after reads it.
+        state_problems: list[str] = []
         if write and not regenerate:
-            recorded_now = read_baselines(root)
+            # An older state file, a deploy's `state.json` with no salt prefix, is taken into the state file beside it
+            # and retired. The record's entries it named then name the file that took it too, so the retirement below
+            # keeps them, each with the commit that built it.
+            with _stage("older state files", "take each older state file into the state file beside it"):
+                taken, state_problems = take_older_state_files(root)
+            for problem in state_problems:
+                LOGGER.info(f"  {problem}")
+            # A state file moved under deprecated/ at its full path retires its deployment: the record keeps only what
+            # live state files name, so the retired file's tags are derived no more. First, so nothing after reads it.
+            recorded_now = also_naming(read_baselines(root), taken)
             retired = retired_state_files(root, recorded_now.values())
             if retired:
                 kept = without_retired(recorded_now, retired)
@@ -1539,9 +1549,10 @@ def run(
                     f"retired {len(retired)} state file(s), {', '.join(sorted(retired))}: dropped"
                     f" {len(recorded_now) - len(kept)} recorded contract(s) only they named",
                 )
-        # Before the review, so a library a state file now records is one the recovery proves; and again after it,
-        # for the links of each library it proved. Not before a regeneration, which never reads the existing record.
-        state_problems = _complete_state_files(root) if write and not regenerate else []
+            # Before the review, so a library a state file now records is one the recovery proves; and again after
+            # it, for the links of each library it proved. Not before a regeneration, which never reads the existing
+            # record.
+            state_problems += _complete_state_files(root)
         with _stage("review", "review the manifests and the record"):
             found = review(root, ignoring_the_record=regenerate)
         # A deployed contract is a chain AND an address: `0xA8643E35…` is `Aggregator_stETH_AAPL_arbitrum`

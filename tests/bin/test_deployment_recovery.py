@@ -1615,3 +1615,15 @@ def test_a_commit_whose_gitmodules_git_cannot_read_names_only_its_folder(tmp_pat
 
     assert list(checkouts_of(superproject, readable, "lib/dep", checkouts)) == [superproject / "lib" / "dep"] * 2
     assert list(checkouts_of(superproject, broken, "lib/dep", checkouts)) == [superproject / "lib" / "dep"]
+
+
+def test_checkouts_of_one_repository_are_grouped_however_its_url_is_spelled(tmp_path):
+    # A path and a file:// URL name one repository on disk, as an ssh and an https URL name one on a forge. The
+    # checkouts cloned by each are checkouts of that one repository, wherever the tree holds them.
+    superproject, _ = superproject_with_a_dependency(tmp_path)
+    mirror = f"file://{tmp_path / 'dependency'}"
+    git(superproject, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", mirror, "lib/mirror")
+
+    assert list(checkouts_by_repository(superproject).values()) == [
+        [superproject / "lib" / "dep", superproject / "lib" / "mirror"]
+    ]

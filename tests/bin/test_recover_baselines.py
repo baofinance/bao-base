@@ -4269,6 +4269,61 @@ def test_write_leaves_the_entries_of_a_deleted_state_file(tmp_path, monkeypatch)
     assert set(read_baselines(repo)) == {key(1, ADDRESS_A), key(1, ADDRESS_B)}
 
 
+def test_write_takes_an_older_state_file_and_its_contracts_keep_their_baselines(tmp_path, monkeypatch):
+    # bao-base's pauser deploy wrote `state.json`, with no salt prefix, and the record names that file. One --write
+    # takes it into the `<salt prefix>.state.json` beside it and retires it: the entry names the file that took it
+    # alone, and keeps everything else, the commit that built it included. A second --write changes neither file.
+    from dataclasses import replace
+
+    from bao_base import state_findings
+
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    recorded = read_baselines(repo)[key(1, ADDRESS_A)]
+    mainnet = repo / "deployments" / "mainnet"
+    a_entry = {"contractSource": "src/A.sol", "contractType": "A", "deploymentTime": DEPLOYED}
+    older = {"schemaVersion": 1, "network": "mainnet", "chainId": 1, "implementations": {ADDRESS_A: a_entry}}
+    (mainnet / "state.json").write_text(json.dumps(older, indent=2) + "\n")
+    newest = {"schemaVersion": 2, "network": "mainnet", "chainId": 1}
+    (mainnet / "harbor_v1.state.json").write_text(
+        json.dumps({**newest, "implementations": {}, "libraries": {}, "proxies": {}}, indent=2) + "\n"
+    )
+    (repo / "deployed-labels.toml").write_text(
+        f'"deploy/mainnet/harbor_v1.state@{DEPLOYED.replace(":", "-")}" = "the fixture\'s deploy"\n'
+    )
+    written: list[Path] = []
+
+    def writer(root, state_file, found, run=None):
+        """The Solidity writer's part here: each finding's facts set on the entry at its address, however spelt."""
+        document = json.loads(state_file.read_text())
+        for section in ("implementations", "libraries"):
+            for address, facts in getattr(found, section).items():
+                spelt = next((held for held in document[section] if held.lower() == address), address)
+                document[section][spelt] = {**document[section].get(spelt, {}), **facts}
+        state_file.write_text(json.dumps({**document, "schemaVersion": 2}, indent=2) + "\n")
+        written.append(state_file)
+
+    monkeypatch.setattr(state_findings, "write", writer)
+
+    assert recover.run(repo, write=True) == 0
+
+    assert read_baselines(repo) == {
+        key(1, ADDRESS_A): replace(recorded, stateFiles=["deployments/mainnet/harbor_v1.state.json"])
+    }
+    assert recorded.commit == head
+    assert not (mainnet / "state.json").exists()
+    assert json.loads((repo / "deprecated" / "deployments" / "mainnet" / "state.json").read_text()) == older
+    taker = json.loads((mainnet / "harbor_v1.state.json").read_text())
+    assert taker["implementations"][ADDRESS_A]["contractType"] == "A"
+
+    files = (repo / "deployed.json").read_text(), (mainnet / "harbor_v1.state.json").read_text()
+    written.clear()
+    assert recover.run(repo, write=True) == 0
+    assert ((repo / "deployed.json").read_text(), (mainnet / "harbor_v1.state.json").read_text()) == files
+    assert written == []
+
+
 def an_earlier_contract_recorded(repo: Path, head: str) -> str:
     """The record gains another contract from A's commit and state file, deployed a day before A, so the
     tag's name moves to its time, which this returns. Its source is A's, which that commit holds."""

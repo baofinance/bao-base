@@ -45,6 +45,19 @@ class Declared:
     branch: str | None
 
 
+def repository_identity(url: str) -> str:
+    """What a repository's URL names, however it is written: the host and the path, in lower case, without the
+    scheme, a user, or a trailing `.git` or `/`. `git@github.com:Owner/repo.git`, `https://github.com/owner/repo`
+    and `ssh://git@github.com/owner/repo/` name one repository, as `/home/me/repo` and `file:///home/me/repo` do.
+
+    Two checkouts of one dependency can be cloned by two spellings, and one dependency can sit at two folder names,
+    so this, not the text or the folder, says which repository a checkout holds."""
+    text = url.rstrip("/").removesuffix(".git")
+    text = text.split("://", 1)[-1]
+    text = text.split("@", 1)[-1]
+    return "/".join(part for part in text.replace(":", "/").split("/") if part).lower()
+
+
 def declared_submodules(repo_dir: Path, revision: str | None = None) -> list[Declared]:
     """Every submodule a `.gitmodules` in `repo_dir` declares, in the order of their paths, which is the order git
     lists them in: the working tree's file, or the one `revision` records - "HEAD", or "" for the index.

@@ -549,6 +549,28 @@ def test_without_the_retired_files_an_entry_only_they_name_is_dropped_and_the_re
     assert [tag for tag in derived_tags(kept.values()) if tag.startswith("deploy/mainnet/test@")] == [], "after"
 
 
+def test_each_entry_an_older_state_file_names_also_names_the_file_that_took_it():
+    # An entry the older state file names, alone or beside another, names the file that took it too, so retiring the
+    # older file leaves the entry, with its commit, block and bytecode. An entry it does not name is as it was.
+    from bao_base.deployment_baselines import also_naming
+
+    older, taker, other = (
+        "deployments/mainnet/state.json",
+        "deployments/mainnet/harbor_v1.state.json",
+        "deployments/mainnet/test.json",
+    )
+    alone = replace(PAUSER, address="0x" + "11" * 20, stateFiles=[older])
+    beside = replace(PAUSER, address="0x" + "22" * 20, stateFiles=[older, other])
+    unnamed = replace(PAUSER, address="0x" + "33" * 20, stateFiles=[other])
+    record = {key(1, baseline.address): baseline for baseline in (alone, beside, unnamed)}
+
+    assert also_naming(record, {older: taker}) == {
+        key(1, alone.address): replace(alone, stateFiles=[taker, older]),
+        key(1, beside.address): replace(beside, stateFiles=[taker, older, other]),
+        key(1, unnamed.address): unnamed,
+    }
+
+
 def test_a_baseline_two_state_files_claim_is_in_a_tag_for_each():
     # 44 of the aggregators' addresses are in two manifests, and one commit serves several files - so the
     # state file, not the commit alone, is what a tag is for.

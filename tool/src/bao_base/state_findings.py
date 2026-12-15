@@ -36,6 +36,11 @@ which hand edits set to a later implementation than its deploy's; schema 2 lists
 deploy's, so that one must be among the implementations its events name. A schema-1 file with nothing to add is
 rewritten all the same, so every file is in the newest schema.
 
+An older state file, a `state.json` a deploy wrote before state files were named by their salt prefix, is taken into
+the one state file beside it: each implementation it holds that the state file does not is added, for the proxy it
+names or for every proxy, `*`, and the older file is retired, moved under `deprecated/` at its full path. One with no
+state file beside it is left where it is. The cases that leave one as a problem are on `take_older_state_files`.
+
 The Etherscan key is the one forge verifies with: forge's `etherscan` entry for the network names a variable, read
 from the environment, else from the project's `.env`, as forge and bao-base's launcher read it. It is never printed.
 
@@ -58,7 +63,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bao_base import BAO_BASE
-from bao_base.deployment_baselines import Baseline, dependency_baselines, key
+from bao_base.deployment_baselines import DEPRECATED, Baseline, dependency_baselines, key
 from bao_base.deployment_records import _archived, _not_ignored
 from bao_base.forge_config import forge_config
 
@@ -442,6 +447,87 @@ def write(
         raise RuntimeError(f"{' '.join(command)} failed:\n{done.stdout}{done.stderr}")
 
 
+def _older_state_files(root: Path) -> list[tuple[Path, dict, list[Path]]]:
+    """Each older state file under `deployments/` that git does not ignore, with its document and the state files
+    beside it. An older state file is a `state.json` holding implementations, as a deploy wrote it before state files
+    were named by their salt prefix. A `state.json` of another shape, such as the aggregators' oracles, is not one."""
+    present = [path for path in sorted((root / "deployments").rglob("state.json")) if not _archived(path)]
+    beside = state_files(root)
+    older: list[tuple[Path, dict, list[Path]]] = []
+    for path in _not_ignored(root, present):
+        document = json.loads(path.read_text())
+        if document.get("implementations"):
+            older.append((path, document, [state_file for state_file in beside if state_file.parent == path.parent]))
+    return older
+
+
+def take_older_state_files(
+    root: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run
+) -> tuple[dict[str, str], list[str]]:
+    """Each older state file under `root` taken into the one state file beside it, and retired: moved under
+    `deprecated/` at its full path. Each implementation it holds that the state file does not is handed to the writer,
+    for the proxy it names, or for every proxy, `*`. Returns the state file that took each older one, by their paths
+    from `root`, and the problems that left one where it is.
+
+    An older file with no state file beside it is left, and said: its folder has nothing to take it into. One is left as
+    a problem where several state files are beside it, where it holds proxies or libraries, where its path under
+    `deprecated/` exists already, where its chain is not the state file's, and where the state file holds one of its
+    addresses as another contract."""
+    taken: dict[str, str] = {}
+    problems: list[str] = []
+    for older, document, beside in _older_state_files(root):
+        name = os.path.relpath(older, root)
+        retired = root / DEPRECATED / name
+        held_sections = [section for section in ("libraries", "proxies") if document.get(section)]
+        if not beside:
+            LOGGER.info(f"  {name}: an older state file, left where it is: no state file is beside it")
+            continue
+        if len(beside) > 1:
+            names = ", ".join(os.path.relpath(path, root) for path in beside)
+            problems.append(f"{name}: not taken: {len(beside)} state files are beside it, {names}")
+            continue
+        if held_sections:
+            problems.append(f"{name}: not taken: it holds {' and '.join(held_sections)}")
+            continue
+        if retired.exists():
+            problems.append(f"{name}: not taken: {os.path.relpath(retired, root)} exists already")
+            continue
+        taker = beside[0]
+        taker_name = os.path.relpath(taker, root)
+        into = json.loads(taker.read_text())
+        if (document["network"], int(document["chainId"])) != (into["network"], int(into["chainId"])):
+            problems.append(
+                f"{name}: not taken into {taker_name}: it is for {document['network']} ({document['chainId']}), and"
+                f" {taker_name} for {into['network']} ({into['chainId']})"
+            )
+            continue
+        holding = {address.lower(): entry for address, entry in (into.get("implementations") or {}).items()}
+        found = Findings()
+        clashes: list[str] = []
+        for address, entry in document["implementations"].items():
+            held = holding.get(address.lower())
+            if held is None:
+                found.implementations[address.lower()] = {"proxy": "*", **entry}
+            elif held.get("contractType") != entry.get("contractType"):
+                clashes.append(
+                    f"{name}: not taken into {taker_name}: {address} is {entry.get('contractType')} in it, and"
+                    f" {held.get('contractType')} in {taker_name}"
+                )
+        if clashes:
+            problems.extend(clashes)
+            continue
+        if found:
+            write(root, taker, found, run)
+        retired.parent.mkdir(parents=True, exist_ok=True)
+        older.rename(retired)
+        taken[name] = taker_name
+        LOGGER.info(
+            f"  {name}: taken into {taker_name}, {len(found.implementations)} implementation(s) added, and retired"
+            f" to {os.path.relpath(retired, root)}"
+        )
+    return taken, problems
+
+
 def complete(
     root: Path,
     baselines: dict[str, Baseline],
@@ -495,7 +581,8 @@ def incomplete(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, in
     """Each state file `complete` would change from the record, with how many entries, reading no chain: one in an
     older schema, whose entries the record completes, or whose proxies run an implementation it holds no entry for.
     An entry to add counts whether or not the chain shows its creation or Etherscan holds its source; the proxies'
-    later implementations are the chain's to check."""
+    later implementations are the chain's to check. Then each older state file with a state file beside it, with its
+    implementations: `take_older_state_files` takes it, or says why not."""
     counted: list[tuple[str, int]] = []
     elsewhere = dependency_baselines(root)
     for state_file in state_files(root):
@@ -512,4 +599,9 @@ def incomplete(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, in
             raise UnreadableStateFile(f"{os.path.relpath(state_file, root)}: {unreadable}") from None
         if found or document.get("schemaVersion") != 2:
             counted.append((os.path.relpath(state_file, root), len(found.implementations) + len(found.libraries)))
+    counted.extend(
+        (os.path.relpath(older, root), len(document["implementations"]))
+        for older, document, beside in _older_state_files(root)
+        if beside
+    )
     return counted

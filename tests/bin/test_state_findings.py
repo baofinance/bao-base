@@ -829,3 +829,181 @@ def test_incomplete_counts_a_file_in_an_older_schema(repo):
 def test_incomplete_counts_an_implementation_a_proxy_runs_with_no_entry(repo):
     _add(repo, "harbor_v1.state.json", _schema_2_proxy([PAUSER]))
     assert state_findings.incomplete(repo, _record()) == [("deployments/mainnet/harbor_v1.state.json", 1)]
+
+
+# ── an older state file: a deploy's `state.json`, named before state files took their salt prefix ──────
+
+# The pauser as bao-base's deploy wrote it: for no proxy, under its address as the deploy spelt it. And an
+# implementation for a proxy, which keeps it.
+_PAUSER_SPELT = "0x00000000000000000000000000000000000000D8"
+_OLDER_PAUSER = {
+    "contractSource": "src/BaoPauser_v1.sol",
+    "contractType": "BaoPauser_v1",
+    "deploymentTime": "2026-03-21T13:44:18Z",
+}
+_OLDER_MINTER = {**_MINTER_ENTRY, "deploymentTime": "2025-12-19T21:38:23Z"}
+_OLDER = "deployments/mainnet/state.json"
+_TAKER = "deployments/mainnet/harbor_v1.state.json"
+
+
+def _older(implementations: dict) -> dict:
+    """An older state file's document, as bao-base's pauser deploy wrote it: schema 1, and implementations alone."""
+    return {
+        "schemaVersion": 1,
+        "network": "mainnet",
+        "chainId": 1,
+        "lastUpdated": "2026-03-21T13:44:18Z",
+        "implementations": implementations,
+    }
+
+
+def test_an_older_state_file_is_taken_into_its_folders_state_file_and_retired(repo):
+    # The writer is given the one state file beside the older file, and each implementation the older file holds, for
+    # the proxy it names or for every proxy, `*`, with its source, contract and time. The older file then moves under
+    # deprecated/ at its full path, which retires it.
+    older = _add(repo, "state.json", _older({_PAUSER_SPELT: _OLDER_PAUSER, MINTER: _OLDER_MINTER}))
+    taker = _add(repo, "harbor_v1.state.json", _done())
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, problems) == ({_OLDER: _TAKER}, [])
+    assert [call[0][5] for call in run.calls] == [str(taker)]
+    assert json.loads((repo / "tmp" / "harbor_v1.state.json.findings.json").read_text()) == {
+        "implementations": {PAUSER: {"proxy": "*", **_OLDER_PAUSER}, MINTER: _OLDER_MINTER},
+        "libraries": {},
+        "proxies": {},
+    }
+    assert not older.exists()
+    assert json.loads((repo / "deprecated" / _OLDER).read_text()) == _older(
+        {_PAUSER_SPELT: _OLDER_PAUSER, MINTER: _OLDER_MINTER}
+    )
+
+
+def test_an_implementation_the_state_file_holds_as_the_same_contract_is_not_added_again(repo):
+    # A run stopped between the writer and the move leaves the implementation in both files, spelt as each spells it.
+    # The next run gives the writer nothing, and retires the older file.
+    _add(repo, "state.json", _older({PAUSER: _OLDER_PAUSER}))
+    _add(repo, "harbor_v1.state.json", {**_done(), "implementations": {_PAUSER_SPELT: {"proxy": "*", **_OLDER_PAUSER}}})
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, problems, run.calls) == ({_OLDER: _TAKER}, [], [])
+    assert (repo / "deprecated" / _OLDER).is_file()
+
+
+def test_an_implementation_the_state_file_holds_as_another_contract_is_a_problem_and_the_files_left(repo):
+    # One address cannot be two contracts: which file is wrong is the person's to find, so neither changes.
+    older = _add(repo, "state.json", _older({PAUSER: _OLDER_PAUSER}))
+    held = {**_done(), "implementations": {PAUSER: {**_OLDER_PAUSER, "proxy": "*", "contractType": "HarborPauser_v1"}}}
+    taker = _add(repo, "harbor_v1.state.json", held)
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, run.calls) == ({}, [])
+    assert problems == [
+        f"{_OLDER}: not taken into {_TAKER}: {PAUSER} is BaoPauser_v1 in it, and HarborPauser_v1 in {_TAKER}"
+    ]
+    assert json.loads(older.read_text()) == _older({PAUSER: _OLDER_PAUSER})
+    assert json.loads(taker.read_text()) == held
+
+
+def test_an_older_state_file_with_no_state_file_beside_it_is_left_and_said(repo, caplog):
+    # A folder whose deploys all wrote the older file has nothing to take it into. That is no problem: it stays. The
+    # ignored local node's state file is not beside it.
+    older = _add(repo, "state.json", _older({PAUSER: _OLDER_PAUSER}))
+    run = _Run()
+    caplog.set_level(logging.INFO)
+
+    assert state_findings.take_older_state_files(repo, run) == ({}, [])
+    assert older.is_file() and run.calls == []
+    assert caplog.messages == [f"  {_OLDER}: an older state file, left where it is: no state file is beside it"]
+
+
+def test_an_older_state_file_with_several_state_files_beside_it_is_a_problem_and_left(repo):
+    # Which of them takes it is the person's call.
+    older = _add(repo, "state.json", _older({PAUSER: _OLDER_PAUSER}))
+    _add(repo, "harbor_v1.state.json", _done())
+    _add(repo, "harbor_v2.state.json", _done())
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, run.calls) == ({}, [])
+    assert problems == [
+        f"{_OLDER}: not taken: 2 state files are beside it, {_TAKER}, deployments/mainnet/harbor_v2.state.json"
+    ]
+    assert older.is_file()
+
+
+def test_an_older_state_file_of_another_chain_is_a_problem_and_left(repo):
+    # Its network and chain id are not those of the file beside it, so its contracts are not that file's.
+    older = _add(repo, "state.json", {**_older({PAUSER: _OLDER_PAUSER}), "network": "arbitrum", "chainId": 42161})
+    _add(repo, "harbor_v1.state.json", _done())
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, run.calls) == ({}, [])
+    assert problems == [f"{_OLDER}: not taken into {_TAKER}: it is for arbitrum (42161), and {_TAKER} for mainnet (1)"]
+    assert older.is_file()
+
+
+@pytest.mark.parametrize("section", ["libraries", "proxies"])
+def test_a_state_json_holding_proxies_or_libraries_is_a_problem_and_left(repo, section):
+    # Only an older file's implementations are taken: a proxy or a library it holds would be lost with it.
+    older = _add(repo, "state.json", {**_older({PAUSER: _OLDER_PAUSER}), section: {MINTER: {}}})
+    _add(repo, "harbor_v1.state.json", _done())
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, problems, run.calls) == ({}, [f"{_OLDER}: not taken: it holds {section}"], [])
+    assert older.is_file()
+
+
+def test_a_state_json_with_no_implementations_is_not_an_older_state_file(repo, caplog):
+    # The aggregators' `state.json` holds oracles: it is a manifest of its own, left alone, and nothing is said of it.
+    oracles = {
+        "schemaVersion": 1,
+        "network": "mainnet",
+        "chainId": 1,
+        "deploymentTime": "2026-01-03T00:00:00Z",
+        "oracles": {"A_USD": {"name": "A/USD", "address": MINTER, "contractPath": "src/A.sol:A"}},
+    }
+    older = _add(repo, "state.json", oracles)
+    _add(repo, "harbor_v1.state.json", _done())
+    run = _Run()
+    caplog.set_level(logging.INFO)
+
+    assert state_findings.take_older_state_files(repo, run) == ({}, [])
+    assert (caplog.messages, run.calls) == ([], [])
+    assert json.loads(older.read_text()) == oracles
+
+
+def test_an_older_state_file_whose_retired_path_holds_a_file_is_a_problem_and_left(repo):
+    # The move never overwrites what is under deprecated/.
+    older = _add(repo, "state.json", _older({PAUSER: _OLDER_PAUSER}))
+    _add(repo, "harbor_v1.state.json", _done())
+    parked = repo / "deprecated" / _OLDER
+    parked.parent.mkdir(parents=True)
+    parked.write_text("{}\n")
+    run = _Run()
+
+    taken, problems = state_findings.take_older_state_files(repo, run)
+
+    assert (taken, problems, run.calls) == ({}, [f"{_OLDER}: not taken: deprecated/{_OLDER} exists already"], [])
+    assert older.is_file() and parked.read_text() == "{}\n"
+
+
+def test_incomplete_counts_an_older_state_file_a_state_file_beside_it_can_take(repo):
+    # The check reads no chain. An older file with a state file beside it is counted with its implementations, so CI
+    # fails until `--write` takes it. Alone in its folder, `--write` leaves it, so it is not counted.
+    _add(repo, "state.json", _older({PAUSER: _OLDER_PAUSER, MINTER: _OLDER_MINTER}))
+    assert state_findings.incomplete(repo, _record()) == []
+
+    _add(repo, "harbor_v1.state.json", _done())
+
+    assert state_findings.incomplete(repo, _record()) == [(_OLDER, 2)]

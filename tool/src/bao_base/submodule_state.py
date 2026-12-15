@@ -29,6 +29,7 @@ from bao_base.dependency_folders import (
     checked_out,
     declared_submodules,
     git,
+    repository_identity,
     staged_gitlink,
     submodules_at_every_depth,
 )
@@ -126,25 +127,12 @@ class Mismatch:
 
 
 def _owner(url: str) -> str:
-    """The segment before the repository name - `baofinance` in `github.com/baofinance/bao-base`.
+    """The segment of the URL's identity before the repository name - `baofinance` in `github.com/baofinance/bao-base`.
 
     Read positionally rather than by host, so a file path stands in for a URL unchanged. That is what
     lets the tests build a tree without a forge, and what keeps a mirror or a fork readable."""
-    parts = [part for part in url.rstrip("/").removesuffix(".git").replace(":", "/").split("/") if part]
+    parts = repository_identity(url).split("/")
     return parts[-2] if len(parts) >= 2 else ""
-
-
-def _identity(url: str) -> str:
-    """A dependency's identity is its URL, not its directory name: two dependencies can be checked out
-    under one name, and one dependency under two.
-
-    Normalised so that nothing which is merely how a URL was written can split a dependency from
-    itself - the scheme, an ssh user, `:` against `/` as the host separator, a trailing `.git`. The
-    two spellings of one GitHub repository both land on `github.com/owner/name`."""
-    text = url.rstrip("/").removesuffix(".git")
-    text = text.split("://", 1)[-1]
-    text = text.split("@", 1)[-1]
-    return "/".join(part for part in text.replace(":", "/").split("/") if part).lower()
 
 
 def _declared(repo_dir: Path) -> list[tuple[str, str]]:
@@ -326,7 +314,7 @@ def _shares_our_toolchain(repo_dir: Path, path: str, url: str, toolchain: str) -
 def _repository_name(url: str) -> str:
     """The repository a URL names, without its owner: `bao-base` for any spelling of bao-base's URL, a fork's
     and a path on disk included."""
-    return _identity(url).rsplit("/", 1)[-1]
+    return repository_identity(url).rsplit("/", 1)[-1]
 
 
 def own_bao_base(repo_dir: Path) -> Path | None:
@@ -367,7 +355,7 @@ def conflicting_dependencies(repo_root: Path, owner: str | None = None, toolchai
         origin = git(repo_root, "config", "--get", "remote.origin.url").stdout.strip()
         owner = _owner(origin) if origin else ""
 
-    ours = {_identity(url): path for path, url in _declared(repo_root)}
+    ours = {repository_identity(url): path for path, url in _declared(repo_root)}
     found: list[Mismatch] = []
     for path, url in _declared(repo_root):
         if _owner(url) != owner or not (repo_root / path / ".git").exists():
@@ -375,7 +363,7 @@ def conflicting_dependencies(repo_root: Path, owner: str | None = None, toolchai
         if not _shares_our_toolchain(repo_root, path, url, toolchain):
             continue
         for their_path, their_url in _declared(repo_root / path):
-            identity = _identity(their_url)
+            identity = repository_identity(their_url)
             our_path = ours.get(identity)
             if our_path is None:
                 continue
