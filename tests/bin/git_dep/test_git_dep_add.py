@@ -132,7 +132,9 @@ def test_add_leaves_the_new_folder_on_no_branch(ready, option):
     assert done.returncode == 0, done.stderr
     assert branch(project / "lib" / "kit") is None
     assert subject(project / "lib" / "kit") == "kit k2"
-    assert "lib/kit" not in typed(project, "git dep status").stdout
+    # status names a folder that is not on the branch it follows.
+    named = [line for line in typed(project, "git dep status").stdout.splitlines() if line.startswith("lib/kit")]
+    assert named == ([] if option == "" else ["lib/kit: on no branch, and follows main"])
 
 
 def test_add_gives_the_new_folders_the_settings_and_the_alias(ready):

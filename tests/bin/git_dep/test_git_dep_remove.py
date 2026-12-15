@@ -10,6 +10,15 @@ import pytest
 from git_dep_world import a_commit_in, git, head, printed, state, typed
 
 NOT_REMOVED = "lib/tool is not removed: that work would be deleted with it."
+WARNED = "Warning: these commands remove it and lose that work: "
+
+
+def warning(world, settings: bool = True) -> str:
+    """The line a refused removal of lib/tool ends with: the commands that remove it anyway, git's removal forced past
+    an uncommitted change, and with them the work. The last one only where the settings hold lines for lib/tool."""
+    commands = ["git rm -f lib/tool", f"rm -rf {world.git_folder}/modules/lib/tool"]
+    commands += ["git config --remove-section submodule.lib/tool"] if settings else []
+    return WARNED + " && ".join(commands)
 
 
 def sections(project) -> set[str]:
@@ -68,6 +77,7 @@ def test_remove_stops_at_uncommitted_changes(ready, where, file):
     assert stopped.stderr.splitlines() == [
         f"{where}: uncommitted changes. To list: git -C {where} status --short",
         NOT_REMOVED,
+        warning(ready),
     ]
     assert printed(stopped) == []
     assert state(project) == before
@@ -95,6 +105,7 @@ def test_remove_stops_at_commits_no_remote_has(ready, case):
     assert stopped.stderr.splitlines() == [
         f"{where}: {counted} that no remote has. To list: git -C {where} log HEAD --branches --not --remotes --oneline",
         NOT_REMOVED,
+        warning(ready),
     ]
     assert printed(stopped) == []
     assert git(folder, "rev-parse", "work") != at
@@ -119,6 +130,7 @@ def test_remove_stops_at_a_stash(ready):
         "lib/tool: 2 stashes. To list: git -C lib/tool stash list",
         "lib/tool/lib/deep: 1 stash. To list: git -C lib/tool/lib/deep stash list",
         NOT_REMOVED,
+        warning(ready),
     ]
     assert printed(stopped) == []
     assert len(git(tool, "stash", "list").splitlines()) == 2
@@ -143,6 +155,7 @@ def test_remove_works_on_a_folder_that_is_not_checked_out(ready):
     assert stopped.stderr.splitlines() == [
         f"{shown}: 1 commit that no remote has. To list: {listing}",
         NOT_REMOVED,
+        warning(ready, settings=False),
     ]
     assert typed(project, listing).stdout.split(maxsplit=1)[1].strip() == "tool work"
     assert kept.exists()
@@ -176,9 +189,35 @@ def test_remove_stops_at_work_in_a_repository_git_keeps_for_a_folder_that_is_gon
         f"{kept}: 1 commit that no remote has. "
         f"To list: git --git-dir {kept} --work-tree . log HEAD --branches --not --remotes --oneline",
         NOT_REMOVED,
+        warning(ready),
     ]
     assert printed(stopped) == []
     assert (project / kept).exists()
+
+
+@pytest.mark.parametrize("work", ["a commit no remote has", "an uncommitted change"])
+def test_remove_refusal_gives_the_commands_that_remove_it_and_lose_the_work(ready, work):
+    # The refusal ends with the commands that remove the dependency anyway, with a warning that the work goes with it.
+    # Typed as printed, they remove it as the run would have, git's removal forced past an uncommitted change.
+    project = ready.project
+    tool = project / "lib" / "tool"
+    if work == "a commit no remote has":
+        git(tool, "switch", "-q", "-c", "work")
+        a_commit_in(tool, "work one")
+    else:
+        with (tool / "tool.txt").open("a") as changed:
+            changed.write("not committed\n")
+
+    stopped = typed(project, "git dep remove tool")
+    last = stopped.stderr.splitlines()[-1]
+    forced = typed(project, last.removeprefix(WARNED))
+
+    assert (stopped.returncode, last) == (1, warning(ready))
+    assert forced.returncode == 0, forced.stderr
+    assert not tool.exists()
+    assert not ready.kept("lib/tool").exists()
+    assert sections(project) == {"lib/bao-base", "lib/dep", "lib/shared"}
+    assert git(project, "status", "--porcelain").splitlines() == ["M  .gitmodules", "D  lib/tool"]
 
 
 def test_remove_finds_what_git_keeps_when_the_name_differs_from_the_folder(ready):

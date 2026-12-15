@@ -90,7 +90,10 @@ def test_typed_inside_a_dependency_it_runs_that_dependencys_copy_and_acts_on_it(
     # dep records an earlier bao-base, whose cookbook is the earlier one: its own copy ran.
     assert cookbook.stdout == EARLIER_COOKBOOK
     assert status.returncode == 0, status.stderr
-    assert status.stdout.splitlines() == ["lib/shared: on branch side", "2 dependency folders: 1 named above"]
+    assert status.stdout.splitlines() == [
+        "lib/shared: on branch side, and follows no branch",
+        "2 dependency folders: 1 named above",
+    ]
 
 
 def test_help_lists_every_command_with_what_it_does(ready):
@@ -297,7 +300,11 @@ def test_a_command_typed_in_a_subfolder_acts_on_the_whole_repository(ready):
     through_the_alias = typed(project / "src", "git dep status")
     by_path = typed(project / "src", f"../{BY_PATH} status")
 
-    assert from_the_top.stdout.splitlines() == ["lib/shared: on branch side", "7 dependency folders: 1 named above"]
+    assert from_the_top.stdout.splitlines() == [
+        "lib/dep: on no branch, and follows main",
+        "lib/shared: on branch side, and follows no branch",
+        "7 dependency folders: 2 named above",
+    ]
     assert through_the_alias.stdout == by_path.stdout == from_the_top.stdout
 
 

@@ -21,7 +21,7 @@ It ends with status 0 when done, 1 when a check stopped it, 2 for a command or a
 and with git's own status when a git command failed.
 
 It uses the standard library only and runs on Python 3.9 and later: on the python3 of whoever types it, before
-bao-base's environment exists. It imports made_here from bao-base's package, by that package's folder.
+bao-base's environment exists. It takes bao-base's folder from bao-base's package, found by that package's folder.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from typing import NamedTuple
 # bao-base's package, in tool/src beside this bin folder: no environment installs it for the system's python3.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tool" / "src"))
 
-from bao_base import BAO_BASE, made_here  # noqa: E402
+from bao_base import BAO_BASE  # noqa: E402
 
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 
@@ -202,8 +202,10 @@ def commits(count: int) -> str:
 
 
 def status(repository: Repository) -> int:
-    """Name each dependency folder that is not as recorded, is on a branch, or holds work that only this
-    computer has, and count the folders. It reads only: nothing is changed and nothing is fetched."""
+    """Name each dependency folder that is not checked out, is not at the commit its parent records, is not on the
+    branch its dependency follows, or holds work that only this computer has, and count the folders. A folder on the
+    branch its dependency follows, or on no branch where it follows none, is where `update` leaves it. It reads only:
+    nothing is changed and nothing is fetched."""
     folders = repository.folders()
     named = set()
     for folder in folders:
@@ -212,34 +214,31 @@ def status(repository: Repository) -> int:
             found.append("not checked out")
         else:
             at = ("-C", folder.path)
-            branch = repository.branch(folder.path)
-            have = repository.ask(*at, "rev-parse", "HEAD")
-            only_here = int(repository.ask(*at, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"))
-            if branch is not None:
-                found.append(f"on branch {branch}")
-            if have != folder.recorded:
-                recorder = folder.parent or "this repository"
-                found.append(f"at {have[:10]}, and {recorder} records {folder.recorded[:10]}")
-            if branch is None:
-                # A commit on no branch and no remote that the folder made, or may have made: a line each, with both
-                # ways out. Then the commits it did not make, in one line.
-                unreached = made_here.unreached_commits(lambda *arguments: repository.ask(*at, *arguments))
-                leave = f"git -C {folder.parent} " if folder.parent else "git "
-                found.extend(
-                    f"its commit {commit[:10]} is on no branch and on no remote, and {how}. "
-                    f"To keep it, put it on a branch: git -C {folder.path} switch -c <branch>. "
-                    f"To leave it, for git's reflog alone to find: {leave}submodule update --init -- {folder.inside}"
-                    for commit, how in unreached
-                    if how != made_here.NOT_MADE_HERE
+            on, follows = repository.branch(folder.path), repository.follows(folder)
+            have, recorded = repository.ask(*at, "rev-parse", "HEAD"), folder.recorded
+            records = f"{folder.parent or 'this repository'} records"
+            if on != follows:
+                found.append(f"on {'no branch' if on is None else f'branch {on}'}, and follows {follows or 'no branch'}")
+            # A count needs both commits, and a report fetches nothing.
+            if have != recorded and not repository.has(folder.path, recorded):
+                found.append(f"at {have[:10]}, and {records} {recorded[:10]}, a commit the folder does not have")
+            elif have != recorded:
+                counted = repository.ask(*at, "rev-list", "--left-right", "--count", f"{recorded}...{have}").split()
+                behind, ahead = int(counted[0]), int(counted[1])
+                ways = [f"{commits(ahead)} ahead of"] if ahead else []
+                ways += [f"{commits(behind)} behind"] if behind else []
+                found.append(f"at {have[:10]}, {' and '.join(ways)} the commit {records}, {recorded[:10]}")
+            # The commits a move of the folder would leave for git's reflog alone to find, which `move` refuses to lose.
+            lost = repository.ask(*at, "rev-list", "HEAD", "--not", "--branches", "--tags", "--remotes").split()
+            if lost:
+                them = "it" if len(lost) == 1 else "them"
+                found.append(
+                    f"{commits(len(lost))} on no branch, no tag and no remote: {', '.join(each[:10] for each in lost)}. "
+                    f"To keep {them}, put {them} on a branch: git -C {folder.path} switch -c <branch>"
                 )
-                copies = [commit[:10] for commit, how in unreached if how == made_here.NOT_MADE_HERE]
-                if len(copies) == 1:
-                    found.append(f"its commit {copies[0]} is on no branch and on no remote, and {made_here.NOT_MADE_HERE}")
-                elif copies:
-                    listed = f"{', '.join(copies[:-1])} and {copies[-1]}"
-                    found.append(f"its commits {listed} are on no branch and on no remote, and were not made here")
+            only_here = int(repository.ask(*at, "rev-list", "--count", "--branches", "--not", "--remotes"))
             if only_here:
-                found.append(f"{commits(only_here)} that no remote has")
+                found.append(f"{commits(only_here)} on its branches that no remote has")
             if repository.ask(*at, "status", "--porcelain", "--ignore-submodules=all"):
                 found.append("uncommitted changes")
         for line in found:
@@ -387,7 +386,8 @@ def update(repository: Repository, name: str | None, version: str | None, source
     With a name, move that dependency to a version, or with none to the newest commit of the branch it follows,
     then the folders beneath it to the commits the version records, and stage it: the cookbook's "Move a dependency
     to a version". With `source`, a clone on this computer named from the top folder or given whole, the version
-    is fetched from there, and with no version is the commit that clone is at.
+    is fetched from there, and with no version is the commit that clone is at. The fetch takes commits only, so a
+    clone that holds anything not committed, at any depth, stops the command after the fetch.
 
     Each ends by writing the settings: a folder checked out for the first time holds none."""
     folder = None if name is None else the_dependency(repository, name)
@@ -405,6 +405,14 @@ def update(repository: Repository, name: str | None, version: str | None, source
         # git's fetch reads a relative path from the folder it is typed for.
         there = source if os.path.isabs(source) else os.path.relpath(source, path)
         repository.run("-C", path, "fetch", there, version or "HEAD")
+        # git's status of the clone names the folders beneath it that hold changes, or are at another commit.
+        if repository.ask_or_stop("-C", source, "status", "--porcelain"):
+            raise Stopped(
+                [
+                    f"{source}: uncommitted changes. To list: git -C {shlex.quote(source)} status --short",
+                    f"{path} is not moved: --from takes only what is committed.",
+                ]
+            )
         wanted = "FETCH_HEAD"
     elif version is None and follows is None:
         # git alone moves a dependency that follows no branch to the newest commit of its remote's default one.
@@ -545,14 +553,25 @@ def remove(repository: Repository, name: str) -> int:
             found.extend(
                 work_only_here(repository, shown, ["--git-dir", shown, "--work-tree", "."], has_a_folder=False)
             )
-    if found:
-        raise Stopped([*found, f"{path} is not removed: that work would be deleted with it."])
-    repository.run("rm", path)
-    if (repository.top / kept).exists():
-        repository.run("-rf", kept, program="rm")
     settings = repository.ask_or_stop("config", "--local", "--list", "--name-only").splitlines()
+    # What follows git's removal of the folder and its entry: the deletion of the repository git keeps for the
+    # dependency, and of the lines git leaves in the settings, where there are any.
+    then = [["rm", "-rf", kept]] if (repository.top / kept).exists() else []
     if any(setting.startswith(f"submodule.{folder.name}.") for setting in settings):
-        repository.run("config", "--remove-section", f"submodule.{folder.name}")
+        then.append(["git", "config", "--remove-section", f"submodule.{folder.name}"])
+    if found:
+        # git's removal forced past an uncommitted change, then the rest: the removal anyway, the work with it.
+        forced = " && ".join(shlex.join(command) for command in (["git", "rm", "-f", path], *then))
+        raise Stopped(
+            [
+                *found,
+                f"{path} is not removed: that work would be deleted with it.",
+                f"Warning: these commands remove it and lose that work: {forced}",
+            ]
+        )
+    repository.run("rm", path)
+    for program, *arguments in then:
+        repository.run(*arguments, program=program)
     print(
         f"{path} is removed, and the removal is staged. Left to do: take its remappings out, then commit. "
         'See "Remove a dependency" in the cookbook: git dep cookbook',
@@ -599,7 +618,8 @@ UPDATE.add_argument(
     "--from",
     dest="source",
     metavar="<folder>",
-    help="a clone on this computer to fetch the version from: with no version, the commit that clone is at",
+    help="a clone on this computer, with everything committed, to fetch the version from: with no version, the "
+    "commit that clone is at",
 )
 
 REMOVE = typed_as(
@@ -617,7 +637,11 @@ ON_A_REPOSITORY = {
     "update": (update, UPDATE),
     "status": (
         status,
-        typed_as("status", "name each dependency folder that is not as recorded, or holds work only this computer has"),
+        typed_as(
+            "status",
+            "name each dependency folder that is not as recorded, is not on the branch it follows, or holds work only "
+            "this computer has",
+        ),
     ),
     "add": (add, ADD),
     "remove": (remove, REMOVE),

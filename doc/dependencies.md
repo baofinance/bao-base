@@ -171,20 +171,26 @@ git submodule status --recursive
 Two commands look at every folder, at every depth. Each prints nothing when there is nothing to report:
 
 ```
-git submodule foreach --quiet --recursive 'test -z "$(git rev-list -n 1 HEAD --not --branches --remotes)" || echo "a commit on no branch in $displaypath"'
+git submodule foreach --quiet --recursive 'test -z "$(git rev-list -n 1 HEAD --not --branches --tags --remotes)" || echo "a commit on no branch in $displaypath"'
 git submodule foreach --quiet --recursive 'git diff --quiet --ignore-submodules HEAD || echo "uncommitted changes in $displaypath"'
 ```
 
-The first names each folder whose current commit is on no branch and on no remote. An update would leave
-that commit behind. Put it on a branch first: `git -C <folder> switch -c <branch>`. `git -C <folder> reflog`
-shows how the folder came to the commit: `commit:` says it was made there, `checkout:` that it was fetched
-and checked out, a copy of work made elsewhere, which an update loses nothing by. The second names each
+The first names each folder whose current commit is on no branch, no tag and no remote. An update would leave
+that commit behind. Put it on a branch first: `git -C <folder> switch -c <branch>`. The second names each
 folder that holds an uncommitted change. That is work in progress, and nothing is wrong with it.
 
-**As a command:** `git dep status`. It names each folder that is not checked out, is on a branch, is not at
-the recorded commit, is at a commit that no branch and no remote has, saying whether the folder made it,
-holds commits that no remote has, or holds uncommitted changes. A file that git does not track counts as an
-uncommitted change there. It counts the folders. It changes nothing and fetches nothing.
+**As a command:** `git dep status`. It changes nothing and fetches nothing. It names each folder that:
+- is not checked out;
+- is not at the recorded commit. It says how far the folder is from it: ahead, behind, or both. Where the
+  folder does not have the recorded commit, it says so;
+- is not on the branch its dependency follows: on no branch, or on another branch, or on a branch where the
+  dependency follows none;
+- is at commits on no branch, no tag and no remote. It names them, with the command that puts them on a branch;
+- has commits on its branches that no remote has. It counts them;
+- holds uncommitted changes. A file that git does not track counts as one.
+
+It counts the folders. A folder on the branch its dependency follows, or on no branch where it follows none, is
+where `git dep update` leaves it, and is not named for that.
 
 **`yarn doctor` requires every folder to be checked out, at every depth, at the recorded commit.** It does so
 whether or not a remapping reads the folder, so the files are in place for every import, now and after a
@@ -270,9 +276,12 @@ Remove the dependency's remappings from `foundry.toml` and from `wake.toml`. Com
 
 **As a command:** `git dep remove <name>`. It makes the look itself, and stops before it removes anything
 where it finds work that only this computer has. It names each folder that holds some, with the command that
-lists it. It also looks at each repository git keeps for a folder that is gone. Then it runs the three
-commands, and its last line says what is left to you: the remappings and the commit. It runs `git rm` as it
-is, without `-f`: where git refuses, nothing is removed.
+lists it. It also looks at each repository git keeps for a folder that is gone. Its last line is a warning:
+the commands that remove the dependency anyway, and lose that work. They are the three above, with
+`git rm -f`, which removes the folder past an uncommitted change.
+
+Where it finds none, it runs the three commands, and its last line says what is left to you: the remappings and
+the commit. It runs `git rm` as it is, without `-f`: where git refuses, nothing is removed.
 
 ## Move a dependency to a version
 
@@ -315,6 +324,8 @@ git -C lib/<name> submodule update --init --recursive
 git add lib/<name>
 ```
 
+- First check that everything in the other clone is committed: `git -C <folder> status --short` prints
+  nothing. The pull takes commits only, so a change there that is not committed does not come with it.
 - git's push check refuses to push this repository until a remote has the commit. Push the work from the other
   clone first.
 - Where that work is amended in the other clone, the pull refuses: the branch here holds the commit from before
@@ -348,6 +359,10 @@ these ways:
   in that clone, so a short hash, a tag or a branch of that clone serves. With no version, it is the commit
   that clone is at. Where `<folder>` is not a clone, git's fetch says so. It fetches nothing beneath from
   `<folder>`.
+- With `--from`, it stops after the fetch where `<folder>` holds anything not committed, and moves nothing.
+  That covers an edit, a file git does not track, and a folder beneath with a change or at another commit.
+  The fetch takes commits only, so that work would not come with it. It names `<folder>`, with the command
+  that lists the changes.
 - It stages `lib/<name>`, after `--from` too: git's push check holds this repository's push until a remote has
   the commit.
 - Its last line says whether a commit is left to you.

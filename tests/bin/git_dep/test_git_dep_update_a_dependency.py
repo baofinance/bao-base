@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shlex
 
+import pytest
 from git_dep_world import (
     THE_THREE,
     WRITING_THE_SETTINGS,
@@ -524,4 +525,33 @@ def test_update_from_a_folder_that_is_not_a_clone_ends_with_gits_error(ready):
     assert stopped.returncode == 128
     assert "does not appear to be a git repository" in stopped.stderr, stopped.stderr
     assert printed(stopped) == ["$ git -C lib/shared fetch ../../src HEAD"]
+    assert state(project) == before
+
+
+@pytest.mark.parametrize("change", ["an edit", "a file git does not track", "an edit in a folder beneath"])
+def test_update_from_a_clone_with_anything_not_committed_moves_nothing(ready, change):
+    # --from takes commits only, so a change in the clone that is not committed, at any depth, would not come with
+    # the commit. The run stops after git's fetch, which judges whether the folder is a clone, and names the clone with
+    # the command that lists its changes. Nothing moves, and nothing is staged.
+    project = ready.project
+    if change == "an edit in a folder beneath":
+        clone = a_clone_of(ready, "dep", "work-dep")
+        git(clone, "submodule", "update", "-q", "--init", "--", "lib/shared")
+        edited, name, source, there = clone / "lib" / "shared" / "shared.txt", "dep", str(clone), str(clone)
+    else:
+        copy = project / "lib" / "dep" / "lib" / "shared"
+        edited = copy / ("shared.txt" if change == "an edit" else "a-file-git-does-not-track.txt")
+        name, source, there = "shared", "lib/dep/lib/shared", "../dep/lib/shared"
+    with edited.open("a") as file:
+        file.write("not committed\n")
+    before = state(project)
+
+    stopped = typed(project, f"git dep update {name} --from {shlex.quote(source)}")
+
+    assert stopped.returncode == 1
+    assert stopped.stderr.splitlines()[-2:] == [
+        f"{source}: uncommitted changes. To list: git -C {shlex.quote(source)} status --short",
+        f"lib/{name} is not moved: --from takes only what is committed.",
+    ]
+    assert printed(stopped) == [f"$ git -C lib/{name} fetch {shlex.quote(there)} HEAD"]
     assert state(project) == before

@@ -35,9 +35,9 @@ from typing import NamedTuple
 
 BAO_BASE = Path(__file__).resolve().parents[3]
 SCRIPT = BAO_BASE / "bin" / "git-dep"
-# The script imports made_here from bao-base's package, by the package's folder: the package's own files it needs.
+# The script imports bao-base's package, by the package's folder: the package's own files it needs.
 PACKAGE = Path("tool") / "src" / "bao_base"
-PACKAGE_FILES = ("__init__.py", "made_here.py")
+PACKAGE_FILES = ("__init__.py",)
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 EARLIER_COOKBOOK = "# Dependencies: a cookbook\n\nThe cookbook as an earlier bao-base had it.\n"
 
@@ -152,24 +152,6 @@ def own_setting(folder: Path, key: str) -> str | None:
     """The value the folder's own config holds for a setting, or None when it holds none."""
     found = subprocess.run(["git", "config", "--local", "--get", key], cwd=folder, capture_output=True, text=True)
     return found.stdout.strip() if found.returncode == 0 else None
-
-
-def leave(where: str) -> str:
-    """git's update of the one folder `where`, typed in the clone's top folder: it puts the folder at the commit its
-    parent records, whatever the folder holds, which is how a commit is left behind on purpose."""
-    parent, _, inside = where.rpartition("/lib/")
-    if parent:
-        return f"git -C {parent} submodule update --init -- lib/{inside}"
-    return f"git submodule update --init -- {where}"
-
-
-def keep_or_leave(where: str, made: str, verdict: str = "was made here") -> str:
-    """The line `status` prints for a commit in `where` that is on no branch and no remote, with its two ways out."""
-    return (
-        f"{where}: its commit {made[:10]} is on no branch and on no remote, and {verdict}. "
-        f"To keep it, put it on a branch: git -C {where} switch -c <branch>. "
-        f"To leave it, for git's reflog alone to find: {leave(where)}"
-    )
 
 
 def commits(count: int) -> str:
