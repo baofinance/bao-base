@@ -22,7 +22,9 @@ Red-green and the batch's test scope are in CLAUDE.md, "A batch runs its own tes
 
 Upgrade testing has two halves:
 - **`test/` proves the MECHANICS**: the proxy accepts the new implementation, ownership survives, the
-  contract is callable. A synthetic previous-version fixture is the right input: it is reproducible.
+  contract is callable. Two inputs are right, as both are reproducible: a synthetic previous-version fixture,
+  and a fork pinned at a block where the version deployed runs. The fork holds the state the upgrade will
+  meet; there the test runs the upgrade through its batch's builder, as the signers will execute it.
 - **`script/verify/` checks the actual deploy and batch** where they ran.
 - `test/` tests the PENDING upgrade only: from the version deployed to the version in source. Read the
   version deployed on chain (`cast implementation <proxy> --rpc-url mainnet`): a state file's proxy entry
