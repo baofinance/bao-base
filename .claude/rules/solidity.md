@@ -27,6 +27,7 @@ paths:
   detector.
 
 ## Versions
+
 - **A contract no state file records as deployed is edited in place**: no `_v2`, no migration. From its
   first deploy, a change to it is a new version.
 - **Version what is deployed; do not version what is inlined.** A contract or an external library has an
@@ -37,6 +38,7 @@ paths:
   `VaultValuationLib`.
 
 ## UUPS contracts and ownership
+
 - Each UUPS contract composes `Initializable`, `UUPSUpgradeable` and an ownership mixin directly. No
   "Upgradeable" base that bundles them: initialization needs differ, and OpenZeppelin's suffix means
   something else.
@@ -53,15 +55,22 @@ paths:
   such an initializer.
 
 ## Wire related contracts by predicted address
-A related contract at a predictable proxy address is an immutable constructor argument, its predicted
-CREATE3 address, never a setter (`minter.updatePriceOracle`) that can leave the system half-configured.
-It can still be upgraded through its own proxy. Storage only for an address that must change
-independently of upgrades.
+
+The rule is for a dependency: an address the contract calls. A contract left half-configured breaks when
+it calls an address that was never set.
+
+- **A related contract the contract calls**, at a predictable proxy address, is an immutable constructor
+  argument, its predicted CREATE3 address, never a setter (`minter.updatePriceOracle`). It can still be
+  upgraded through its own proxy. Storage only for an address that must change independently of
+  upgrades.
+- **An address the contract only accepts as a caller** is access control, not a dependency: it takes a
+  role, which the owner grants (`HarborOwnableRoles`).
 
 **Beacon proxies:** immutables live in the implementation, shared by every proxy behind the beacon. A
 per-proxy value (each `HarborYieldEntry_v1`'s `vault`) lives in per-proxy storage.
 
 ## Contract size
+
 - **Size never shapes a fix.** Design for correctness and clarity alone. When a correct change takes a
   contract over 24 KB, say so and propose the size step separately.
 - **An external library reduces size**: its code leaves the caller's bytecode and is reached by
@@ -72,9 +81,11 @@ per-proxy value (each `HarborYieldEntry_v1`'s `vault`) lives in per-proxy storag
   each consumer and reduces nothing. One with a single consumer is folded in, or made external.
 
 ## ERC-7201 storage
+
 The namespace names the STRUCT and carries no version: `<project>.storage.<Struct>`
 (`bao.storage.Minter`, read by `Minter_v3` and always will be). Versioning it orphans every value in the
 old slot.
+
 - A struct whose layout changes gains fields at the end, under the same name. Storage that cannot be
   appended takes a new namespace under its own name.
 - `@custom:storage-location erc7201:<ns>` goes on the struct; on the slot constant it attaches to nothing.
@@ -85,6 +96,7 @@ old slot.
   a new version of the library.
 
 ## Deploy scripts: three layers per contract
+
 1. `deployABC(state, key, ...config...)`, the orchestrator, never `virtual`: predicts every address with
    `_predictAddress`, calls `deployABCImplementation`, then `_deployProxyAndRecord`. Tests call it.
 2. `deployABCImplementation(state, key, ...resolved addresses...)`, `virtual`: takes only resolved
@@ -97,6 +109,7 @@ A dependency baked in as an immutable gets its own `deployABCEntry(state, key)` 
 strings only through FactoryDeployer's `_saltString()`, `_predictAddress()` and `_key()`.
 
 ## Deployment config mixins
+
 Each config dimension is a mixin of `virtual` defaults (`ConfigPriceVolatility_130_stable`,
 `ConfigCollateral_fxUSD_mainnet`). A market's config (`ConfigMarket_ETH_fxUSD_mainnet`) inherits the
 mixins and overrides only what differs. A value lives in the mixin that owns its domain (fee ratios beside
