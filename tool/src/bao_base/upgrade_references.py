@@ -47,11 +47,9 @@ _DETECTED = re.compile(r"\((?P<count>\d+) upgradeable contracts? detected")
 _VERSIONED = re.compile(r"^(?P<family>.+)_v(?P<version>\d+)$")
 
 
-def check(upgrades_core_report: Path, bao_predecessor: Mapping[str, str], scope: str) -> Check:
-    """The check of each upgradeable contract whose path starts with `scope`, in the report of OpenZeppelin
-    upgrades-core at `upgrades_core_report`, with each contract that fails as a problem. `bao_predecessor` gives the
-    predecessor each contract that carries `@custom:bao-upgrades-from` names. A report whose count disagrees with its
-    lines stops the run."""
+def _contract_lines(upgrades_core_report: Path) -> list[re.Match[str]]:
+    """Each contract line of the report of OpenZeppelin upgrades-core at `upgrades_core_report`. A report whose count
+    disagrees with its lines stops the run."""
     text = upgrades_core_report.read_text()
     contracts = [match for match in map(_CONTRACT_LINE.match, text.splitlines()) if match]
     detected = _DETECTED.search(text)
@@ -62,7 +60,26 @@ def check(upgrades_core_report: Path, bao_predecessor: Mapping[str, str], scope:
             f"{upgrades_core_report} reports {detected['count']} upgradeable contracts "
             f"but {len(contracts)} contract lines were read from it"
         )
+    return contracts
 
+
+def predecessors(upgrades_core_report: Path, bao_predecessor: Mapping[str, str]) -> dict[str, str]:
+    """The predecessor each contract names, by name: from its `@custom:oz-upgrades-from`, which the report of
+    OpenZeppelin upgrades-core at `upgrades_core_report` shows, or else from its `@custom:bao-upgrades-from`, which
+    `bao_predecessor` gives."""
+    named = dict(bao_predecessor)
+    for contract in _contract_lines(upgrades_core_report):
+        if contract["predecessor"] is not None:
+            named[contract["name"]] = contract["predecessor"]
+    return named
+
+
+def check(upgrades_core_report: Path, bao_predecessor: Mapping[str, str], scope: str) -> Check:
+    """The check of each upgradeable contract whose path starts with `scope`, in the report of OpenZeppelin
+    upgrades-core at `upgrades_core_report`, with each contract that fails as a problem. `bao_predecessor` gives the
+    predecessor each contract that carries `@custom:bao-upgrades-from` names. A report whose count disagrees with its
+    lines stops the run."""
+    contracts = _contract_lines(upgrades_core_report)
     audited = [
         (contract, versioned)
         for contract in contracts

@@ -134,3 +134,16 @@ def test_report_whose_count_disagrees_with_its_lines_is_refused(tmp_path):
     report.write_text(" ✔  src/Foo_v2.sol:Foo_v2\n\nSUCCESS (2 upgradeable contracts detected, 2 passed, 0 failed)\n")
     with pytest.raises(log.Failure, match="reports 2 upgradeable contracts but 1 contract lines"):
         mod.check(report, {}, "src/")
+
+
+def test_predecessors_joins_the_report_links_and_the_bao_links(tmp_path):
+    # each contract's predecessor by name: from the report where the contract carries @custom:oz-upgrades-from, and
+    # from storage-successor's links where it carries @custom:bao-upgrades-from
+    report = tmp_path / "oz-validate.txt"
+    report.write_text(
+        " ✔  src/Foo_v2.sol:Foo_v2 (upgrades from src/Foo_v1.sol:Foo_v1)\n"
+        " ✔  src/Foo_v1.sol:Foo_v1\n"
+        "\nSUCCESS (2 upgradeable contracts detected, 2 passed, 0 failed)\n"
+    )
+
+    assert mod.predecessors(report, {"Bar_v2": "Bar_v1"}) == {"Foo_v2": "Foo_v1", "Bar_v2": "Bar_v1"}

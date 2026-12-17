@@ -30,6 +30,8 @@ reports them all, in this order, and fails if one does:
 12. No test calls `vm.setEnv`, which changes the variable for every test running at the time.
 13. `broadcast-scope`: no config object is created inside a `vm.startBroadcast()` region.
 14. `reinitializer-access`: every reinitializer in `src/` carries an access check.
+15. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions. A base's
+    role takes the bit the contract gives it, and the predecessors are those checks 2, 3 and 6 read.
 
 The build: `src/` and `script/` are built afresh into `out/_validate`, with build-info and storage layouts, together
 with `KnownRootVariablesCanary`, a contract known to declare root variables. Every forge that validate runs uses a
@@ -68,6 +70,7 @@ from bao_base import (
     import_direction,
     log,
     reinitializer_access,
+    role_bits,
     storage_successor,
     upgrade_references,
 )
@@ -386,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
 
     build_infos = storage_successor.compiled_build_infos(str(root / BUILD_INFO))
     found.extend(storage_successor.checks(build_infos, str(root)))
-    found.append(upgrade_references.check(root / REPORT, dict(storage_successor.links(build_infos)), "src/"))
+    bao_links = dict(storage_successor.links(build_infos))
+    found.append(upgrade_references.check(root / REPORT, bao_links, "src/"))
 
     contracts = [
         fields[1]
@@ -566,6 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     found.append(reinitializer_access.check(root))
+    found.append(role_bits.check(build_infos, upgrade_references.predecessors(root / REPORT, bao_links), "src/"))
 
     report(found)
     return 0

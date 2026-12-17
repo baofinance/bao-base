@@ -208,6 +208,28 @@ def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path):
     )
 
 
+def test_validate_refuses_two_roles_on_one_bit(tmp_path):
+    # granting one role grants every role on its bit: validate fails a contract in src/ whose roles share one, naming
+    # the roles and the bit
+    files = {
+        "src/Shared.sol": _solidity(
+            "contract Shared {\n"
+            "    uint256 public constant FIRST_ROLE = 1 << 0;\n"
+            "    uint256 public constant SECOND_ROLE = 1 << 0;\n"
+            "}\n"
+        ),
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    lines = result.stdout.splitlines()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ no two roles in a contract in src/ share a bit, and each keeps its bit in later versions" in lines, (
+        result.stdout + result.stderr
+    )
+    assert "    * src/Shared.sol:Shared: FIRST_ROLE and SECOND_ROLE share bit 0" in lines, result.stdout + result.stderr
+
+
 def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):
     # upgrades-core reads validate's own build, with lib/ and test/ excluded, then whatever the caller gave validate
     result = _validate(tmp_path, tmp_path / "stub", arguments=("--contract", "Plain"))
