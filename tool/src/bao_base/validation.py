@@ -32,8 +32,9 @@ reports them all, in this order, and fails if one does:
 14. `reinitializer-access`: every reinitializer in `src/` carries an access check.
 15. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions. A base's
     role takes the bit the contract gives it, and the predecessors are those checks 2, 3 and 6 read.
-16. `type-and-version`: each contract in `src/` behind a proxy, one that inherits OpenZeppelin's `Initializable`,
-    answers `typeAndVersion()` with its own name: `return type(<the contract>).name;`, in the contract itself.
+16. `type-and-version`: each contract in `src/` behind a proxy, one that inherits OpenZeppelin's `Initializable` or
+    `UUPSUpgradeable`, answers `typeAndVersion()` with its own name, in the contract itself: the return of a constant at
+    file level in a file that declares no contract, its interface's.
 
 The build: `src/` and `script/` are built afresh into `out/_validate`, with build-info and storage layouts, together
 with `KnownRootVariablesCanary`, a contract known to declare root variables. Every forge that validate runs uses a

@@ -5,6 +5,7 @@ import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
+import {HARBOR_PAUSER_V1_TYPE_AND_VERSION, IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
 
 /// @dev The Harbor multisig: the pauser's owner, written into its code for a deterministic deployment.
@@ -15,7 +16,7 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
  * @author rootminus0x1
  * @notice A minimal upgradeable contract with no functionality beyond upgradeability, ownership, and saying what it
  *         is.
- * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IERC5313 + ITypeAndVersion.
+ * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IHarborPauser_v1.
  *
  * The ownership is fixed to the Harbor multisig with no delay.
  *
@@ -35,14 +36,7 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
  *   tells a paused one from the others
  */
 // solhint-disable-next-line contract-name-capwords
-contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313, ITypeAndVersion {
-    /*//////////////////////////////////////////////////////////////////////////
-                                    ERRORS
-    //////////////////////////////////////////////////////////////////////////*/
-
-    /// @dev All calls (including ether transfers) revert with this error
-    error Paused(string message);
-
+contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v1 {
     /*//////////////////////////////////////////////////////////////////////////
                                   CONSTRUCTOR
     //////////////////////////////////////////////////////////////////////////*/
@@ -63,7 +57,7 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313, IType
 
     /// @inheritdoc ITypeAndVersion
     function typeAndVersion() external pure returns (string memory) {
-        return type(HarborPauser_v1).name;
+        return HARBOR_PAUSER_V1_TYPE_AND_VERSION;
     }
 
     /*//////////////////////////////////////////////////////////////////////////

@@ -8,6 +8,7 @@ import {LibClone} from "@solady/utils/LibClone.sol";
 import {BaoTest} from "@bao-test/BaoTest.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {IHarborFixedOwnable} from "@bao/interfaces/IHarborFixedOwnable.sol";
+import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 
@@ -133,7 +134,10 @@ contract HarborPauserTest is BaoTest {
 
         // Any arbitrary call should revert with Paused error
         vm.expectRevert(
-            abi.encodeWithSelector(HarborPauser_v1.Paused.selector, "Contract is paused and all functions are disabled")
+            abi.encodeWithSelector(
+                IHarborPauser_v1.Paused.selector,
+                "Contract is paused and all functions are disabled"
+            )
         );
         MockFunctionalContract(pauser).value();
     }
@@ -178,17 +182,26 @@ contract HarborPauserTest is BaoTest {
 
         // Verify proxy now points to pauser and reverts all calls
         vm.expectRevert(
-            abi.encodeWithSelector(HarborPauser_v1.Paused.selector, "Contract is paused and all functions are disabled")
+            abi.encodeWithSelector(
+                IHarborPauser_v1.Paused.selector,
+                "Contract is paused and all functions are disabled"
+            )
         );
         MockFunctionalContract(proxy).value();
 
         vm.expectRevert(
-            abi.encodeWithSelector(HarborPauser_v1.Paused.selector, "Contract is paused and all functions are disabled")
+            abi.encodeWithSelector(
+                IHarborPauser_v1.Paused.selector,
+                "Contract is paused and all functions are disabled"
+            )
         );
         MockFunctionalContract(proxy).doSomething();
 
         vm.expectRevert(
-            abi.encodeWithSelector(HarborPauser_v1.Paused.selector, "Contract is paused and all functions are disabled")
+            abi.encodeWithSelector(
+                IHarborPauser_v1.Paused.selector,
+                "Contract is paused and all functions are disabled"
+            )
         );
         vm.prank(HARBOR_MULTISIG);
         MockFunctionalContract(proxy).setValue(200);

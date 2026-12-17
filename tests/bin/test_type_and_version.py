@@ -21,6 +21,7 @@ FIXTURES = "test/fixtures/type-and-version"
 CASES = f"{FIXTURES}/Cases.sol"
 SCOPE = f"{FIXTURES}/Scope.sol"
 PASSES = f"{FIXTURES}/Passes.sol"
+UUPS = f"{FIXTURES}/Uups.sol"
 SCRIPT = Path(sys.executable).parent / "bao-type-and-version"
 # Each pytest-xdist worker runs the module fixture below, so each builds into a folder and cache of its own.
 WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
@@ -61,7 +62,8 @@ def problems_of(build_infos, scope, contract):
 
 
 def test_a_contract_that_returns_its_own_name_passes(build_infos, logged_at_info1):
-    # `return type(Named).name;` in Named itself passes, and the check says so
+    # `return NAMED_TYPE_AND_VERSION;` in Named itself passes, a constant whose value is "Named", declared at file level
+    # in a file that declares no contract, as its interface's file is; and the check says so
     assert problems_of(build_infos, CASES, "Named") == []
     assert f"{CASES}:Named: answers typeAndVersion() with its own name" in logged_at_info1.messages
 
@@ -80,31 +82,45 @@ def test_a_type_and_version_inherited_from_a_base_is_named(build_infos):
 
 
 def test_a_type_and_version_that_returns_another_contracts_name_is_named(build_infos):
-    # the copy into the next version that kept the old version's name answers as the old version
+    # the copy into the next version that kept the old version's constant answers as the old version
     assert problems_of(build_infos, CASES, "Copied") == [
-        f"{CASES}:Copied: its typeAndVersion() is `return type(Named).name;`, not `return type(Copied).name;`"
+        f'{CASES}:Copied: its typeAndVersion() returns NAMED_TYPE_AND_VERSION, which is "Named", not "Copied"'
     ]
 
 
-def test_a_type_and_version_that_returns_a_literal_is_named(build_infos):
-    # a literal is right until it is copied into the next version, so the compiler gives the name
-    assert problems_of(build_infos, CASES, "Literal") == [
-        f'{CASES}:Literal: its typeAndVersion() is `return "Literal";`, not `return type(Literal).name;`'
+@pytest.mark.parametrize(
+    ("contract", "body"),
+    [
+        # a literal is an answer no caller can import
+        ("Literal", 'return "Literal";'),
+        # the compiler's name is the implementation's, and no caller can import it without the implementation
+        ("CompilersName", "return type(CompilersName).name;"),
+        # the check reads the one form, and names any other with its text
+        ("TwoStatements", "name = type(TwoStatements).name; return name;"),
+        # a body with no statement answers an empty name
+        ("EmptyBody", ""),
+    ],
+)
+def test_a_type_and_version_that_returns_no_constant_is_named(build_infos, contract, body):
+    # the answer is a constant a caller imports with the contract's interface, and any other form is named
+    assert problems_of(build_infos, CASES, contract) == [
+        f"{CASES}:{contract}: its typeAndVersion() is `{body}`, not `return <a constant declared at file level>;`"
     ]
 
 
-def test_a_type_and_version_of_more_than_one_statement_is_named(build_infos):
-    # the check reads the one form, `return type(<the contract>).name;`, and names any other with its text
-    assert problems_of(build_infos, CASES, "TwoStatements") == [
-        f"{CASES}:TwoStatements: its typeAndVersion() is `name = type(TwoStatements).name; return name;`, not "
-        "`return type(TwoStatements).name;`"
+def test_a_constant_the_contract_declares_itself_is_named(build_infos):
+    # a constant inside the contract is imported only with the contract's implementation
+    assert problems_of(build_infos, CASES, "DeclaredInside") == [
+        f"{CASES}:DeclaredInside: its typeAndVersion() returns TYPE_AND_VERSION, declared in DeclaredInside, not at file "
+        "level"
     ]
 
 
-def test_a_type_and_version_with_no_statement_is_named(build_infos):
-    # a body with no statement answers an empty name, and is named like any other form
-    assert problems_of(build_infos, CASES, "EmptyBody") == [
-        f"{CASES}:EmptyBody: its typeAndVersion() is ``, not `return type(EmptyBody).name;`"
+def test_a_constant_declared_beside_a_contract_is_named(build_infos):
+    # a constant at file level beside a contract is imported only with that file's contracts, an implementation's
+    assert problems_of(build_infos, CASES, "BesideAContract") == [
+        f"{CASES}:BesideAContract: its typeAndVersion() returns BESIDE_A_CONTRACT_TYPE_AND_VERSION, declared in {CASES}, "
+        "a file that declares a contract"
     ]
 
 
@@ -112,6 +128,11 @@ def test_an_abstract_contract_a_contract_not_behind_a_proxy_and_one_outside_the_
     # of the scope file's three contracts with no typeAndVersion(), the check names only the concrete one behind a
     # proxy, and none of the other fixture files' contracts
     assert mod.check(build_infos, SCOPE).problems == [f"{SCOPE}:BehindAProxy: defines no external typeAndVersion()"]
+
+
+def test_a_uups_contract_without_an_initializer_is_checked(build_infos):
+    # a contract that inherits UUPSUpgradeable is behind a proxy, though it has no initializer, as a pauser does
+    assert mod.check(build_infos, UUPS).problems == [f"{UUPS}:UupsBehindAProxy: defines no external typeAndVersion()"]
 
 
 def test_a_file_exempted_is_passed_over(build_infos, caplog):

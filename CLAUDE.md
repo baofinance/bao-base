@@ -205,6 +205,13 @@ A failure is visible and the process fails clearly. Never skip or suppress an er
 hiding it, unless the user asks. Catch only a specific, documented condition that is not a defect (an
 optional resource's "absent" signal); everything else propagates unchanged. Never a broad catch.
 
+### Right in every case, or fail
+Give an answer only where it is right in every case. Where that cannot be guaranteed, the failure propagates.
+- **No fallback.** When a step fails, do not try another way to get some answer, one that is right in most cases.
+  Do not take a thing that cannot be identified as the one case left.
+- **No assumed cause.** Do not read a cause into a failure. Turn an error into another only where its cause is
+  certain from the documented behavior of what failed; otherwise it propagates unchanged.
+
 ### Error messages report facts, not assumptions
 An error message states what was observed (which item, which field, which value), not a guess at the
 cause.

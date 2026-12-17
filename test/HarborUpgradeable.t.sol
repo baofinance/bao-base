@@ -9,6 +9,7 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {IHarborFixedOwnable} from "@bao/interfaces/IHarborFixedOwnable.sol";
+import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 
 // ═══════════════════════════════════════════════════════════════
 // A HarborFixedOwnable contract behind a proxy.
@@ -29,7 +30,10 @@ contract HarborFixedOwnableProxyTest is BaoTest {
         address proxy = address(new ERC1967ProxyLeftUninitialized(address(new HarborPauser_v1())));
 
         vm.expectRevert(
-            abi.encodeWithSelector(HarborPauser_v1.Paused.selector, "Contract is paused and all functions are disabled")
+            abi.encodeWithSelector(
+                IHarborPauser_v1.Paused.selector,
+                "Contract is paused and all functions are disabled"
+            )
         );
         (bool ok, ) = proxy.call(abi.encodeWithSignature("someFunction()"));
         // expectRevert consumes the revert, so ok would be true from expectRevert perspective

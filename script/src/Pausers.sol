@@ -8,6 +8,7 @@ import {BaoFactoryBytecode} from "@bao-factory/BaoFactoryBytecode.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
+import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 import {SaltString} from "@bao/SaltString.sol";
 
 /// @dev The salt prefix `HarborPauser_v1` is deployed under. With the contract's name as the key it gives the
@@ -96,5 +97,5 @@ function harborPauser() view returns (address) {
 function pausedAnswer(address proxy, bytes memory call) view returns (bool answered, bool paused) {
     bytes memory reason;
     (answered, reason) = proxy.staticcall(call);
-    paused = !answered && reason.length >= 4 && bytes4(reason) == HarborPauser_v1.Paused.selector;
+    paused = !answered && reason.length >= 4 && bytes4(reason) == IHarborPauser_v1.Paused.selector;
 }

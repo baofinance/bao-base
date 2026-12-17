@@ -53,9 +53,12 @@ paths:
   whose initializer is guarded by OpenZeppelin's `initializer` modifier or by an ownership mixin's
   `_initializeOwner`: those are the two guards it can read. A contract that needs a proxy of its own has
   such an initializer.
-- **Each contract behind a proxy declares `typeAndVersion()`** (`ITypeAndVersion`), returning
-  `type(<the contract>).name`, and a caller reads its version from it. A new version adds no ERC-165 id of
-  its own, except where an ERC requires one (ERC-7575). `yarn validate` checks the first.
+- **Each contract behind a proxy declares `typeAndVersion()`** (`ITypeAndVersion`), and a caller reads its
+  version from it. The answer belongs to the interface, the agreement the caller reads, not to the
+  implementation: a constant at file level in the interface's file, whose value is the contract's own name
+  (`string constant MINTER_V4_TYPE_AND_VERSION = "Minter_v4";`). The contract returns it; the caller imports
+  it with the interface, never the implementation. A new version adds no ERC-165 id of its own, except where
+  an ERC requires one (ERC-7575). `yarn validate` checks the function, the constant's place and its value.
 
 ## Wire related contracts by predicted address
 
