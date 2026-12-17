@@ -8,7 +8,7 @@ import {BaoFactoryBytecode} from "@bao-factory/BaoFactoryBytecode.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
-import {SaltString} from "@bao-script/deployment/SaltString.sol";
+import {SaltString} from "@bao/SaltString.sol";
 
 /// @dev The salt prefix `HarborPauser_v1` is deployed under. With the contract's name as the key it gives the
 ///      pauser's address, `harbor_v1::HarborPauser_v1`'s, the same on each chain the factory is on.

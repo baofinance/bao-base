@@ -2,7 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {BaoTest} from "@bao-test/BaoTest.sol";
-import {SaltString} from "@bao-script/deployment/SaltString.sol";
+import {SaltString} from "@bao/SaltString.sol";
 
 /// @notice Tests SaltString — the single "::"-join salt-key builder.
 contract SaltStringTest is BaoTest {

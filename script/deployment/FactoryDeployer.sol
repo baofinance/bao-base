@@ -12,7 +12,7 @@ import {BaoFactoryBytecode} from "@bao-factory/BaoFactoryBytecode.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
-import {SaltString} from "@bao-script/deployment/SaltString.sol";
+import {SaltString} from "@bao/SaltString.sol";
 import {DeployReporting} from "@bao-script/deployment/DeployReporting.sol";
 
 /// @notice Well-known address entry for address-to-label mapping.

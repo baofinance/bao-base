@@ -3,7 +3,8 @@ pragma solidity >=0.8.28 <0.9.0;
 
 /// @notice The single home for "::"-separated CREATE3 salt-key construction.
 /// @dev Pure, stateless component joins — the one place the `::` separator is defined. Reachable from
-///      anywhere (deployers, configs, libraries, tests) by import, with no inheritance coupling.
+///      anywhere (contracts, deployers, configs, libraries, tests) by import, with no inheritance coupling: a
+///      contract that derives a deployed address from its salt joins the salt here, as its deployer did.
 ///      The campaign salt PREFIX is deploy-run state and is applied separately by the deployer
 ///      (`FactoryDeployer._saltString`); configs build unprefixed component keys here.
 library SaltString {
