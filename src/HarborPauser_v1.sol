@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
+import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
 
 /// @dev The Harbor multisig: the pauser's owner, written into its code for a deterministic deployment.
 address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
@@ -13,8 +13,9 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
 /**
  * @title HarborPauser
  * @author rootminus0x1
- * @notice A minimal upgradeable contract with no functionality beyond upgradeability and ownership.
- * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IERC5313.
+ * @notice A minimal upgradeable contract with no functionality beyond upgradeability, ownership, and saying what it
+ *         is.
+ * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IERC5313 + ITypeAndVersion.
  *
  * The ownership is fixed to the Harbor multisig with no delay.
  *
@@ -30,9 +31,11 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
  * - Uses HarborFixedOwnable with (address(0), HARBOR_MULTISIG, 0) - immediate ownership to DAO
  * - No constructor parameters - deterministic bytecode for CREATE2/CREATE3
  * - Can be deployed via BaoFactory at a deterministic address
+ * - A paused proxy answers `typeAndVersion()` with the pauser's name, so a caller that reads contracts by their version
+ *   tells a paused one from the others
  */
 // solhint-disable-next-line contract-name-capwords
-contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313 {
+contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313, ITypeAndVersion {
     /*//////////////////////////////////////////////////////////////////////////
                                     ERRORS
     //////////////////////////////////////////////////////////////////////////*/
@@ -58,9 +61,9 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313 {
         owner_ = HarborFixedOwnable.owner();
     }
 
-    /// @inheritdoc IERC165
-    function supportsInterface(bytes4 interfaceId) public view virtual override returns (bool) {
-        return interfaceId == type(IERC5313).interfaceId || super.supportsInterface(interfaceId);
+    /// @inheritdoc ITypeAndVersion
+    function typeAndVersion() external pure returns (string memory) {
+        return type(HarborPauser_v1).name;
     }
 
     /*//////////////////////////////////////////////////////////////////////////

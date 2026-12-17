@@ -40,6 +40,12 @@ class Check(NamedTuple):
     problems: list[str]
 
 
+def stale_ignore_entry(check: str, file: str, reason: str) -> str:
+    """The problem of a `.validate-ignore` entry that exempts `file` from `check`, which it passes: `reason` says how it
+    passes."""
+    return f'stale .validate-ignore entry: {check} "{file}" — {reason}, remove from .validate-ignore'
+
+
 def wrap(text: str, indent: str, width: int, marker: str = "") -> list[str]:
     """One line of `text` wrapped to `width` under `indent`, ready to print.
 

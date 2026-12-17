@@ -8,6 +8,7 @@ import {LibClone} from "@solady/utils/LibClone.sol";
 import {BaoTest} from "@bao-test/BaoTest.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {IHarborFixedOwnable} from "@bao/interfaces/IHarborFixedOwnable.sol";
+import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 
 /**
@@ -135,6 +136,19 @@ contract HarborPauserTest is BaoTest {
             abi.encodeWithSelector(HarborPauser_v1.Paused.selector, "Contract is paused and all functions are disabled")
         );
         MockFunctionalContract(pauser).value();
+    }
+
+    /// @notice A proxy the pauser pauses answers typeAndVersion() with the pauser's name, so a caller that reads
+    ///         contracts by their version tells a paused one from the others
+    function test_typeAndVersion_isItsOwnName() public {
+        address functional = _deployFunctionalViaFactory(keccak256("functional.type-and-version"), HARBOR_MULTISIG);
+        address proxy = _deployProxy(functional, abi.encodeCall(MockFunctionalContract.initialize, (42)));
+        address pauser = _deployHarborPauserViaFactory(keccak256("pauser.type-and-version"));
+        vm.startPrank(HARBOR_MULTISIG);
+        UUPSUpgradeable(proxy).upgradeToAndCall(pauser, "");
+        vm.stopPrank();
+
+        assertEq(ITypeAndVersion(proxy).typeAndVersion(), "HarborPauser_v1");
     }
 
     /// @notice Test pause and unpause workflow via proxy upgrade

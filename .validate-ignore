@@ -1,0 +1,6 @@
+# Syntax: check file
+
+# Each is on mainnet without typeAndVersion(), as harbor's state files record. Its source keeps the answers its bytecode
+# on mainnet gives, so a test of a caller meets the contract mainnet holds.
+type-and-version src/MintableBurnableERC20_v1.sol
+type-and-version src/MintableBurnableERC20_v2.sol

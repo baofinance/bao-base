@@ -32,6 +32,8 @@ reports them all, in this order, and fails if one does:
 14. `reinitializer-access`: every reinitializer in `src/` carries an access check.
 15. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions. A base's
     role takes the bit the contract gives it, and the predecessors are those checks 2, 3 and 6 read.
+16. `type-and-version`: each contract in `src/` behind a proxy, one that inherits OpenZeppelin's `Initializable`,
+    answers `typeAndVersion()` with its own name: `return type(<the contract>).name;`, in the contract itself.
 
 The build: `src/` and `script/` are built afresh into `out/_validate`, with build-info and storage layouts, together
 with `KnownRootVariablesCanary`, a contract known to declare root variables. Every forge that validate runs uses a
@@ -72,9 +74,10 @@ from bao_base import (
     reinitializer_access,
     role_bits,
     storage_successor,
+    type_and_version,
     upgrade_references,
 )
-from bao_base.checks import Check, report
+from bao_base.checks import Check, report, stale_ignore_entry
 
 LOGGER = logging.getLogger(__name__)
 
@@ -91,6 +94,7 @@ VALID_CHECKS = (
     "relative-imports",
     "test-setenv",
     "broadcast-scope",
+    type_and_version.IGNORE_KEY,
 )
 
 # validate's own build and cache, apart from the project's.
@@ -207,11 +211,6 @@ def reconcile(build_info: dict, root: Path) -> bool:
                         changed = True
             pending.extend(value for value in node.values() if isinstance(value, (dict, list)))
     return changed
-
-
-def _stale(check: str, file: str, reason: str) -> str:
-    """The problem of a `.validate-ignore` entry that exempts `file` from `check`, which it passes."""
-    return f'stale .validate-ignore entry: {check} "{file}" — {reason}, remove from .validate-ignore'
 
 
 def _ignored(subject: str, check: str, detail: str = "") -> None:
@@ -413,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
         variables = root_variables.get(contract, [])
         if ("storage", file) in ignores:
             if not variables:
-                problems.append(_stale("storage", file, "check passes"))
+                problems.append(stale_ignore_entry("storage", file, "check passes"))
             else:
                 _ignored(contract, "storage")
         elif variables:
@@ -426,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         is_beacon = BEACON_IMPLEMENTATION_SLOT in runtime
         if ("upgrades", file) in ignores:
             if is_beacon:
-                problems.append(_stale("upgrades", file, "beacon auto-detected"))
+                problems.append(stale_ignore_entry("upgrades", file, "beacon auto-detected"))
             else:
                 _ignored(contract, "upgrades")
         elif creation == "0x" or runtime == "0x":
@@ -500,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
         name = Path(file).stem
         if ("naming", file) in ignores:
             if name == declared:
-                naming_problems.append(_stale("naming", file, "check passes"))
+                naming_problems.append(stale_ignore_entry("naming", file, "check passes"))
             else:
                 _ignored(file, "naming", f" (filename '{name}', contract '{declared}')")
         elif name != declared:
@@ -571,6 +570,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     found.append(reinitializer_access.check(root))
     found.append(role_bits.check(build_infos, upgrade_references.predecessors(root / REPORT, bao_links), "src/"))
+    found.append(
+        type_and_version.check(
+            build_infos, "src/", {file for entry, file in ignores if entry == type_and_version.IGNORE_KEY}
+        )
+    )
 
     report(found)
     return 0
