@@ -279,6 +279,56 @@ def test_validate_passes_over_a_file_its_ignore_file_exempts_from_type_and_versi
     ), result.stdout + result.stderr
 
 
+# A caller that asks for IAsked by its id, and a contract that inherits IAsked and answers false for it. validate reads
+# the answer by running the contract's code in a forge test, which reads the code from a file in the project's folder.
+SILENT_ON_AN_INTERFACE_ASKED_FOR = {
+    "foundry.toml": '[profile.default]\nremappings = ["@project/=src/"]\nfs_permissions = [{ access = "read", path = "./" }]\n',
+    "src/IAsked.sol": _solidity(
+        "interface IAsked {\n"
+        "    function asked() external view returns (uint256);\n"
+        "}\n\n"
+        "interface IErc165 {\n"
+        "    function supportsInterface(bytes4 interfaceId) external view returns (bool);\n"
+        "}\n"
+    ),
+    "src/Asker.sol": _solidity(
+        'import {IAsked, IErc165} from "@project/IAsked.sol";\n\n'
+        "contract Asker {\n"
+        "    function asks(address target) external view returns (bool) {\n"
+        "        return IErc165(target).supportsInterface(type(IAsked).interfaceId);\n"
+        "    }\n"
+        "}\n"
+    ),
+    "src/Silent.sol": _solidity(
+        'import {IAsked, IErc165} from "@project/IAsked.sol";\n\n'
+        "contract Silent is IAsked, IErc165 {\n"
+        "    function asked() external pure returns (uint256) {\n"
+        "        return 1;\n"
+        "    }\n\n"
+        "    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {\n"
+        "        return interfaceId == type(IErc165).interfaceId;\n"
+        "    }\n"
+        "}\n"
+    ),
+}
+
+
+def test_validate_refuses_a_contract_that_answers_false_for_an_interface_a_caller_asks_for(tmp_path):
+    # a caller that asks a contract for an interface by its id refuses one that has it and answers false: validate
+    # fails the contract, naming the caller
+    result = _validate(tmp_path, tmp_path / "stub", SILENT_ON_AN_INTERFACE_ASKED_FOR)
+
+    lines = result.stdout.splitlines()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "✗ each contract in src/ answers supportsInterface truly for each interface a caller asks for by its id" in (
+        lines
+    ), result.stdout + result.stderr
+    assert (
+        "    * src/Silent.sol:Silent: answers false for IAsked, which it inherits, asked for by its id in "
+        "src/Asker.sol:Asker"
+    ) in lines, result.stdout + result.stderr
+
+
 def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):
     # upgrades-core reads validate's own build, with lib/ and test/ excluded, then whatever the caller gave validate
     result = _validate(tmp_path, tmp_path / "stub", arguments=("--contract", "Plain"))
@@ -426,7 +476,7 @@ def test_validate_refuses_an_unknown_check_in_its_ignore_file(tmp_path):
     assert lines[message - 1].startswith("ERROR "), result.stderr
     assert lines[message + 1] == (
         "      .validate-ignore:1: unknown check 'nonsense' (valid: naming pragma storage upgrades bare-imports"
-        " relative-imports test-setenv broadcast-scope type-and-version)"
+        " relative-imports test-setenv broadcast-scope type-and-version supports-interface)"
     ), result.stdout + result.stderr
     assert not (tmp_path / "project" / "out" / "_validate").exists()
 

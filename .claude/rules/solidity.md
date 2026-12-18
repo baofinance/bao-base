@@ -54,11 +54,13 @@ paths:
   `_initializeOwner`: those are the two guards it can read. A contract that needs a proxy of its own has
   such an initializer.
 - **Each contract behind a proxy declares `typeAndVersion()`** (`ITypeAndVersion`), and a caller reads its
-  version from it. The answer belongs to the interface, the agreement the caller reads, not to the
-  implementation: a constant at file level in the interface's file, whose value is the contract's own name
-  (`string constant MINTER_V4_TYPE_AND_VERSION = "Minter_v4";`). The contract returns it; the caller imports
-  it with the interface, never the implementation. A new version adds no ERC-165 id of its own, except where
-  an ERC requires one (ERC-7575). `yarn validate` checks the function, the constant's place and its value.
+  version from it. The answer is agreed in the interface's file, the agreement the caller reads: a constant
+  at file level whose value is the contract's own name (`string constant MINTER_V4_TYPE_AND_VERSION =
+  "Minter_v4";`), which the caller imports with the interface, never the implementation. The contract
+  produces the answer itself, `return type(Minter_v4).name;`: a copy into the next version that keeps the
+  old name does not compile. A new version adds no ERC-165 id of its own, except where an ERC requires one
+  (ERC-7575). `yarn validate` checks the function's body, and that an interface the contract inherits
+  declares its name so in its file.
 
 ## Wire related contracts by predicted address
 

@@ -62,8 +62,8 @@ def problems_of(build_infos, scope, contract):
 
 
 def test_a_contract_that_returns_its_own_name_passes(build_infos, logged_at_info1):
-    # `return NAMED_TYPE_AND_VERSION;` in Named itself passes, a constant whose value is "Named", declared at file level
-    # in a file that declares no contract, as its interface's file is; and the check says so
+    # `return type(Named).name;` in Named itself passes, the compiler giving its name, which the file of its interface,
+    # INamed, agrees as a constant at file level, in a file that declares no contract; and the check says so
     assert problems_of(build_infos, CASES, "Named") == []
     assert f"{CASES}:Named: answers typeAndVersion() with its own name" in logged_at_info1.messages
 
@@ -82,45 +82,56 @@ def test_a_type_and_version_inherited_from_a_base_is_named(build_infos):
 
 
 def test_a_type_and_version_that_returns_another_contracts_name_is_named(build_infos):
-    # the copy into the next version that kept the old version's constant answers as the old version
+    # the copy into the next version that kept the old version's name answers as the old version
     assert problems_of(build_infos, CASES, "Copied") == [
-        f'{CASES}:Copied: its typeAndVersion() returns NAMED_TYPE_AND_VERSION, which is "Named", not "Copied"'
+        f"{CASES}:Copied: its typeAndVersion() is `return type(Named).name;`, not `return type(Copied).name;`"
     ]
 
 
 @pytest.mark.parametrize(
     ("contract", "body"),
     [
-        # a literal is an answer no caller can import
+        # a literal compiles in a copy that keeps it, which then answers as the old version
         ("Literal", 'return "Literal";'),
-        # the compiler's name is the implementation's, and no caller can import it without the implementation
-        ("CompilersName", "return type(CompilersName).name;"),
+        # the agreed constant, returned, fulfils the agreement by declaring it: the contract produces no answer
+        ("ReturnsItsAgreement", "return RETURNS_ITS_AGREEMENT_TYPE_AND_VERSION;"),
         # the check reads the one form, and names any other with its text
         ("TwoStatements", "name = type(TwoStatements).name; return name;"),
         # a body with no statement answers an empty name
         ("EmptyBody", ""),
     ],
 )
-def test_a_type_and_version_that_returns_no_constant_is_named(build_infos, contract, body):
-    # the answer is a constant a caller imports with the contract's interface, and any other form is named
+def test_a_type_and_version_of_another_form_is_named(build_infos, contract, body):
+    # the contract produces its answer from its own name, as the compiler gives it, and any other form is named
     assert problems_of(build_infos, CASES, contract) == [
-        f"{CASES}:{contract}: its typeAndVersion() is `{body}`, not `return <a constant declared at file level>;`"
+        f"{CASES}:{contract}: its typeAndVersion() is `{body}`, not `return type({contract}).name;`"
     ]
 
 
-def test_a_constant_the_contract_declares_itself_is_named(build_infos):
-    # a constant inside the contract is imported only with the contract's implementation
-    assert problems_of(build_infos, CASES, "DeclaredInside") == [
-        f"{CASES}:DeclaredInside: its typeAndVersion() returns TYPE_AND_VERSION, declared in DeclaredInside, not at file "
-        "level"
+@pytest.mark.parametrize(
+    "contract",
+    [
+        # it inherits no interface
+        "Unagreed",
+        # the copy, renamed, that kept its predecessor's interface, whose file agrees its predecessor's name
+        "Renamed",
+        # its name is agreed in a file of interfaces it does not inherit
+        "AgreedElsewhere",
+    ],
+)
+def test_a_contract_whose_answer_no_interface_it_inherits_agrees_is_named(build_infos, contract):
+    # a caller compares the answer with the constant it imports with the contract's interface, so the file of an
+    # interface the contract inherits declares its name
+    assert problems_of(build_infos, CASES, contract) == [
+        f'{CASES}:{contract}: no file of an interface it inherits declares "{contract}" as a constant at file level'
     ]
 
 
-def test_a_constant_declared_beside_a_contract_is_named(build_infos):
-    # a constant at file level beside a contract is imported only with that file's contracts, an implementation's
+def test_an_agreement_declared_beside_a_contract_is_named(build_infos):
+    # an interface's file that declares a contract too is imported only with that contract, an implementation
     assert problems_of(build_infos, CASES, "BesideAContract") == [
-        f"{CASES}:BesideAContract: its typeAndVersion() returns BESIDE_A_CONTRACT_TYPE_AND_VERSION, declared in {CASES}, "
-        "a file that declares a contract"
+        f"{CASES}:BesideAContract: its answer is declared as BESIDE_A_CONTRACT_TYPE_AND_VERSION in {CASES}, a file that "
+        "declares a contract"
     ]
 
 

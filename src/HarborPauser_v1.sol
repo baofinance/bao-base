@@ -5,7 +5,7 @@ import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
-import {HARBOR_PAUSER_V1_TYPE_AND_VERSION, IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
+import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
 
 /// @dev The Harbor multisig: the pauser's owner, written into its code for a deterministic deployment.
@@ -57,7 +57,7 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v
 
     /// @inheritdoc ITypeAndVersion
     function typeAndVersion() external pure returns (string memory) {
-        return HARBOR_PAUSER_V1_TYPE_AND_VERSION;
+        return type(HarborPauser_v1).name;
     }
 
     /*//////////////////////////////////////////////////////////////////////////

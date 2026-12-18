@@ -20,8 +20,7 @@ reports them all, in this order, and fails if one does:
    `script/` whose name ends in `_v<n>` is descriptive, not a version chain.
 7. Each contract in `src/` that the report lists keeps its storage in namespaces, and writes in its constructor only
    what the constructor rule allows (below). These are rules for a production implementation: `lib/`, and a
-   one-shot migrator or a verification helper in `script/`, are not checked. Neither is a contract whose file and
-   name both hold `Stem`.
+   one-shot migrator or a verification helper in `script/`, are not checked.
 8. Each file in `src/` that declares a contract or a library is named after the first it declares.
 9. No import names a path under `src/`, `test/` or `script/` bare: a bare path gives a type a second identity when
    another repository compiles the file.
@@ -33,12 +32,19 @@ reports them all, in this order, and fails if one does:
 15. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions. A base's
     role takes the bit the contract gives it, and the predecessors are those checks 2, 3 and 6 read.
 16. `type-and-version`: each contract in `src/` behind a proxy, one that inherits OpenZeppelin's `Initializable` or
-    `UUPSUpgradeable`, answers `typeAndVersion()` with its own name, in the contract itself: the return of a constant at
-    file level in a file that declares no contract, its interface's.
+    `UUPSUpgradeable`, answers `typeAndVersion()` with its own name, in the contract itself: `return type(<the
+    contract>).name;`. An interface it inherits declares that name in its file, a constant at file level in a file
+    that declares no contract.
+17. `supports-interface`: each interface a caller asks for by its id (`type(I).interfaceId` outside a
+    `supportsInterface`) declares every function it has, and no caller in `src/` asks through OpenZeppelin's
+    `ERC165Checker`. Each contract in `src/` answers ERC-165 true for each interface asked for that it inherits, and
+    false for each it does not. The answers are read by running each contract's code in a forge test the check writes
+    in `out/_validate/supports-interface`.
 
 The build: `src/` and `script/` are built afresh into `out/_validate`, with build-info and storage layouts, together
 with `KnownRootVariablesCanary`, a contract known to declare root variables. Every forge that validate runs uses a
-cache of its own, `cache/_validate`. The build-info is then reconciled for upgrades-core (`reconcile`, which says why).
+cache of its own: `cache/_validate` for the build, and the folder of check 17 for its forge test. The build-info is
+then reconciled for upgrades-core (`reconcile`, which says why).
 
 The constructor rule. A proxy never runs its implementation's constructor, so storage written there is absent from
 the proxy's state. A constructor writes in one of three shapes:
@@ -75,6 +81,7 @@ from bao_base import (
     reinitializer_access,
     role_bits,
     storage_successor,
+    supports_interface,
     type_and_version,
     upgrade_references,
 )
@@ -96,6 +103,7 @@ VALID_CHECKS = (
     "test-setenv",
     "broadcast-scope",
     type_and_version.IGNORE_KEY,
+    supports_interface.IGNORE_KEY,
 )
 
 # validate's own build and cache, apart from the project's.
@@ -119,9 +127,6 @@ BEACON_IMPLEMENTATION_SLOT = "911c5a209f08d5ec5e"
 # A line of upgrades-core's report names a contract in its second field, after the pass mark. An "(upgrades from
 # ...)" suffix names a predecessor, which has a line of its own.
 _REPORTED_CONTRACT = re.compile(r"\.sol:[A-Za-z_][A-Za-z0-9_]*$")
-
-# A contract whose file and name both hold `Stem`.
-_STEM = re.compile(r"Stem.*\.sol:.*Stem")
 
 # A line that declares a contract or a library, with the name declared.
 _DECLARATION = re.compile(r"\s*(?:abstract\s+)?(?:contract|library)\s+(\w+)")
@@ -405,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         root_variables.setdefault(contract, []).append(variable)
     storage_problems = []
     for contract in contracts:
-        if not contract.startswith("src/") or _STEM.search(contract):
+        if not contract.startswith("src/"):
             continue
         file = contract.split(":", 1)[0]
         problems = []
@@ -574,6 +579,15 @@ def main(argv: list[str] | None = None) -> int:
     found.append(
         type_and_version.check(
             build_infos, "src/", {file for entry, file in ignores if entry == type_and_version.IGNORE_KEY}
+        )
+    )
+    found.append(
+        supports_interface.check(
+            build_infos,
+            root,
+            root / OUT / supports_interface.WORK,
+            "src/",
+            {file for entry, file in ignores if entry == supports_interface.IGNORE_KEY},
         )
     )
 

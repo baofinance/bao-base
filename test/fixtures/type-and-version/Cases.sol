@@ -3,18 +3,21 @@ pragma solidity 0.8.30;
 
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
-import {NAMED_TYPE_AND_VERSION} from "./Agreed.sol";
+import {INamed, IReturnsItsAgreement, RETURNS_ITS_AGREEMENT_TYPE_AND_VERSION} from "./Agreed.sol";
 
 // The cases of validate's type-and-version check. Each contract here inherits OpenZeppelin's Initializable, so it is
 // behind a proxy, and each answers typeAndVersion() in a way of its own.
 
-/// @dev The answer of BesideAContract, declared at file level in a file that declares contracts.
+/// @dev The answer of BesideAContract, agreed at file level in its interface's file, which declares contracts.
 string constant BESIDE_A_CONTRACT_TYPE_AND_VERSION = "BesideAContract";
 
-/// @dev Answers with its own name, the constant its interface's file declares, as the check requires.
-contract Named is Initializable {
+/// @dev The interface of BesideAContract, in a file that declares contracts.
+interface IBesideAContract {}
+
+/// @dev Answers with its own name, as the compiler gives it, which its interface's file agrees, as the check requires.
+contract Named is Initializable, INamed {
     function typeAndVersion() external pure returns (string memory) {
-        return NAMED_TYPE_AND_VERSION;
+        return type(Named).name;
     }
 }
 
@@ -39,9 +42,9 @@ abstract contract NamedBase is Initializable {
 contract InheritsTheBases is NamedBase {}
 
 /// @dev A copy of Named that kept Named's answer.
-contract Copied is Initializable {
+contract Copied is Initializable, INamed {
     function typeAndVersion() external pure returns (string memory) {
-        return NAMED_TYPE_AND_VERSION;
+        return type(Named).name;
     }
 }
 
@@ -52,26 +55,10 @@ contract Literal is Initializable {
     }
 }
 
-/// @dev Answers with its name as the compiler gives it.
-contract CompilersName is Initializable {
+/// @dev Answers with the constant its interface's file agrees, which the contract returns without producing it.
+contract ReturnsItsAgreement is Initializable, IReturnsItsAgreement {
     function typeAndVersion() external pure returns (string memory) {
-        return type(CompilersName).name;
-    }
-}
-
-/// @dev Answers with its own name, a constant it declares itself.
-contract DeclaredInside is Initializable {
-    string internal constant TYPE_AND_VERSION = "DeclaredInside";
-
-    function typeAndVersion() external pure returns (string memory) {
-        return TYPE_AND_VERSION;
-    }
-}
-
-/// @dev Answers with its own name, a constant declared beside it.
-contract BesideAContract is Initializable {
-    function typeAndVersion() external pure returns (string memory) {
-        return BESIDE_A_CONTRACT_TYPE_AND_VERSION;
+        return RETURNS_ITS_AGREEMENT_TYPE_AND_VERSION;
     }
 }
 
@@ -86,4 +73,32 @@ contract TwoStatements is Initializable {
 /// @dev Answers an empty name.
 contract EmptyBody is Initializable {
     function typeAndVersion() external pure returns (string memory name) {}
+}
+
+/// @dev Answers with its own name, and inherits no interface to agree it.
+contract Unagreed is Initializable {
+    function typeAndVersion() external pure returns (string memory) {
+        return type(Unagreed).name;
+    }
+}
+
+/// @dev A copy of Named, renamed, that kept Named's interface, whose file agrees Named's answer.
+contract Renamed is Initializable, INamed {
+    function typeAndVersion() external pure returns (string memory) {
+        return type(Renamed).name;
+    }
+}
+
+/// @dev Answers with its own name, which a file agrees beside interfaces it does not inherit.
+contract AgreedElsewhere is Initializable {
+    function typeAndVersion() external pure returns (string memory) {
+        return type(AgreedElsewhere).name;
+    }
+}
+
+/// @dev Answers with its own name, agreed in its interface's file, which declares contracts.
+contract BesideAContract is Initializable, IBesideAContract {
+    function typeAndVersion() external pure returns (string memory) {
+        return type(BesideAContract).name;
+    }
 }
