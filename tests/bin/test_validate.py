@@ -132,25 +132,6 @@ def _solidity(body: str) -> str:
     return f"// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n{body}"
 
 
-# A contract behind a proxy that does not answer typeAndVersion(). validate counts a contract as behind a proxy by the
-# storage namespace of OpenZeppelin's Initializable, which the project's stand-in for Initializable declares: the
-# project has no OpenZeppelin library.
-BEHIND_A_PROXY_WITHOUT_TYPE_AND_VERSION = {
-    "foundry.toml": '[profile.default]\nremappings = ["@project/=src/"]\n',
-    "src/Initializable.sol": _solidity(
-        "abstract contract Initializable {\n"
-        "    /// @custom:storage-location erc7201:openzeppelin.storage.Initializable\n"
-        "    struct InitializableStorage {\n"
-        "        uint64 _initialized;\n"
-        "    }\n"
-        "}\n"
-    ),
-    "src/Unanswering.sol": _solidity(
-        'import {Initializable} from "@project/Initializable.sol";\n\ncontract Unanswering is Initializable {}\n'
-    ),
-}
-
-
 def test_validate_passes_in_a_project_that_uses_bao_base(tmp_path):
     # validate typed in another project finds the files it runs from bao-base, and passes a project with nothing wrong
     result = _validate(tmp_path, tmp_path / "stub")
@@ -249,33 +230,37 @@ def test_validate_refuses_two_roles_on_one_bit(tmp_path):
     assert "    * src/Shared.sol:Shared: FIRST_ROLE and SECOND_ROLE share bit 0" in lines, result.stdout + result.stderr
 
 
-def test_validate_refuses_a_contract_behind_a_proxy_without_type_and_version(tmp_path):
-    # a caller asks a contract behind a proxy which version it is: validate fails one that does not answer
-    # typeAndVersion(), naming it
-    result = _validate(tmp_path, tmp_path / "stub", BEHIND_A_PROXY_WITHOUT_TYPE_AND_VERSION)
+# A script that asks a contract through ERC165Checker. The check knows OpenZeppelin's library by its name, which the
+# project's stand-in carries: the project has no OpenZeppelin library.
+SCRIPT_ASKS_THROUGH_ERC165_CHECKER = {
+    "foundry.toml": '[profile.default]\nremappings = ["@project-script/=script/"]\n',
+    "script/ERC165Checker.sol": _solidity(
+        "library ERC165Checker {\n"
+        "    function supportsInterface(address, bytes4) internal pure returns (bool) {\n"
+        "        return false;\n"
+        "    }\n"
+        "}\n"
+    ),
+    "script/Asker.sol": _solidity(
+        'import {ERC165Checker} from "@project-script/ERC165Checker.sol";\n\n'
+        "contract Asker {\n"
+        "    function asks(address target) external pure returns (bool) {\n"
+        "        return ERC165Checker.supportsInterface(target, 0x01ffc9a7);\n"
+        "    }\n"
+        "}\n"
+    ),
+}
+
+
+def test_validate_refuses_a_script_that_asks_through_erc165_checker(tmp_path):
+    # ERC165Checker answers false for a call that fails, and a script's guard decides a batch on the answer: validate
+    # fails a script that asks through it, naming it
+    result = _validate(tmp_path, tmp_path / "stub", SCRIPT_ASKS_THROUGH_ERC165_CHECKER)
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "✗ each contract behind a proxy in src/ answers typeAndVersion() with its own name" in lines, (
-        result.stdout + result.stderr
-    )
-    assert "    * src/Unanswering.sol:Unanswering: defines no external typeAndVersion()" in lines, (
-        result.stdout + result.stderr
-    )
-
-
-def test_validate_passes_over_a_file_its_ignore_file_exempts_from_type_and_version(tmp_path):
-    # a contract deployed without typeAndVersion() is exempted by its file in .validate-ignore, and validate passes
-    files = {
-        **BEHIND_A_PROXY_WITHOUT_TYPE_AND_VERSION,
-        ".validate-ignore": "type-and-version src/Unanswering.sol\n",
-    }
-
-    result = _validate(tmp_path, tmp_path / "stub", files)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "✓ each contract behind a proxy in src/ answers typeAndVersion() with its own name" in (
-        result.stdout.splitlines()
+    assert "    * script/Asker.sol:Asker: asks through ERC165Checker, which answers false for a call that fails" in (
+        lines
     ), result.stdout + result.stderr
 
 
@@ -476,7 +461,7 @@ def test_validate_refuses_an_unknown_check_in_its_ignore_file(tmp_path):
     assert lines[message - 1].startswith("ERROR "), result.stderr
     assert lines[message + 1] == (
         "      .validate-ignore:1: unknown check 'nonsense' (valid: naming pragma storage upgrades bare-imports"
-        " relative-imports test-setenv broadcast-scope type-and-version supports-interface)"
+        " relative-imports test-setenv broadcast-scope supports-interface)"
     ), result.stdout + result.stderr
     assert not (tmp_path / "project" / "out" / "_validate").exists()
 

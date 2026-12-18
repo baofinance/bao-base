@@ -10,7 +10,8 @@ the build outside a function named `supportsInterface`, where a contract gives i
 scope:
 
 1. asks for no interface that inherits a function, which its id leaves out;
-2. asks through no `ERC165Checker` (OpenZeppelin's), which answers false for a call that fails.
+2. asks through no `ERC165Checker` (OpenZeppelin's), which answers false for a call that fails. This rule reads the
+   callers of a further scope too, such as validate's `script/`, whose guards decide a batch on the answer.
 
 Each concrete contract (a `contract`, not abstract) whose source path starts with the scope, for each interface asked
 for anywhere in the build:
@@ -96,12 +97,13 @@ class Test(NamedTuple):
 def _within(
     node: Any, function: str | None, contract: Declared | None, path: str
 ) -> Iterator[tuple[Node, str | None, Declared | None]]:
-    """Each node under `node`, with the name of the function and the contract it is in."""
+    """Each node under `node`, with the name of the function and the contract it is in. An import's nodes are left out:
+    an import names a declaration, and uses it nowhere."""
     if isinstance(node, list):
         for item in node:
             yield from _within(item, function, contract, path)
         return
-    if not isinstance(node, dict):
+    if not isinstance(node, dict) or node.get("nodeType") == "ImportDirective":
         return
     if node.get("nodeType") == "ContractDefinition":
         contract = Declared(node, path)
@@ -238,12 +240,18 @@ def _run(
 
 
 def check(
-    build_infos: list[dict[str, Any]], root: Path, work: Path, scope: str, ignored: Collection[str] = ()
+    build_infos: list[dict[str, Any]],
+    root: Path,
+    work: Path,
+    scope: str,
+    ignored: Collection[str] = (),
+    checker_scope: tuple[str, ...] = (),
 ) -> Check:
     """The check of each caller and each concrete contract in `build_infos` whose source path starts with `scope`, its
-    forge test written in `work` and run in `root`, the project's folder. A caller or a contract in a file of `ignored`
-    is passed over, and said so; a file of `ignored` with no problem is a stale exemption. A contract that passes is
-    said at INFO1."""
+    forge test written in `work` and run in `root`, the project's folder. A caller whose path starts with one of
+    `checker_scope` is checked too, for `ERC165Checker` alone. A caller or a contract in a file of `ignored` is passed
+    over, and said so; a file of `ignored` with no problem is a stale exemption. A contract that passes is said at
+    INFO1."""
     root, work = root.resolve(), work.resolve()
     # the callers asking for each interface, given as its file's path and its name
     askers: dict[str, set[str]] = {}
@@ -275,7 +283,7 @@ def check(
                             f"{asker}: asks for {item.node['name']} by its id, which leaves out the functions it "
                             f"inherits from {', '.join(inherited)}"
                         ] = path
-                if node.get("referencedDeclaration") in checkers and path.startswith(scope):
+                if node.get("referencedDeclaration") in checkers and path.startswith((scope, *checker_scope)):
                     callers[f"{asker}: asks through {CHECKER}, which answers false for a call that fails"] = path
         for item in declared.values():
             if item.node["contractKind"] == "contract" and not item.node["abstract"] and item.path.startswith(scope):

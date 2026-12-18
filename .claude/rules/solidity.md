@@ -18,7 +18,8 @@ paths:
   library that reverts with or emits them, and tests. A library that imports only the interface writes
   `IFoo.X`.
 - **Avoid diamond inheritance when adding a function to an interface.** Put the function on one path
-  only: a new versioned interface (`IMultipleRewardDistributor_v3`) or the implementation.
+  only: a new versioned interface (`IMultipleRewardDistributor_v3`) or the implementation. A configuration
+  interface is the one exception (below).
 - **A remapping added or removed changes every contract's bytecode**: the compiler hashes the remapping
   list into the metadata that ends the bytecode. Say so before changing remappings in a repo with deployed
   contracts.
@@ -53,14 +54,17 @@ paths:
   whose initializer is guarded by OpenZeppelin's `initializer` modifier or by an ownership mixin's
   `_initializeOwner`: those are the two guards it can read. A contract that needs a proxy of its own has
   such an initializer.
-- **Each contract behind a proxy declares `typeAndVersion()`** (`ITypeAndVersion`), and a caller reads its
-  version from it. The answer is agreed in the interface's file, the agreement the caller reads: a constant
-  at file level whose value is the contract's own name (`string constant MINTER_V4_TYPE_AND_VERSION =
-  "Minter_v4";`), which the caller imports with the interface, never the implementation. The contract
-  produces the answer itself, `return type(Minter_v4).name;`: a copy into the next version that keeps the
-  old name does not compile. A new version adds no ERC-165 id of its own, except where an ERC requires one
-  (ERC-7575). `yarn validate` checks the function's body, and that an interface the contract inherits
-  declares its name so in its file.
+- **A caller that reads a contract asks for the interface it reads it through, then calls it through
+  that interface.** It asks with a direct `IERC165(target).supportsInterface(type(I).interfaceId)`, never
+  through OpenZeppelin's `ERC165Checker`, which answers false for a call that fails. `I` declares every
+  function the caller calls, and inherits nothing: `type(I).interfaceId` covers only the functions `I`
+  declares itself (`IMinterConfiguration`). Where an older interface of the contract declares one of them
+  too, the implementation names both in its `override` list (`override(IMinter_v4, IMinterConfiguration)`).
+  A function whose return type or meaning changes takes a new name. A contract answers true for each
+  interface a caller asks for that it inherits. A new version adds no id that no caller asks for, except
+  where an ERC requires one (ERC-7575). `yarn validate`'s `supports-interface` checks that each interface
+  asked for inherits nothing, that no caller in `src/` or `script/` uses `ERC165Checker`, and that each
+  contract answers each id asked for: true where it inherits the interface, false where it does not.
 
 ## Wire related contracts by predicted address
 

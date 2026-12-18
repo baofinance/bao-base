@@ -52,8 +52,10 @@ def run(forge_project, build_info):
     test beside the build, and runs it in the project."""
     build_infos = storage_successor.compiled_build_infos(str(build_info))
 
-    def check(scope, ignored=()):
-        return mod.check(build_infos, forge_project, build_info.parent / "supports-interface", scope, ignored)
+    def check(scope, ignored=(), checker_scope=()):
+        return mod.check(
+            build_infos, forge_project, build_info.parent / "supports-interface", scope, ignored, checker_scope
+        )
 
     return check
 
@@ -126,6 +128,16 @@ def test_a_caller_that_asks_through_erc165_checker_is_named(run):
     # ERC165Checker answers false for a call that fails, reading a cause into the failure: a caller asks directly
     assert problems_of(run, CALLERS, "AsksThroughChecker") == [
         f"{CALLERS}:AsksThroughChecker: asks through ERC165Checker, which answers false for a call that fails"
+    ]
+
+
+def test_a_caller_the_checker_scope_takes_is_refused_erc165_checker_alone(run):
+    # the checker scope takes callers outside the scope for the ERC165Checker rule alone: there the caller that asks
+    # through it is named, and the caller that asks for an interface that inherits functions is not
+    assert run(SCOPE, checker_scope=(CALLERS,)).problems == [
+        f"{CALLERS}:AsksThroughChecker: asks through ERC165Checker, which answers false for a call that fails",
+        f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in "
+        f"{ASKERS_OF_FLAT}",
     ]
 
 

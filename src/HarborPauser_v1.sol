@@ -6,7 +6,6 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/U
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
 import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
-import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
 
 /// @dev The Harbor multisig: the pauser's owner, written into its code for a deterministic deployment.
 address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
@@ -14,9 +13,9 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
 /**
  * @title HarborPauser
  * @author rootminus0x1
- * @notice A minimal upgradeable contract with no functionality beyond upgradeability, ownership, and saying what it
- *         is.
- * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IHarborPauser_v1.
+ * @notice A minimal upgradeable contract with no functionality beyond upgradeability, ownership, and saying that it
+ *         pauses.
+ * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IERC5313 + IHarborPauser_v1.
  *
  * The ownership is fixed to the Harbor multisig with no delay.
  *
@@ -32,11 +31,11 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
  * - Uses HarborFixedOwnable with (address(0), HARBOR_MULTISIG, 0) - immediate ownership to DAO
  * - No constructor parameters - deterministic bytecode for CREATE2/CREATE3
  * - Can be deployed via BaoFactory at a deterministic address
- * - A paused proxy answers `typeAndVersion()` with the pauser's name, so a caller that reads contracts by their version
- *   tells a paused one from the others
+ * - A paused proxy answers ERC-165 true for `IHarborPauser_v1`'s id, so a caller that reads a contract through an
+ *   interface it asks for tells a paused one from the others
  */
 // solhint-disable-next-line contract-name-capwords
-contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v1 {
+contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313, IHarborPauser_v1 {
     /*//////////////////////////////////////////////////////////////////////////
                                   CONSTRUCTOR
     //////////////////////////////////////////////////////////////////////////*/
@@ -55,9 +54,15 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v
         owner_ = HarborFixedOwnable.owner();
     }
 
-    /// @inheritdoc ITypeAndVersion
-    function typeAndVersion() external pure returns (string memory) {
-        return type(HarborPauser_v1).name;
+    /// @notice Returns true if a given interface is supported.
+    /// @dev See {IERC165-supportsInterface}.
+    function supportsInterface(bytes4 interfaceId) public view virtual override returns (bool) {
+        return interfaceId == type(IHarborPauser_v1).interfaceId || super.supportsInterface(interfaceId);
+    }
+
+    /// @inheritdoc IHarborPauser_v1
+    function paused() external pure returns (bool) {
+        return true;
     }
 
     /*//////////////////////////////////////////////////////////////////////////

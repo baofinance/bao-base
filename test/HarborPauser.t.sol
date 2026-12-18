@@ -8,8 +8,7 @@ import {LibClone} from "@solady/utils/LibClone.sol";
 import {BaoTest} from "@bao-test/BaoTest.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {IHarborFixedOwnable} from "@bao/interfaces/IHarborFixedOwnable.sol";
-import {HARBOR_PAUSER_V1_TYPE_AND_VERSION, IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
-import {ITypeAndVersion} from "@bao/interfaces/ITypeAndVersion.sol";
+import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 
 /**
@@ -142,17 +141,29 @@ contract HarborPauserTest is BaoTest {
         MockFunctionalContract(pauser).value();
     }
 
-    /// @notice A proxy the pauser pauses answers typeAndVersion() with the pauser's name, as its interface's file agrees
-    ///         it, so a caller that reads contracts by their version tells a paused one from the others
-    function test_typeAndVersion_isItsOwnName() public {
-        address functional = _deployFunctionalViaFactory(keccak256("functional.type-and-version"), HARBOR_MULTISIG);
+    /// @notice A proxy the pauser pauses answers ERC-165 true for the pauser's interface, so a caller that asks a
+    ///         contract for the interface it reads tells a paused one from the others
+    function test_supportsInterface_answersIHarborPauser_v1() public {
+        address functional = _deployFunctionalViaFactory(keccak256("functional.supports-interface"), HARBOR_MULTISIG);
         address proxy = _deployProxy(functional, abi.encodeCall(MockFunctionalContract.initialize, (42)));
-        address pauser = _deployHarborPauserViaFactory(keccak256("pauser.type-and-version"));
+        address pauser = _deployHarborPauserViaFactory(keccak256("pauser.supports-interface"));
         vm.startPrank(HARBOR_MULTISIG);
         UUPSUpgradeable(proxy).upgradeToAndCall(pauser, "");
         vm.stopPrank();
 
-        assertEq(ITypeAndVersion(proxy).typeAndVersion(), HARBOR_PAUSER_V1_TYPE_AND_VERSION);
+        assertTrue(IERC165(proxy).supportsInterface(type(IHarborPauser_v1).interfaceId));
+    }
+
+    /// @notice A proxy the pauser pauses answers `paused()` true
+    function test_paused_isTrue() public {
+        address functional = _deployFunctionalViaFactory(keccak256("functional.paused"), HARBOR_MULTISIG);
+        address proxy = _deployProxy(functional, abi.encodeCall(MockFunctionalContract.initialize, (42)));
+        address pauser = _deployHarborPauserViaFactory(keccak256("pauser.paused"));
+        vm.startPrank(HARBOR_MULTISIG);
+        UUPSUpgradeable(proxy).upgradeToAndCall(pauser, "");
+        vm.stopPrank();
+
+        assertTrue(IHarborPauser_v1(proxy).paused());
     }
 
     /// @notice Test pause and unpause workflow via proxy upgrade

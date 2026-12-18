@@ -31,19 +31,15 @@ reports them all, in this order, and fails if one does:
 14. `reinitializer-access`: every reinitializer in `src/` carries an access check.
 15. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions. A base's
     role takes the bit the contract gives it, and the predecessors are those checks 2, 3 and 6 read.
-16. `type-and-version`: each contract in `src/` behind a proxy, one that inherits OpenZeppelin's `Initializable` or
-    `UUPSUpgradeable`, answers `typeAndVersion()` with its own name, in the contract itself: `return type(<the
-    contract>).name;`. An interface it inherits declares that name in its file, a constant at file level in a file
-    that declares no contract.
-17. `supports-interface`: each interface a caller asks for by its id (`type(I).interfaceId` outside a
-    `supportsInterface`) declares every function it has, and no caller in `src/` asks through OpenZeppelin's
-    `ERC165Checker`. Each contract in `src/` answers ERC-165 true for each interface asked for that it inherits, and
-    false for each it does not. The answers are read by running each contract's code in a forge test the check writes
-    in `out/_validate/supports-interface`.
+16. `supports-interface`: each interface a caller asks for by its id (`type(I).interfaceId` outside a
+    `supportsInterface`) declares every function it has, and no caller in `src/` or `script/` asks through
+    OpenZeppelin's `ERC165Checker`. Each contract in `src/` answers ERC-165 true for each interface asked for that it
+    inherits, and false for each it does not. The answers are read by running each contract's code in a forge test the
+    check writes in `out/_validate/supports-interface`.
 
 The build: `src/` and `script/` are built afresh into `out/_validate`, with build-info and storage layouts, together
 with `KnownRootVariablesCanary`, a contract known to declare root variables. Every forge that validate runs uses a
-cache of its own: `cache/_validate` for the build, and the folder of check 17 for its forge test. The build-info is
+cache of its own: `cache/_validate` for the build, and the folder of check 16 for its forge test. The build-info is
 then reconciled for upgrades-core (`reconcile`, which says why).
 
 The constructor rule. A proxy never runs its implementation's constructor, so storage written there is absent from
@@ -82,7 +78,6 @@ from bao_base import (
     role_bits,
     storage_successor,
     supports_interface,
-    type_and_version,
     upgrade_references,
 )
 from bao_base.checks import Check, report, stale_ignore_entry
@@ -102,7 +97,6 @@ VALID_CHECKS = (
     "relative-imports",
     "test-setenv",
     "broadcast-scope",
-    type_and_version.IGNORE_KEY,
     supports_interface.IGNORE_KEY,
 )
 
@@ -577,17 +571,13 @@ def main(argv: list[str] | None = None) -> int:
     found.append(reinitializer_access.check(root))
     found.append(role_bits.check(build_infos, upgrade_references.predecessors(root / REPORT, bao_links), "src/"))
     found.append(
-        type_and_version.check(
-            build_infos, "src/", {file for entry, file in ignores if entry == type_and_version.IGNORE_KEY}
-        )
-    )
-    found.append(
         supports_interface.check(
             build_infos,
             root,
             root / OUT / supports_interface.WORK,
             "src/",
             {file for entry, file in ignores if entry == supports_interface.IGNORE_KEY},
+            ("script/",),
         )
     )
 
