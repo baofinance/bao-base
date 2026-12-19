@@ -43,6 +43,8 @@ dependencies = [
   "coverage~=7.3.2",
   # JSONC parsing (doctor reads .vscode/settings.json)
   "json5>=0.15.0",
+  # YAML parsing: CI reads GitHub's action files as YAML, to name each step it replays by the step's id
+  "pyyaml~=6.0",
   # Static analysis of the Solidity sources (`yarn slither`)
   "slither-analyzer==0.11.3",
   "solc-select>=1.0.4",

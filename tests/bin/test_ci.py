@@ -93,11 +93,13 @@ def test_no_actions_at_all_says_so_rather_than_listing_nothing(tmp_path):
     assert result.returncode != 0
 
 
-def test_a_valid_action_is_accepted():
-    # guards the other direction: the listing must not fire for a name that does resolve.
-    # --debug parses the action and prints the steps instead of executing them.
-    result = run_ci(valid_action_names()[0], "--debug")
-    assert result.returncode == 0
+@pytest.mark.parametrize("action", valid_action_names())
+def test_each_action_of_bao_base_is_accepted(action):
+    # guards the other direction: the listing must not fire for a name that does resolve, and each of bao-base's
+    # action files reads, every replayed step with the id that names it. --debug reads the action and prints the steps
+    # instead of executing them.
+    result = run_ci(action, "--debug")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 # ── which commands bao-CI will replay ─────────────────────────────────────────────────────────────
@@ -118,7 +120,8 @@ def _action_with_steps(base_dir, body, name="an-action"):
 def test_marked_run_command_is_executed(tmp_path):
     name = _action_with_steps(
         tmp_path,
-        'runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        "$BAO_BASE_DIR"/run some-target\n',
+        'runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        "$BAO_BASE_DIR"/run some-target\n'
+        "      id: some-target\n",
     )
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
@@ -128,7 +131,7 @@ def test_marked_run_command_is_executed(tmp_path):
 def test_marked_yarn_command_is_still_executed(tmp_path):
     # the original form has to keep working — this is an extension, not a replacement
     name = _action_with_steps(
-        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn test\n"
+        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn test\n      id: test\n"
     )
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
@@ -161,7 +164,8 @@ def test_marked_inline_if_choosing_between_run_paths_is_executed(tmp_path):
     # puts the invocation after `then` and after `else` rather than at the start of the line.
     command = "if [[ -d lib/bao-base ]]; then lib/bao-base/run workflow_copy; else ./run workflow_copy; fi"
     name = _action_with_steps(
-        tmp_path, f"runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        {command}\n"
+        tmp_path,
+        f"runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        {command}\n      id: workflow-copy\n",
     )
     result = run_ci_against(tmp_path, name, "--debug")
     assert result.returncode == 0
@@ -211,7 +215,8 @@ def test_a_marked_command_stops_at_the_first_failure(tmp_path, recording_stub):
     # passing one, which is the worst outcome available to a CI replay.
     name = _action_with_steps(
         tmp_path,
-        "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing; touch tail-ran\n",
+        "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing; touch tail-ran\n"
+        "      id: thing\n",
     )
     yarn = recording_stub("yarn", exit_code=3)
     result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
@@ -224,7 +229,8 @@ def test_a_marked_command_that_succeeds_runs_to_the_end(tmp_path, recording_stub
     # The other direction: aborting on failure must not turn into aborting on everything.
     name = _action_with_steps(
         tmp_path,
-        "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing; touch tail-ran\n",
+        "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing; touch tail-ran\n"
+        "      id: thing\n",
     )
     yarn = recording_stub("yarn")
     result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
@@ -244,9 +250,11 @@ TWO_STEPS_THE_SECOND_BLOCKING = (
     "    - run: |\n"
     "        # ci-execute-next-line\n"
     "        yarn quick\n"
+    "      id: quick\n"
     "    - run: |\n"
     "        # ci-execute-next-line\n"
     "        yarn blocks\n"
+    "      id: blocks\n"
 )
 
 
@@ -340,7 +348,7 @@ def test_retry_after_an_interrupt_resumes_at_the_interrupted_step(tmp_path, reco
     # the same argument no longer hangs, so the retried step can finish
     result = execute_ci_against(tmp_path, name, flag, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"{name} [2/2]" in result.stderr
+    assert f"- {name} [2/2] blocks " in result.stderr
     assert f"{name} [1/2]" not in result.stderr, "the step that had already passed was run again"
 
 
@@ -352,8 +360,8 @@ def test_skip_after_an_interrupt_moves_past_the_interrupted_step(tmp_path, recor
 
     result = execute_ci_against(tmp_path, name, flag, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"Skipping {name} step 2 of 2" in result.stderr
-    assert f"{name} [2/2]" not in result.stderr, "the skipped step was run"
+    assert f"Skipping {name} [2/2] blocks" in result.stderr
+    assert f"- {name} [2/2] blocks " not in result.stderr, "the skipped step was run"
     assert not _state_file(tmp_path).exists()
 
 
@@ -379,7 +387,7 @@ def test_an_interrupt_says_which_step_it_stopped_at(tmp_path):
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
     result = interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
-    assert f"INTERRUPTED at {name} step 2/2: yarn blocks" in result.stderr
+    assert f"INTERRUPTED at {name} [2/2] blocks: yarn blocks" in result.stderr
 
 
 def test_an_interrupt_names_both_spellings_of_both_ways_to_resume(tmp_path):
@@ -392,7 +400,7 @@ def test_an_interrupt_names_both_spellings_of_both_ways_to_resume(tmp_path):
 def test_a_failed_step_names_both_spellings_of_both_ways_to_resume(tmp_path, recording_stub):
     # the other place a run stops; the two reports are the same offer and must not drift apart
     name = _action_with_steps(
-        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n"
+        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n      id: thing\n"
     )
     result = execute_ci_against(tmp_path, name, stub_bin=recording_stub("yarn", exit_code=3).folder)
     assert result.returncode != 0
@@ -425,7 +433,7 @@ def test_a_successful_run_leaves_no_state_file(tmp_path, recording_stub):
     # The other direction: a record kept for the whole run must still be cleared by the end of it,
     # or the next --retry would resume a run that had finished.
     name = _action_with_steps(
-        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n"
+        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n      id: thing\n"
     )
     result = execute_ci_against(tmp_path, name, stub_bin=recording_stub("yarn").folder)
     assert result.returncode == 0
@@ -442,17 +450,19 @@ TWO_STEPS = (
     "    - run: |\n"
     "        # ci-execute-next-line\n"
     "        yarn first\n"
+    "      id: one\n"
     "    - run: |\n"
     "        # ci-execute-next-line\n"
     "        yarn second\n"
+    "      id: two\n"
 )
 # what each step's stub writes, on the standard error CI writes its own lines on, so the order of the two is kept
 STEP_OUTPUT = "the step's output"
 
 
 def test_each_step_opens_with_a_rule_naming_it_then_its_command(tmp_path, recording_stub):
-    # The rule is a dash, the action and the step's place in it, then dashes on to the screen's edge. The command
-    # follows whole, on a line of its own: a rule cuts a title wider than the screen.
+    # The rule is a dash, the action, the step's place in it and the step's id, then dashes on to the screen's edge.
+    # The command follows whole, on a line of its own: a rule cuts a title wider than the screen.
     name = _action_with_steps(tmp_path, TWO_STEPS)
     yarn = recording_stub("yarn", stderr=f"{STEP_OUTPUT}\n")
 
@@ -460,8 +470,8 @@ def test_each_step_opens_with_a_rule_naming_it_then_its_command(tmp_path, record
 
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stderr.splitlines()
-    for step, command in ((1, "yarn first"), (2, "yarn second")):
-        title = f"- {name} [{step}/2] "
+    for step, step_id, command in ((1, "one", "yarn first"), (2, "two", "yarn second")):
+        title = f"- {name} [{step}/2] {step_id} "
         rule = next((index for index, line in enumerate(lines) if line.startswith(f"{title}-")), None)
         assert rule is not None, result.stderr
         assert lines[rule].removeprefix(title).strip("-") == "", lines[rule]
@@ -476,10 +486,11 @@ def test_each_step_ends_with_a_line_saying_it_passed_and_how_long_it_took(tmp_pa
 
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stderr.splitlines()
-    for step in (1, 2):
-        closing = next((index for index, line in enumerate(lines) if line.startswith(f"✓ {name} [{step}/2] ")), None)
+    for step, step_id in ((1, "one"), (2, "two")):
+        title = f"✓ {name} [{step}/2] {step_id} "
+        closing = next((index for index, line in enumerate(lines) if line.startswith(title)), None)
         assert closing is not None, result.stderr
-        assert re.fullmatch(rf"✓ {name} \[{step}/2\] passed in \d+\.\d s", lines[closing]), lines[closing]
+        assert re.fullmatch(rf"✓ {name} \[{step}/2\] {step_id} passed in \d+\.\d s", lines[closing]), lines[closing]
         assert lines[closing - 1] == STEP_OUTPUT, result.stderr
 
 
@@ -491,9 +502,9 @@ def test_a_failed_step_ends_with_a_line_saying_so_before_how_to_resume(tmp_path,
 
     assert result.returncode == 1, result.stdout + result.stderr
     lines = result.stderr.splitlines()
-    closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [1/2] ")), None)
+    closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [1/2] one ")), None)
     assert closing is not None, result.stderr
-    assert re.fullmatch(rf"✗ {name} \[1/2\] failed with exit status 3 in \d+\.\d s", lines[closing]), lines[closing]
+    assert re.fullmatch(rf"✗ {name} \[1/2\] one failed with exit status 3 in \d+\.\d s", lines[closing]), lines[closing]
     assert lines[closing - 1] == STEP_OUTPUT, result.stderr
     assert lines[closing + 1].startswith("ERROR "), result.stderr
 
@@ -505,9 +516,9 @@ def test_an_interrupted_step_ends_with_a_line_saying_so_before_how_to_resume(tmp
     result = interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
 
     lines = result.stderr.splitlines()
-    closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [2/2] ")), None)
+    closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [2/2] blocks ")), None)
     assert closing is not None, result.stderr
-    assert re.fullmatch(rf"✗ {name} \[2/2\] interrupted after \d+\.\d s", lines[closing]), lines[closing]
+    assert re.fullmatch(rf"✗ {name} \[2/2\] blocks interrupted after \d+\.\d s", lines[closing]), lines[closing]
     assert lines[closing + 1].startswith("ERROR "), result.stderr
 
 
@@ -545,7 +556,7 @@ def _action_announcing_itself(base_dir, name):
     it covered and in what order."""
     return _action_with_steps(
         base_dir,
-        f"runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn {name}\n",
+        f"runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn {name}\n      id: {name}\n",
         name,
     )
 
@@ -720,9 +731,11 @@ def _two_actions_from_workflows(base_dir):
             "    - run: |\n"
             "        # ci-execute-next-line\n"
             f"        yarn {name}-one\n"
+            f"      id: {name}-one\n"
             "    - run: |\n"
             "        # ci-execute-next-line\n"
-            f"        yarn {name}-two\n",
+            f"        yarn {name}-two\n"
+            f"      id: {name}-two\n",
             name,
         )
         _workflow(base_dir, f"CI-{name}.yml", f"./.github/actions/{name}")
@@ -939,8 +952,8 @@ def test_keep_going_lists_every_failed_step_in_run_order(tmp_path):
     _two_actions_from_workflows(tmp_path)
     stub = _stub_yarn_logging(tmp_path / "stub", "second-one", "first-two")
     result = execute_ci_against(tmp_path, "-k", stub_bin=stub)
-    first = result.stderr.index("FAILED at first step 2/2: yarn first-two (exit status 3)")
-    second = result.stderr.index("FAILED at second step 1/2: yarn second-one (exit status 3)")
+    first = result.stderr.index("FAILED at first [2/2] first-two: yarn first-two (exit status 3)")
+    second = result.stderr.index("FAILED at second [1/2] second-one: yarn second-one (exit status 3)")
     assert first < second, result.stderr
 
 
@@ -1005,8 +1018,8 @@ def test_the_resume_hint_names_the_step_retry_starts_at(tmp_path):
     _two_actions_from_workflows(tmp_path)
     stub = _stub_yarn_logging(tmp_path / "stub", "first-two", "second-one")
     result = execute_ci_against(tmp_path, "-k", stub_bin=stub)
-    assert "to carry on from first step 2/2," in result.stderr
-    assert "to carry on from second step" not in result.stderr
+    assert "to carry on from first [2/2] first-two," in result.stderr
+    assert "to carry on from second [" not in result.stderr
 
 
 def test_an_interrupt_after_a_failure_keeps_the_first_failure_as_where_to_resume(tmp_path):
@@ -1022,8 +1035,8 @@ def test_an_interrupt_after_a_failure_reports_the_failure_and_the_interrupted_st
     stub = _stub_yarn_logging(tmp_path / "stub", "first-one", blocking_argument="second-one")
     result = interrupt_ci_during_the_blocking_step(tmp_path, "-k", stub_bin=stub)
     assert result.returncode == 130, result.stdout + result.stderr
-    failure = result.stderr.index("FAILED at first step 1/2: yarn first-one (exit status 3)")
-    interrupt = result.stderr.index("INTERRUPTED at second step 1/2: yarn second-one")
+    failure = result.stderr.index("FAILED at first [1/2] first-one: yarn first-one (exit status 3)")
+    interrupt = result.stderr.index("INTERRUPTED at second [1/2] second-one: yarn second-one")
     assert failure < interrupt, result.stderr
 
 
@@ -1046,3 +1059,109 @@ def test_an_action_that_cannot_be_read_stops_the_run_before_any_step(tmp_path):
     assert result.returncode != 0
     assert "brew install bash" in result.stderr
     assert not (tmp_path / "ran.log").exists(), "a step ran before the malformed action was read"
+
+
+# ── how a step is named, and how a run's report opens ─────────────────────────────────────────────
+# Every message names a step one way: its action, its place in the action, and its id, as `test-foundry [10/13]
+# coverage`. A replayed step needs an id for that, and has one command. The report a run ends with opens by saying how
+# the run ended, and lists the steps that failed by id.
+
+
+def _report(result):
+    """The lines of the report a run ends with: those after its ERROR line, without their indent."""
+    lines = result.stderr.splitlines()
+    start = max(index for index, line in enumerate(lines) if line.startswith("ERROR "))
+    return [line.removeprefix("      ") for line in lines[start + 1 :]]
+
+
+def test_a_marked_step_without_an_id_is_rejected(tmp_path):
+    # the step is in the second of two actions, and no step runs: every action is read before any step runs
+    _action_announcing_itself(tmp_path, "first")
+    _workflow(tmp_path, "CI-first.yml", "./.github/actions/first")
+    _action_with_steps(
+        tmp_path, "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn no-id\n", "second"
+    )
+    _workflow(tmp_path, "CI-second.yml", "./.github/actions/second")
+    result = execute_ci_against(tmp_path, stub_bin=_stub_yarn_logging(tmp_path / "stub"))
+    assert result.returncode != 0
+    assert f"a step of {tmp_path / '.github' / 'actions' / 'second' / 'action.yml'} " in result.stderr
+    assert "has no id, which names it: yarn no-id" in result.stderr
+    assert not (tmp_path / "ran.log").exists(), "a step ran before the action without an id was read"
+
+
+def test_each_marked_command_of_a_step_is_named_by_the_steps_id_and_its_place_in_the_step(tmp_path):
+    # a step that marks two commands names each by its id and a number, so every message tells them apart
+    name = _action_with_steps(
+        tmp_path,
+        "runs:\n"
+        "  steps:\n"
+        "    - run: |\n"
+        "        # ci-execute-next-line\n"
+        "        yarn once\n"
+        "        # ci-execute-next-line\n"
+        "        yarn twice\n"
+        "      id: both\n",
+    )
+    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn_logging(tmp_path / "stub"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "ran.log").read_text().split() == ["once", "twice"]
+    lines = result.stderr.splitlines()
+    for step, step_name, command in ((1, "both_1", "yarn once"), (2, "both_2", "yarn twice")):
+        rule = next(index for index, line in enumerate(lines) if line.startswith(f"- {name} [{step}/2] {step_name} -"))
+        assert lines[rule + 1] == f"INFO  + {command}", result.stderr
+
+
+def test_two_replayed_commands_of_an_action_with_one_name_are_rejected(tmp_path):
+    # GitHub keeps a job's ids unique, but a numbered name can equal another step's id; one name would then stand for
+    # two commands. No step runs: every action is read before any step runs.
+    name = _action_with_steps(
+        tmp_path,
+        "runs:\n"
+        "  steps:\n"
+        "    - run: |\n"
+        "        # ci-execute-next-line\n"
+        "        yarn once\n"
+        "        # ci-execute-next-line\n"
+        "        yarn twice\n"
+        "      id: both\n"
+        "    - run: |\n"
+        "        # ci-execute-next-line\n"
+        "        yarn again\n"
+        "      id: both_1\n",
+    )
+    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn_logging(tmp_path / "stub"))
+    assert result.returncode != 0
+    action_yml = tmp_path / ".github" / "actions" / name / "action.yml"
+    assert f"{action_yml} names more than one replayed command both_1" in result.stderr
+    assert not (tmp_path / "ran.log").exists()
+
+
+def test_the_report_of_a_keep_going_run_opens_by_naming_the_mode_and_each_failed_step(tmp_path):
+    _two_actions_from_workflows(tmp_path)
+    stub = _stub_yarn_logging(tmp_path / "stub", "second-one", "first-two")
+    result = execute_ci_against(tmp_path, "-k", stub_bin=stub)
+    assert _report(result)[0] == (
+        "The run kept going past each failing step (--keep-going). 2 steps failed: first-two, second-one"
+    )
+
+
+def test_the_report_of_a_stopped_run_opens_by_saying_it_stopped_at_its_first_failure(tmp_path):
+    _two_actions_from_workflows(tmp_path)
+    result = execute_ci_against(tmp_path, stub_bin=_stub_yarn_logging(tmp_path / "stub", "first-one"))
+    assert _report(result)[0] == (
+        "The run stopped at its first failing step; --keep-going (or -k) runs past it. 1 step failed: first-one"
+    )
+
+
+def test_the_report_of_an_interrupted_run_opens_by_naming_the_step_ctrl_c_stopped(tmp_path):
+    name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
+    stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
+    result = interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
+    assert _report(result)[0] == "Ctrl-C stopped the run at blocks."
+
+
+def test_the_report_of_an_interrupted_run_opens_by_naming_the_steps_that_failed_before_it(tmp_path):
+    _two_actions_from_workflows(tmp_path)
+    stub = _stub_yarn_logging(tmp_path / "stub", "first-one", blocking_argument="second-one")
+    result = interrupt_ci_during_the_blocking_step(tmp_path, "-k", stub_bin=stub)
+    assert _report(result)[0] == "Ctrl-C stopped the run at second-one. 1 step failed before it: first-one"
