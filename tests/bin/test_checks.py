@@ -17,7 +17,7 @@ from rich.color import ColorSystem
 from rich.console import Console
 
 from bao_base import log
-from bao_base.checks import THEME, Check, report
+from bao_base.checks import THEME, Check, Location, Problem, report
 
 PASSING = Check("a passing check", "why it is here", "what ignoring it costs", [])
 FAILING = Check("a failing check", "why it is here", "what ignoring it costs", ["something: is wrong"])
@@ -82,6 +82,35 @@ def test_a_failing_check_raises_a_failure_naming_how_many_failed(capsys):
     # returned as a flag a caller could forget to re-raise; its entry point exits 1.
     with pytest.raises(log.Failure, match="^1 of 2 checks failed$"):
         report([PASSING, FAILING])
+
+
+def test_a_located_problem_starts_with_its_file_and_line(monkeypatch, capsys):
+    # `<file>:<line>: <text>`, the GNU form of an error message, which VS Code's terminal reads as a link to the line
+    monkeypatch.setenv("COLUMNS", "1000")
+    problem = Problem(Location("src/Token.sol", 6), "initializeFees is a reinitializer with no access check")
+
+    found = printed([Check("a failing check", "why it is here", "what ignoring it costs", [problem])], capsys)
+
+    assert "    * src/Token.sol:6: initializeFees is a reinitializer with no access check" in found.splitlines(), found
+
+
+def test_a_location_is_never_split_across_lines(monkeypatch, capsys):
+    # a location split over two lines is no link: the path holds hyphens, and is longer than the console is wide
+    monkeypatch.setenv("COLUMNS", "40")
+    location = Location("script/verify/upgrade-to-v4/UpgradeToV4Checks.sol", 12)
+
+    found = printed([Check("a failing check", "why", "cost", [Problem(location, "a problem")])], capsys)
+
+    assert any(f"{location}:" in line for line in found.splitlines()), found
+
+
+def test_a_problem_with_no_location_prints_as_its_text(monkeypatch, capsys):
+    # doctor's problems name no line of source, and print as they always have
+    monkeypatch.setenv("COLUMNS", "1000")
+
+    found = printed([FAILING], capsys)
+
+    assert "    * something: is wrong" in found.splitlines(), found
 
 
 class Terminal(io.StringIO):

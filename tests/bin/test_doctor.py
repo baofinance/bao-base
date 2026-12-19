@@ -976,7 +976,10 @@ def _point_back(repository: pathlib.Path, path: str) -> tuple[str, str]:
 
 
 def _found(repo: pathlib.Path) -> dict[str, list[str]]:
-    return {check.name: check.problems for check in doctor.build_checks(repo, [], [], unused_files=False)}
+    return {
+        check.name: [str(problem) for problem in check.problems]
+        for check in doctor.build_checks(repo, [], [], unused_files=False)
+    }
 
 
 def test_a_submodule_checked_out_inside_a_dependency_is_no_finding(tmp_path, isolated):
@@ -2269,7 +2272,7 @@ def test_doctor_compares_a_project_with_its_own_bao_base(tmp_path):
     _with_rules_link(project, _RULES_TARGET)
     _git(project, "add", _RULES_LINK)
 
-    found = {check.name: check.problems for check in doctor.build_checks(project, [], [], unused_files=False)}
+    found = _found(project)
 
     assert found["workflows copied from bao-base match their originals"] == []
     assert found[".vscode/settings.json uses bao-base's Python environment, ruff and taplo rules"] == []
@@ -2292,7 +2295,7 @@ def test_a_project_declaring_no_bao_base_is_told_so_by_each_check_that_compares_
         {".github/workflows/ci.yml": "jobs: {}\n", ".vscode/settings.json": "{}\n", "pyproject.toml": "[tool.ruff]\n"},
     )
 
-    found = {check.name: check.problems for check in doctor.build_checks(project, [], [], unused_files=False)}
+    found = _found(project)
 
     for name in (
         "workflows copied from bao-base match their originals",

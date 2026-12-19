@@ -15,6 +15,7 @@ colour, prints through a rich Console on it, with the palette's marks.
 from __future__ import annotations
 
 import textwrap
+from collections.abc import Sequence
 from typing import NamedTuple
 
 from rich.console import Console
@@ -25,6 +26,27 @@ from bao_base import log
 THEME = Theme(log.STYLES)
 
 
+class Location(NamedTuple):
+    """A line of a source file: `file`, relative to the repository's root, and the line's number, counted from 1."""
+
+    file: str
+    line: int
+
+    def __str__(self) -> str:
+        return f"{self.file}:{self.line}"
+
+
+class Problem(NamedTuple):
+    """A problem found at `location`, printed `<file>:<line>: <text>`: the GNU form of an error message, which VS Code's
+    terminal reads as a link to the line."""
+
+    location: Location
+    text: str
+
+    def __str__(self) -> str:
+        return f"{self.location}: {self.text}"
+
+
 class Check(NamedTuple):
     """One check, ready to render. `why` states what it is for and `cost` what leaving it unfixed
     costs; both are read on the failing path, and `--verbose` puts `why` back on every check.
@@ -32,12 +54,17 @@ class Check(NamedTuple):
     Both are written as sentences that begin lowercase and are joined with a semicolon rather than a
     full stop, because neither is a sentence a reader meets on its own - `why` opens the explanation
     and `cost` continues it. Joining them with ". " read as "…is not a fault. so a disagreement
-    means…" for as long as there have been costs, which only a failing check ever showed."""
+    means…" for as long as there have been costs, which only a failing check ever showed.
+
+    Each of `problems` is a `Problem`, at the line of source it was found on, or text where there is no
+    such line. `directive_id` is the id a `bao-validate` directive names to exempt a line from the
+    check (`validate_directives`); None for a check no directive exempts."""
 
     name: str
     why: str
     cost: str
-    problems: list[str]
+    problems: Sequence[str | Problem]
+    directive_id: str | None = None
 
 
 def stale_ignore_entry(check: str, file: str, reason: str) -> str:
@@ -49,10 +76,13 @@ def stale_ignore_entry(check: str, file: str, reason: str) -> str:
 def wrap(text: str, indent: str, width: int, marker: str = "") -> list[str]:
     """One line of `text` wrapped to `width` under `indent`, ready to print.
 
-    `width` is the console's own width: wrap wider than that and rich re-wraps the result at the true
-    edge, dropping the indent from every continuation line and leaving the output ragged. Any leading
-    whitespace `text` already carries is preserved and added to `indent`, so a problem block's own
-    structure survives.
+    `width` is the console's own width: wrap wider than that and the terminal wraps the result at the
+    true edge, dropping the indent from every continuation line and leaving the output ragged. Any
+    leading whitespace `text` already carries is preserved and added to `indent`, so a problem block's
+    own structure survives.
+
+    No word is broken: not at a hyphen, and not where it is longer than the line, which it then runs
+    past. A location, `<file>:<line>`, is one word, and only whole is it a link to its line.
 
     `marker` is a list bullet ("* ", "- ") placed once, on the first line; continuations align past
     it rather than stepping in further. Separating items by bullet rather than by blank line keeps
@@ -69,6 +99,8 @@ def wrap(text: str, indent: str, width: int, marker: str = "") -> list[str]:
         width=max(width, len(prefix) + len(marker) + 20),
         initial_indent=prefix + marker,
         subsequent_indent=prefix + " " * len(marker),
+        break_long_words=False,
+        break_on_hyphens=False,
     )
 
 
@@ -92,8 +124,10 @@ def report(checks: list[Check], verbose: bool = False) -> None:
         console.print(f"{mark} {check.name}", style=style, markup=False)
         # Semicolon, not a full stop: `cost` continues `why`'s sentence and is written to.
         prose = f"{check.why}; {check.cost}" if check.problems else check.why if verbose else ""
+        # Soft wrap: `wrap` has wrapped each line already, and rich would fold a word it let run past
+        # the edge, a location among them.
         for line in wrap(prose, indent="    ", width=console.width) if prose else []:
-            console.print(line, style=f"{style}.detail", markup=False)
+            console.print(line, style=f"{style}.detail", markup=False, soft_wrap=True)
         if not check.problems:
             continue
         failed += 1
@@ -101,10 +135,10 @@ def report(checks: list[Check], verbose: bool = False) -> None:
         # vertical gaps, and a block's own indentation still carries its structure. `*` opens a
         # problem, `-` its details, so depth is readable at a glance rather than counted in spaces.
         for block in check.problems:
-            for line in block.splitlines():
+            for line in str(block).splitlines():
                 marker = "* " if line == line.lstrip() else "- "
                 for wrapped in wrap(line, indent="    ", width=console.width, marker=marker):
-                    console.print(wrapped, style="failed.detail", markup=False)
+                    console.print(wrapped, style="failed.detail", markup=False, soft_wrap=True)
 
     if failed:
         raise log.Failure(f"{failed} of {len(checks)} checks failed")

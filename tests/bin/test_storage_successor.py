@@ -1655,7 +1655,7 @@ def _main(capsys, *argv):
 def _found(folder):
     """The problems the checks find in the build-infos in `folder`, as one line of single spaces."""
     found = mod.checks(mod.compiled_build_infos(folder), ".")
-    return " ".join(" ".join(problem for check in found for problem in check.problems).split())
+    return " ".join(" ".join(str(problem) for check in found for problem in check.problems).split())
 
 
 def test_links_are_read_from_every_compiled_build_info(tmp_path):

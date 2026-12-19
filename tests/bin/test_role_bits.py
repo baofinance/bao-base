@@ -59,7 +59,7 @@ def logged_at_info1(caplog):
 
 def problems_of(build_infos, scope, contract, predecessors=None):
     """The problems the check, scoped to the fixture file `scope`, names for its contract `contract`."""
-    found = mod.check(build_infos, predecessors or {}, scope).problems
+    found = (str(problem) for problem in mod.check(build_infos, predecessors or {}, scope).problems)
     return [problem for problem in found if problem.startswith(f"{scope}:{contract}: ")]
 
 
