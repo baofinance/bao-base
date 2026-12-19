@@ -21,13 +21,12 @@ import argparse
 import logging
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 from rich.console import Console
 
-from bao_base import log
+from bao_base import log, program
 from bao_base.checks import THEME
 
 LOGGER = logging.getLogger(__name__)
@@ -119,14 +118,14 @@ def main() -> int:
     if arguments.mode != "lint":
         log.show_version(_TOOLS / "shfmt")
         option = "--diff" if arguments.mode == "check" else "--write"
-        status = subprocess.run([str(_TOOLS / "shfmt"), option, *flags, *_SHFMT_STYLE, *files]).returncode
+        status = program.run([str(_TOOLS / "shfmt"), option, *flags, *_SHFMT_STYLE, *files])
         if status != 0:
             raise log.Failure(f"shfmt {option} exited {status}")
         return 0
 
     log.show_version(_TOOLS / "shellcheck")
     problems = []
-    status = subprocess.run([str(_TOOLS / "shellcheck"), *_SHELLCHECK_SETTINGS, *flags, *files]).returncode
+    status = program.run([str(_TOOLS / "shellcheck"), *_SHELLCHECK_SETTINGS, *flags, *files])
     if status != 0:
         problems.append(f"shellcheck exited {status}")
 

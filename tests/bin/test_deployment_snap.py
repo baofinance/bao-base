@@ -594,6 +594,10 @@ def project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     processes = _Processes()
     monkeypatch.setattr(deployment_snap.subprocess, "run", processes.run)
+    # the forge script runs to its end through bao_base.program, which gives back its exit status alone
+    monkeypatch.setattr(
+        deployment_snap.program, "run", lambda command, **popen: processes.run(command, **popen).returncode
+    )
     return processes
 
 

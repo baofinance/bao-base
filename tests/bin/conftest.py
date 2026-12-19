@@ -1,11 +1,15 @@
 """Pytest configuration, the shared temp-git-repo harness for the bin regression-system tests, and the
 stand-in `run` the long-run scripts are driven through."""
 
+import errno
 import json
 import os
+import select
 import shutil
+import signal
 import subprocess
 import sys
+import termios
 from pathlib import Path
 
 import pytest
@@ -52,14 +56,21 @@ def see():
 # A stand-in for a command a tool runs. It runs under this interpreter by its absolute path, so it never finds itself
 # on PATH. It appends each call's arguments to its record as one JSON line, writes the text it was made with on each
 # stream, and exits with the status it was made with. A call of `--version` alone prints the version it was made with
-# and exits 0, as a real program answers it whatever its report's status.
+# and exits 0, as a real program answers it whatever its report's status. Made to report its terminal, it first prints
+# whether its standard output and standard error are terminals, and the terminal's width when its standard output is
+# one.
 _RECORDING_STUB = """#!{python}
-import json, sys
+import json, os, sys
 with open({record!r}, "a") as record:
     record.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:] == ["--version"]:
     print({version!r})
     sys.exit(0)
+if {reports_its_terminal}:
+    print("stdout is a terminal:", os.isatty(1))
+    print("stderr is a terminal:", os.isatty(2))
+    if os.isatty(1):
+        print("columns:", os.get_terminal_size(1).columns)
 sys.stdout.write({stdout!r})
 sys.stderr.write({stderr!r})
 sys.exit({exit_code})
@@ -85,12 +96,18 @@ class RecordingStub:
 @pytest.fixture
 def recording_stub(tmp_path):
     """Makes a stub of the command `name` that writes `stdout` and `stderr` and exits with `exit_code`, and answers
-    `--version` with `version`: `recording_stub("solhint", exit_code=1)`."""
+    `--version` with `version`: `recording_stub("solhint", exit_code=1)`. With `reports_its_terminal`, it first prints
+    whether it writes to a terminal: `stdout is a terminal: True`, `stderr is a terminal: True`, `columns: 123`."""
     folder = tmp_path / "recording-stubs"
     folder.mkdir()
 
     def make(
-        name: str, exit_code: int = 0, stdout: str = "", stderr: str = "", version: str = "1.2.3"
+        name: str,
+        exit_code: int = 0,
+        stdout: str = "",
+        stderr: str = "",
+        version: str = "1.2.3",
+        reports_its_terminal: bool = False,
     ) -> RecordingStub:
         record = folder / f"{name}.jsonl"
         command = folder / name
@@ -102,12 +119,92 @@ def recording_stub(tmp_path):
                 stderr=stderr,
                 exit_code=exit_code,
                 version=version,
+                reports_its_terminal=reports_its_terminal,
             )
         )
         command.chmod(0o755)
         return RecordingStub({**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}, folder, record)
 
     return make
+
+
+class Terminal:
+    """A pseudo-terminal `columns` wide, on which a command runs as it does when typed at a terminal."""
+
+    # not a width any terminal starts with
+    columns = 123
+
+    def run(
+        self, command: list[str], cwd: Path, env: dict[str, str], interrupt_once: Path | None = None
+    ) -> tuple[int, str]:
+        """Run `command` in `cwd` with `env`, writing to the terminal: its exit status and what the terminal received.
+        With `interrupt_once`, a path: Ctrl-C reaches the command's process group once a file is there.
+
+        The command alone decides when the run ends, and how: there is no time limit. The terminal is read while the
+        command runs, as a terminal is: one left unread fills, and stops whatever writes to it. The command runs in a
+        session of its own, so the Ctrl-C reaches no process of pytest's. A Ctrl-C at pytest is passed on to the
+        command's process group; the command is read and waited for to its end, then pytest stops."""
+        controller, terminal = os.openpty()
+        termios.tcsetwinsize(terminal, (24, self.columns))
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=terminal,
+            stderr=terminal,
+            start_new_session=True,
+        )
+        os.close(terminal)
+        received = bytearray()
+        interrupted = False
+        while True:
+            try:
+                # the wait for output is cut short only to look for `interrupt_once`'s file
+                if interrupt_once is not None and interrupt_once.exists():
+                    self._ctrl_c(process)
+                    interrupt_once = None
+                ready, _, _ = select.select([controller], [], [], 0.05)
+                if not ready:
+                    continue
+                try:
+                    data = os.read(controller, 65536)
+                except OSError as error:
+                    # Linux ends a pseudo-terminal's output with EIO once every process that writes to it has closed it
+                    assert error.errno == errno.EIO, error
+                    break
+                if not data:
+                    break
+                received += data
+            except KeyboardInterrupt:
+                self._ctrl_c(process)
+                interrupted = True
+        os.close(controller)
+        while True:
+            try:
+                status = process.wait()
+                break
+            except KeyboardInterrupt:
+                self._ctrl_c(process)
+                interrupted = True
+        if interrupted:
+            raise KeyboardInterrupt
+        return status, received.decode()
+
+    @staticmethod
+    def _ctrl_c(process: subprocess.Popen) -> None:
+        """Send SIGINT to the process group `process` leads, as Ctrl-C at its terminal does. A group with no process
+        left has ended, and is sent nothing."""
+        try:
+            os.killpg(process.pid, signal.SIGINT)
+        except ProcessLookupError:
+            pass
+
+
+@pytest.fixture
+def terminal():
+    """A pseudo-terminal to run a command on: `terminal.run(command, cwd, env)`."""
+    return Terminal()
 
 
 class GitRepo:
@@ -177,18 +274,24 @@ def repo(tmp_path, monkeypatch):
     return repo
 
 
-# The stand-in for bao-base's `run`. It records every call, prints a line naming it, and fails when
-# told to. `test-long` is the exception: it runs the REAL test-long, so CI-long is exercised
-# against the real test-long, which in turn calls back into this stand-in for each `run test`.
+# The stand-in for bao-base's `run`. It records every call, prints a line naming it, and fails, or ends by SIGTERM,
+# when told to. `test-long` is the exception: it runs the REAL test-long, and ends as it ended, as `run` does. So
+# CI-long is exercised against the real test-long, which in turn calls back into this stand-in for each `run test`.
 _FAKE_RUN = """#!{python}
-import json, os, subprocess, sys
+import json, os, signal, subprocess, sys
 
 argv = sys.argv[1:]
 with open({record!r}, "a") as record:
     record.write(json.dumps({{"argv": argv, "fuzz_runs": os.environ.get("FOUNDRY_FUZZ_RUNS")}}) + "\\n")
 
 if argv[0] == "test-long":
-    sys.exit(subprocess.run([{test_long!r}, *argv[1:]]).returncode)
+    status = subprocess.run([{test_long!r}, *argv[1:]]).returncode
+    if status < 0:
+        os.kill(os.getpid(), -status)
+    sys.exit(status)
+
+if argv[0] in os.environ.get("FAKE_RUN_SIGNAL_COMMANDS", "").split():
+    os.kill(os.getpid(), signal.SIGTERM)
 
 print("output of run " + " ".join(argv), flush=True)
 fail_commands = os.environ.get("FAKE_RUN_FAIL_COMMANDS", "").split()
@@ -231,8 +334,11 @@ class FakeBaoBase:
         self._env = {**os.environ, "BAO_BASE_DIR": str(self._base)}
         self._env.pop("FOUNDRY_FUZZ_RUNS", None)
 
-    def run_script(self, script, *args, fail_commands=(), fail_seeds=(), env=None, in_bao_base=False):
-        """Run the real tool `script`, by its entry point, from the working directory; the completed process.
+    def run_script(
+        self, script, *args, fail_commands=(), fail_seeds=(), signal_commands=(), env=None, in_bao_base=False
+    ):
+        """Run the real tool `script`, by its entry point, from the working directory; the completed process. Each of
+        `signal_commands` ends by SIGTERM when the stand-in `run` is given it.
 
         `in_bao_base` runs it the way `yarn` does inside bao-base itself: from the bao-base directory,
         where `run` sets BAO_BASE_DIR to ".", with yarn's own `run` on PATH.
@@ -241,6 +347,7 @@ class FakeBaoBase:
             **self._env,
             "FAKE_RUN_FAIL_COMMANDS": " ".join(fail_commands),
             "FAKE_RUN_FAIL_SEEDS": " ".join(fail_seeds),
+            "FAKE_RUN_SIGNAL_COMMANDS": " ".join(signal_commands),
             **(env or {}),
         }
         if in_bao_base:

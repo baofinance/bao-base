@@ -7,9 +7,8 @@ solhint says.
 """
 
 import argparse
-import subprocess
 
-from bao_base import BAO_BASE, log, summary
+from bao_base import BAO_BASE, log, program, summary
 
 
 @log.entry_point
@@ -23,4 +22,4 @@ def main(argv: list[str] | None = None) -> int:
         files, config = "src/**/*.sol", BAO_BASE / ".solhint.json"
     log.show_version("solhint")
     command = ["solhint", files, "--config", str(config), "--disc", "--max-warnings", "0", *solhint_arguments]
-    return subprocess.run(command, check=False).returncode
+    return program.run(command)

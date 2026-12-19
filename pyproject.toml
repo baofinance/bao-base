@@ -51,7 +51,7 @@ dependencies = [
 ]
 
 # Each tool is a command of bao-base's environment, `bao-<name>`, which `run <name>` starts. The prefix keeps a
-# tool's command from hiding another command of the same name on the PATH that `uv run` makes, such as pytest's
+# tool's command from hiding another command of the same name on the PATH that `run` gives a tool, such as pytest's
 # or anvil's.
 [project.scripts]
 bao-anvil = "bao_base.anvil_fork:main"

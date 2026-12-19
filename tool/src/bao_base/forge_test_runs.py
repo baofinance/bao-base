@@ -148,14 +148,13 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, log, script_deploy
+from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, log, program, script_deploy
 from bao_base.provider_failures import reads_as_the_providers
 
 LOGGER = logging.getLogger(__name__)
@@ -346,15 +345,15 @@ def main(run: str, arguments: Sequence[str]) -> int:
         if run == "test":
             return _with_a_rerun(forge, Path(_TEST_RESULTS), lambda call: _plain(call, environ))
         LOGGER.info("+ " + shlex.join(forge))
-        return subprocess.run(forge, env=environ, check=False).returncode
+        return program.run(forge, env=environ)
     finally:
         if logs_root is not None:
             shutil.rmtree(logs_root, ignore_errors=True)
 
 
 def _plain(forge: list[str], environ: Mapping[str, str]) -> int:
-    """forge's exit status, its output left to the terminal."""
-    return subprocess.run(forge, env=environ, check=False).returncode
+    """forge's exit status, its output left to the terminal. A forge a signal ended raises program.Stopped."""
+    return program.run(forge, env=environ)
 
 
 def _with_a_rerun(forge: list[str], results: Path, launch: Callable[[list[str]], int]) -> int:

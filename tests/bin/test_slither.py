@@ -35,8 +35,9 @@ sys.exit(int(os.environ["STUB_SLITHER_STATUS"]))
 
 
 def run_slither(tmp_path: Path, *arguments: str, output: str = "", status: int = 0):
-    """Run the runner in a repository folder of the test's own, against the stub. Returns the run, what the stub
-    was given, and the repository folder."""
+    """Run the runner in a repository folder of the test's own, against the stub. The folder holds what an earlier
+    run left: a file in each of slither's build folders, and a log. Returns the run, what the stub was given, and the
+    repository folder."""
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
     stub = stub_dir / "slither"
@@ -48,6 +49,8 @@ def run_slither(tmp_path: Path, *arguments: str, output: str = "", status: int =
     for folder in ("out", "cache"):
         (work / folder / "_slither").mkdir(parents=True)
         (work / folder / "_slither" / "stale").write_text("from an earlier run")
+    (work / "tmp").mkdir()
+    (work / "tmp" / "slither.log").write_text("from an earlier run\n")
     result = subprocess.run(
         [str(RUNNER), *arguments],
         cwd=work,
@@ -136,3 +139,36 @@ def test_a_clean_run_passes_and_shows_slithers_output(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "0 result(s) found" in result.stdout
     assert result.stderr.splitlines() == ["INFO  slither 0.11.3"]
+
+
+def test_a_coloured_error_line_still_fails_the_run(tmp_path):
+    # slither colours its lines when it writes to a terminal: the check for an ERROR line reads the text
+    result, _, _ = run_slither(tmp_path, output="\x1b[31mERROR:Slither:cannot parse A.sol\x1b[0m\n")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stderr.splitlines()[-1] == "      ERROR:Slither:cannot parse A.sol", result.stderr
+
+
+# ── how slither's output is shown and kept ────────────────────────────────────────────────────────
+# slither writes to a terminal when the runner does, so it prints its colours as it does run on its own. Its output is
+# kept as text in tmp/slither.log, replaced each run, which the check for an ERROR line reads.
+
+
+def test_slither_writes_to_a_terminal_when_the_runner_writes_to_one(tmp_path, recording_stub, terminal):
+    slither = recording_stub("slither", version="0.11.3", reports_its_terminal=True)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    status, received = terminal.run([str(RUNNER)], work, slither.environ)
+
+    assert status == 0, received
+    assert "stdout is a terminal: True" in received
+    assert "stderr is a terminal: True" in received
+
+
+def test_slithers_output_is_kept_in_tmp_slither_log(tmp_path):
+    # the log of the run before is replaced
+    result, _, work = run_slither(tmp_path, output="INFO:Slither:\x1b[32m. analyzed (3 contracts)\x1b[0m\n")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (work / "tmp" / "slither.log").read_text() == "INFO:Slither:. analyzed (3 contracts)\n"

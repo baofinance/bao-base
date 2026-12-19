@@ -10,6 +10,7 @@ was called with instead of running anything. Each test names the single behaviou
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tomllib
@@ -379,6 +380,46 @@ def test_gas_and_coverage_never_rerun(tmp_path, run):
     assert len(seen["calls"]) == 1
     assert seen["status"] == 1
     assert "--json-file" not in seen["argv"]
+
+
+# ── Ctrl-C reaches forge and the run alike: the run waits for forge to end, however long it takes, and ends as forge
+# ended, with its exit status or by the signal that ended it ──
+
+# A forge that starts, writes `started` in the folder it runs in, and runs until a Ctrl-C, which `on_ctrl_c` answers
+_FORGE_UNTIL_CTRL_C = """#!/usr/bin/env bash
+if [[ "$*" == "--version" ]]; then echo "forge Version: 1.10.1"; exit 0; fi
+{on_ctrl_c}
+: >started
+while :; do sleep 0.1; done
+"""
+
+
+def _test_run_stopped_by_ctrl_c(tmp_path, terminal, on_ctrl_c: str) -> tuple[int, str]:
+    """`run test` on `terminal`, with a forge that runs until a Ctrl-C, typed once forge has started; the run's exit
+    status and what the terminal received."""
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    (stub_dir / "forge").write_text(_FORGE_UNTIL_CTRL_C.format(on_ctrl_c=on_ctrl_c))
+    (stub_dir / "forge").chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    return terminal.run(
+        [str(_ENTRY_POINTS / "bao-test")],
+        work,
+        {**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}"},
+        interrupt_once=work / "started",
+    )
+
+
+def test_a_forge_that_takes_time_to_end_after_ctrl_c_is_waited_for_and_its_status_is_the_runs(tmp_path, terminal):
+    status, received = _test_run_stopped_by_ctrl_c(tmp_path, terminal, "trap 'sleep 1; exit 7' INT")
+    assert status == 7, received
+
+
+def test_a_forge_ctrl_c_ends_ends_the_run_by_sigint_without_a_traceback(tmp_path, terminal):
+    status, received = _test_run_stopped_by_ctrl_c(tmp_path, terminal, "")
+    assert status == -signal.SIGINT, received
+    assert "Traceback" not in received
 
 
 # ── the run ends by saying what it re-ran and what it did not ──

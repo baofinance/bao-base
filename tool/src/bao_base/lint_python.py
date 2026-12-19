@@ -14,11 +14,10 @@ this runs in, and runs the copy its package holds, so it asks the network for no
 
 import logging
 import os
-import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import log, ruff_runner
+from bao_base import log, program, ruff_runner
 
 LOGGER = logging.getLogger(__name__)
 
@@ -44,10 +43,10 @@ def main():
     if not files:
         LOGGER.info("no Python file to check")
     else:
-        status = subprocess.run(
+        status = program.run(
             [str(_TOOLS / "pyright"), "--warnings", "--pythonpath", sys.executable, *files],
             env=pyright_environment,
-        ).returncode
+        )
         if status != 0:
             problems.append(f"pyright exited {status}")
     if problems:

@@ -6,6 +6,14 @@ the hand-over of the log between the two is exercised as it happens in a real ru
 """
 
 import re
+import signal
+
+
+def test_a_test_long_a_signal_ended_ends_ci_long_by_that_signal_before_ci(bao_base):
+    # a Ctrl-C ends a run the same way: the night stops there, and whatever started CI-long learns how
+    result = bao_base.run_script("CI-long", signal_commands=["test"])
+    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert bao_base.calls("CI") == []
 
 
 def test_test_long_runs_first_with_the_arguments_then_CI(bao_base):

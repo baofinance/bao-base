@@ -19,7 +19,9 @@ result prints in the same styles through `bao_base.checks.THEME`, rich's form of
 failed check look the same, and so do an info line and a passed check.
 
 A tool's main wears `entry_point`. It configures this module from the environment, and reports a `Failure`, raised
-wherever a tool finds a problem it cannot go on from, as one error naming where it was raised, with exit status 1.
+wherever a tool finds a problem it cannot go on from, as one error naming where it was raised, with exit status 1. A
+tool whose program a signal ended ends by the same signal (`bao_base.program`), as does a tool a Ctrl-C reaches while
+it waits for no program.
 
 A tool that runs a program of another package calls `show_version` first, so a line naming the program and its
 version comes before what the program says.
@@ -31,12 +33,15 @@ import functools
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Mapping, Protocol
+
+from bao_base import program
 
 LOGGER = logging.getLogger(__name__)
 
@@ -175,7 +180,9 @@ def show_version(program: str | Path, environment: Mapping[str, str] | None = No
 def entry_point(main: Callable[..., int | None]) -> Callable[..., int | None]:
     """`main`, the function a `[project.scripts]` entry names, run with bao-base's messages configured from the
     environment onto standard error. A Failure it raises is logged as one error, under its module's logger and at
-    the line that raised it, and the exit status is 1. Any other exception passes through unchanged."""
+    the line that raised it, and the exit status is 1. A program.Stopped it raises ends the process by the signal that
+    ended its program, and a KeyboardInterrupt by SIGINT, each with nothing said: the signal is the report. Any other
+    exception passes through unchanged."""
 
     @functools.wraps(main)
     def started(*arguments, **keywords) -> int | None:
@@ -198,5 +205,10 @@ def entry_point(main: Callable[..., int | None]) -> Callable[..., int | None]:
                 )
             )
             return 1
+        except program.Stopped as stopped:
+            program.end_by(stopped.signal)
+        except KeyboardInterrupt:
+            # a Ctrl-C that reached the tool while it waited for no program
+            program.end_by(signal.SIGINT)
 
     return started

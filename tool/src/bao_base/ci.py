@@ -10,7 +10,9 @@ its number in the step: `lint_1`, `lint_2`. A step that replays a command must h
 of an action may share a name.
 
 A run stops at its first failing step, as GitHub does. With `--keep-going` it carries on past each failing step, and
-fails at the end: a run left going while no one watches ends with every failure in it. Ctrl-C stops a run either way.
+fails at the end: a run left going while no one watches ends with every failure in it. A step a signal ended fails, and
+is named by the signal. Ctrl-C stops a run either way, once the step it reached has ended: the run reports, then ends
+by SIGINT.
 
 `tmp/.ci-state` records a run: the action argument it was given, the actions it covers, and each step that passed, by
 its action, its name and its command. A run writes the record before its first step and adds each step as it passes.
@@ -41,6 +43,7 @@ import itertools
 import logging
 import os
 import re
+import signal
 import sys
 import time
 from pathlib import Path
@@ -49,7 +52,7 @@ import yaml
 from rich.console import Console
 from rich.text import Text
 
-from bao_base import log, logged_run, summary
+from bao_base import log, logged_run, program, summary
 from bao_base.checks import THEME
 
 LOGGER = logging.getLogger(__name__)
@@ -323,30 +326,33 @@ def main(argv: list[str] | None = None) -> int:
                 # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or
                 # an environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
                 # startup file a script shell reads.
-                status = logged_run.run_logged(
+                ended = logged_run.run_logged(
                     ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
                     step_log,
                     sys.stderr,
                     env={name: value for name, value in os.environ.items() if name != "BASH_ENV"},
                 )
-            except KeyboardInterrupt:
-                # Ctrl-C reaches the step too, and the run stops once the step has ended.
-                took = time.monotonic() - started
+                how = f"exit status {ended.status}"
+            except program.Stopped as stopped:
+                # a step a signal ended has no exit status
+                ended = stopped.ended
+                how = f"ended by {stopped.signal.name}"
+            took = time.monotonic() - started
+            if ended.interrupted:
+                # Ctrl-C reaches the step too, and the run stops once the step has ended, however it ended.
                 console.print(f"{log.FAILED_MARK} {step_name} interrupted after {took:.1f} s", style="failed")
                 failures.append((action, step_id, f"{step_name}: {command} (interrupted)", step_log))
                 interrupted = True
                 break
-            took = time.monotonic() - started
-            if status == 0:
+            if ended.status == 0:
                 console.print(f"{log.PASSED_MARK} {step_name} passed in {took:.1f} s", style="passed")
                 passed += 1
                 passed_keys.add(key_of(action, steps[index]))
                 write_record()
             else:
-                console.print(
-                    f"{log.FAILED_MARK} {step_name} failed with exit status {status} in {took:.1f} s", style="failed"
-                )
-                failures.append((action, step_id, f"{step_name}: {command} (exit status {status})", step_log))
+                ending = f"failed with {how}" if ended.status > 0 else how
+                console.print(f"{log.FAILED_MARK} {step_name} {ending} in {took:.1f} s", style="failed")
+                failures.append((action, step_id, f"{step_name}: {command} ({how})", step_log))
                 if not arguments.keep_going:
                     break
         # What the action's steps came to, counted as the summary line counts the run's. Only the action that ran last
@@ -412,5 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     console.rule(characters="━", style="failed")
     console.print(RERUN.format(steps=steps_counted(to_pass - passed)))
     LOGGER.error(summary_line)
-    # 130 is the shell's status for a run Ctrl-C stopped
-    return 130 if interrupted else 1
+    if interrupted:
+        # whatever started the run learns that Ctrl-C stopped it, as a shell script stops at a Ctrl-C (bao_base.program)
+        program.end_by(signal.SIGINT)
+    return 1

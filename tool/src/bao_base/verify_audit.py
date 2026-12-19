@@ -87,7 +87,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from bao_base import log
+from bao_base import log, program
 from bao_base.checks import THEME
 from bao_base.deployment_baselines import (
     DEPLOY_TAGS,
@@ -981,7 +981,7 @@ def _run(args: list[str]) -> int:
     # Nothing is lost by stopping: converge the versions and run it again, and both halves are
     # answerable.
     # dependency-conflicts runs in this environment, which is bao-base's
-    conflicts = subprocess.run([sys.executable, "-m", "bao_base.dependency_conflicts"]).returncode
+    conflicts = program.run([sys.executable, "-m", "bao_base.dependency_conflicts"])
     if conflicts != 0:
         return conflicts
     LOGGER.info("every dependency shared with a repository this one depends on is staged at the same commit")

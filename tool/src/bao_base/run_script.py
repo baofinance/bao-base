@@ -52,7 +52,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bao_base import anvil_fork, bao_base_run, etherscan_report, log, state_findings
+from bao_base import anvil_fork, bao_base_run, etherscan_report, log, program, state_findings
 from bao_base.forge_config import forge_config
 
 LOGGER = logging.getLogger(__name__)
@@ -428,7 +428,7 @@ def main(argv: list[str]) -> list[Path]:
     started = time.monotonic()
     # forge stamps its record of the run with the wall-clock time it wrote it
     since_ms = int(time.time() * 1000)
-    completed = subprocess.run(command, env={**os.environ, **environment, "FOUNDRY_GAS_LIMIT": str(gas)})
+    forge_status = program.run(command, env={**os.environ, **environment, "FOUNDRY_GAS_LIMIT": str(gas)})
 
     # forge's record of a broadcast, and where it is: the transactions it sent, and the receipt it holds of each mined;
     # no transaction, in the folder forge records in, where forge recorded none of this run. A run whose every
@@ -441,18 +441,18 @@ def main(argv: list[str]) -> list[Path]:
     mined = bool(record["transactions"]) and all(
         statuses.get(transaction.get("hash")) == "0x1" for transaction in record["transactions"]
     )
-    if completed.returncode != 0 and not mined:
+    if forge_status != 0 and not mined:
         left = []
         if pending.is_file():
             left.append(f"State:      .pending left for debugging at {pending}")
         if pending_batches.is_dir():
             left.append(f"Batches:    left for debugging in {pending_batches}")
-        raise log.Failure("\n".join([f"forge exited {completed.returncode}", *left]))
+        raise log.Failure("\n".join([f"forge exited {forge_status}", *left]))
     # what fails the run once it has deployed, said at its end, after what it kept and what comes next
     failures = []
-    if completed.returncode != 0:
+    if forge_status != 0:
         failures.append(
-            f"forge exited {completed.returncode} once every transaction it sent was mined ({where}): the run"
+            f"forge exited {forge_status} once every transaction it sent was mined ({where}): the run"
             " deployed, so its state and batches are kept"
         )
 
@@ -469,7 +469,7 @@ def main(argv: list[str]) -> list[Path]:
         pending_batches.rmdir()
 
     elapsed = int(time.monotonic() - started)
-    outcome = f"DEPLOYED, then forge exited {completed.returncode}" if completed.returncode else "COMPLETE"
+    outcome = f"DEPLOYED, then forge exited {forge_status}" if forge_status else "COMPLETE"
     LOGGER.info(f"{outcome}\nElapsed:    {elapsed // 60}m {elapsed % 60}s")
 
     # The transactions this run sent, for a person to look at (`cast receipt`).

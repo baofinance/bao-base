@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """bao-base's starter. `run <name> [argument ...]` runs bao-base's tool <name>, with the arguments as typed.
 
-A tool is an entry point of bao-base's pyproject.toml, `bao-<name>`. uv runs it in bao-base's environment, building
-the environment first when it is missing or behind its lock.
+A tool is an entry point of bao-base's pyproject.toml, `bao-<name>`, in bao-base's environment. `uv sync` first brings
+the environment up to date with its lock, building it when it is missing; like `uv run`, it keeps what the lock does
+not name. `run` then starts the tool itself, with what `uv run` gives a program: the environment in VIRTUAL_ENV, its
+commands first on the PATH, and uv's path in UV. `uv run` would wait for the tool in its place, and turn an end by a
+signal into exit status 128 + the signal's number, so the signal would not reach `run`'s caller.
 
-`run` writes a line before the tool and a line after it, to standard error, and exits with the tool's exit code.
-BAO_BASE_VERBOSITY sets how much uv says, and which of bao-base's messages show (bao_base.log). The tool's Python
-writes unbuffered (PYTHONUNBUFFERED), so a log that joins its output and its messages holds them in the order written.
+`run` writes a line before the tool and a line after it, to standard error, and ends as the tool ended: with its exit
+code, or by the signal that ended it (bao_base.program). A tool that failed is reported, and one that a signal other
+than SIGINT ended; a Ctrl-C was typed by the person at the terminal, and is not. A tool that does not start, because
+uv could not bring the environment up to date or the environment holds no such entry point, is reported, and `run`
+exits with uv's status, or with 127, a shell's status for a command it does not find. BAO_BASE_VERBOSITY sets how much
+uv says, and which of bao-base's messages show (bao_base.log). The tool's Python writes unbuffered (PYTHONUNBUFFERED),
+so a log that joins its output and its messages holds them in the order written.
 
 The system's python3 runs this file, before bao-base's environment exists, so it uses only the standard library and
-bao_base.log, which does too.
+bao_base.log and bao_base.program, which do too.
 """
 
 import logging
 import os
 import shlex
 import shutil
-import subprocess
+import signal
 import sys
 import time
 from pathlib import Path
@@ -24,7 +31,7 @@ from pathlib import Path
 BAO_BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
 
-from bao_base import log  # noqa: E402 (found through the folder the line above adds)
+from bao_base import log, program  # noqa: E402 (found through the folder the line above adds)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,8 +41,8 @@ def utc(epoch: float) -> str:
     return time.strftime("%d-%b-%Y %H:%M:%S", time.gmtime(epoch)) + f".{int(epoch % 1 * 100):02d}"
 
 
+@log.entry_point
 def main(arguments: list[str]) -> int:
-    log.configure(os.environ, sys.stderr)
     if not arguments:
         LOGGER.error("no tool named: run <name> [argument ...]")
         return 1
@@ -60,47 +67,57 @@ def main(arguments: list[str]) -> int:
         quiet = []
     else:
         quiet = ["--verbose"]
-    command = [uv, *quiet, "run", "--project", str(BAO_BASE), entry_point, *rest]
-    environment = {**os.environ, "BAO_BASE_DIR": os.path.relpath(BAO_BASE), "PYTHONUNBUFFERED": "1"}
+    # uv's environment, which UV_PROJECT_ENVIRONMENT names when it is not .venv; uv takes a relative path from bao-base
+    folder = BAO_BASE / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv")
+    installed = folder / "bin" / entry_point
+    environment = {
+        **os.environ,
+        "BAO_BASE_DIR": os.path.relpath(BAO_BASE),
+        "PYTHONUNBUFFERED": "1",
+        "VIRTUAL_ENV": str(folder),
+        "PATH": f"{folder / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+        "UV": uv,
+    }
 
     LOGGER.info(f"Running: {shlex.join(arguments)}")
     started = time.time()
-    tool = subprocess.Popen(command, env=environment)
-    while True:
+    try:
         try:
-            status = tool.wait()
-            break
-        except KeyboardInterrupt:
-            # Ctrl-C reached the tool too: what it does with it decides the outcome.
-            continue
-    finished = time.time()
+            synced = program.run([uv, *quiet, "sync", "--project", str(BAO_BASE), "--inexact"])
+            if synced != 0:
+                status = synced
+                failure = f"{name} did not start: uv exited {synced} bringing the environment of {BAO_BASE} up to date"
+            elif not installed.exists():
+                status = 127
+                failure = (
+                    f"{name} did not start: there is no {installed}. "
+                    f"Each tool is an entry point declared in {BAO_BASE / 'pyproject.toml'}."
+                )
+            else:
+                # Ctrl-C reaches the tool too: what it does with it decides the outcome
+                status = program.run([str(installed), *rest], env=environment)
+                failure = f"{name} failed with exit code {status}"
+        finally:
+            finished = time.time()
+            taken = finished - started + 0.005
+            days, seconds = divmod(int(taken), 24 * 60 * 60)
+            hours, seconds = divmod(seconds, 60 * 60)
+            minutes, seconds = divmod(seconds, 60)
+            if days > 0:
+                duration = f"{days} days {hours}h {minutes}m"
+            elif hours > 0:
+                duration = f"{hours}h {minutes}m {seconds}s"
+            elif minutes > 0:
+                duration = f"{minutes}m {seconds}s"
+            else:
+                duration = f"{seconds}.{int(taken % 1 * 100):02d}s"
+            LOGGER.info(f"took {duration}, started: {utc(started)}, finished: {utc(finished)} (UTC)")
+    except program.Stopped as stopped:
+        if stopped.signal != signal.SIGINT:
+            LOGGER.error(f"{name} ended by {stopped.signal.name}")
+        raise
 
-    taken = finished - started + 0.005
-    days, seconds = divmod(int(taken), 24 * 60 * 60)
-    hours, seconds = divmod(seconds, 60 * 60)
-    minutes, seconds = divmod(seconds, 60)
-    if days > 0:
-        duration = f"{days} days {hours}h {minutes}m"
-    elif hours > 0:
-        duration = f"{hours}h {minutes}m {seconds}s"
-    elif minutes > 0:
-        duration = f"{minutes}m {seconds}s"
-    else:
-        duration = f"{seconds}.{int(taken % 1 * 100):02d}s"
-    LOGGER.info(f"took {duration}, started: {utc(started)}, finished: {utc(finished)} (UTC)")
-
-    if status < 0:
-        # stopped by a signal: the shell's status for it
-        status = 128 - status
-    # uv's environment, which UV_PROJECT_ENVIRONMENT names when it is not .venv; a relative path is from bao-base
-    installed = BAO_BASE / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv") / "bin" / entry_point
     if status != 0:
-        failure = f"{name} failed with exit code {status}"
-        # the tool did not start: an unknown name, or an environment uv could not build, whose error it showed
-        if not installed.exists():
-            failure += (
-                f". There is no {installed}. Each tool is an entry point declared in {BAO_BASE / 'pyproject.toml'}."
-            )
         LOGGER.error(failure)
     return status
 

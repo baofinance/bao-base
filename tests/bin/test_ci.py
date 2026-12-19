@@ -10,14 +10,11 @@ The expected names are read from the filesystem here rather than hardcoded, so a
 does not make this test stale.
 """
 
-import errno
 import os
 import re
-import select
 import signal
 import subprocess
 import sys
-import termios
 import time
 from pathlib import Path
 
@@ -303,7 +300,7 @@ def interrupt_ci_during_the_blocking_step(base_dir, *args, stub_bin):
     Ctrl-C reaches every process in the terminal's foreground process group — the step's shell and
     bao-CI alike — so the signal goes to the group, not to bao-CI's pid; signalling the pid alone
     would exercise a path no keypress produces. start_new_session puts the run in a group of its own
-    so pytest is not signalled along with it.
+    so pytest is not signalled along with it. bao-CI alone decides when the run ends: there is no time limit.
     """
     process = subprocess.Popen(
         [str(CI), *args],
@@ -318,13 +315,11 @@ def interrupt_ci_during_the_blocking_step(base_dir, *args, stub_bin):
         text=True,
         start_new_session=True,
     )
-    deadline = time.monotonic() + 30
     while not (base_dir / "step-running").exists():
         assert process.poll() is None, "bao-CI exited before reaching the blocking step"
-        assert time.monotonic() < deadline, "the blocking step never started"
         time.sleep(0.05)
     os.killpg(process.pid, signal.SIGINT)
-    stdout, stderr = process.communicate(timeout=30)
+    stdout, stderr = process.communicate()
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
@@ -497,6 +492,25 @@ def test_a_failed_step_ends_with_a_line_saying_so_before_its_actions_closing_rul
     assert re.fullmatch(rf"═══ ✗ {name}: 1 failed, 0 passed, 1 not run ═+", lines[closing + 1]), result.stderr
 
 
+def test_a_step_a_signal_ended_fails_named_by_the_signal_and_keep_going_runs_past_it(tmp_path):
+    # A step a signal ended with no Ctrl-C typed (the kernel's SIGKILL when memory runs out) is a failing step, as on
+    # GitHub. It has no exit status: its line and the report name the signal. --keep-going runs on past it. The step's
+    # shell runs its one command in its own place, so the stub's own end is the step's.
+    name = _action_with_steps(tmp_path, TWO_STEPS)
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "yarn").write_text('#!/usr/bin/env bash\nif [[ "$1" == first ]]; then\n  kill -TERM $$\nfi\n')
+    (stub / "yarn").chmod(0o755)
+
+    result = execute_ci_against(tmp_path, name, "--keep-going", stub_bin=stub)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    lines = result.stderr.splitlines()
+    assert any(re.fullmatch(rf"✗ {name} \[1/2\] one ended by SIGTERM in \d+\.\d s", line) for line in lines), lines
+    assert f"--- ✗ {name} [1/2] one: yarn first (ended by SIGTERM)" in lines, result.stderr
+    assert any(re.fullmatch(rf"═══ ✗ {name}: 1 failed, 1 passed ═+", line) for line in lines), result.stderr
+
+
 def test_an_interrupted_step_ends_with_a_line_saying_so_before_its_actions_closing_rule(tmp_path):
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
@@ -519,8 +533,6 @@ def test_an_interrupted_step_ends_with_a_line_saying_so_before_its_actions_closi
 
 FIFTEEN_LINES = "".join(f"line {number}\n" for number in range(1, 16))
 ONE_STEP = "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n      id: thing\n"
-# the width of the terminal a test gives bao-CI: not a width any terminal starts with
-TERMINAL_COLUMNS = 123
 
 
 def _report(result):
@@ -543,62 +555,16 @@ def _quoted(result):
     return [line.removeprefix("    │").removeprefix(" ") for line in _report(result) if line.startswith("    │")]
 
 
-def _stub_yarn_reporting_its_terminal(directory):
-    """A `yarn` on PATH that prints whether its standard output and standard error are terminals, and the width of
-    the terminal when its standard output is one."""
-    directory.mkdir(exist_ok=True)
-    stub = directory / "yarn"
-    stub.write_text(
-        f"#!{sys.executable}\n"
-        "import os\n"
-        "print('stdout is a terminal:', os.isatty(1))\n"
-        "print('stderr is a terminal:', os.isatty(2))\n"
-        "if os.isatty(1):\n"
-        "    print('columns:', os.get_terminal_size(1).columns)\n"
-    )
-    stub.chmod(0o755)
-    return directory
-
-
-def _execute_ci_on_a_terminal(base_dir, *args, stub_bin, interrupt_once=None):
-    """bao-CI writing to a pseudo-terminal TERMINAL_COLUMNS wide, as it does when typed at a terminal: its exit status
-    and what the terminal received. With `interrupt_once`, a path: Ctrl-C reaches bao-CI's process group once a file is
-    there, as in `interrupt_ci_during_the_blocking_step`.
-
-    The terminal is read while bao-CI runs, as a terminal is: one left unread fills, and stops whatever writes to it."""
-    controller, terminal = os.openpty()
-    termios.tcsetwinsize(terminal, (24, TERMINAL_COLUMNS))
-    process = subprocess.Popen(
+def _execute_ci_on_a_terminal(terminal, base_dir, *args, stub_bin, interrupt_once=None):
+    """bao-CI on `terminal`, as it runs when typed at a terminal: its exit status and what the terminal received. With
+    `interrupt_once`, a path: Ctrl-C reaches bao-CI's process group once a file is there, as in
+    `interrupt_ci_during_the_blocking_step`."""
+    return terminal.run(
         [str(CI), *args],
-        cwd=base_dir,
-        env={**os.environ, "BAO_BASE_DIR": str(base_dir), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"},
-        stdin=subprocess.DEVNULL,
-        stdout=terminal,
-        stderr=terminal,
-        start_new_session=True,
+        base_dir,
+        {**os.environ, "BAO_BASE_DIR": str(base_dir), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"},
+        interrupt_once=interrupt_once,
     )
-    os.close(terminal)
-    received = bytearray()
-    deadline = time.monotonic() + 30
-    while True:
-        assert time.monotonic() < deadline, f"bao-CI had not finished after 30 s:\n{received.decode()}"
-        if interrupt_once is not None and interrupt_once.exists():
-            os.killpg(process.pid, signal.SIGINT)
-            interrupt_once = None
-        ready, _, _ = select.select([controller], [], [], 0.05)
-        if not ready:
-            continue
-        try:
-            data = os.read(controller, 65536)
-        except OSError as error:
-            # Linux ends a pseudo-terminal's output with EIO once every process that writes to it has closed it
-            assert error.errno == errno.EIO, error
-            break
-        if not data:
-            break
-        received += data
-    os.close(controller)
-    return process.wait(timeout=30), received.decode()
 
 
 def test_each_action_opens_with_a_double_rule_naming_its_workflow_and_itself(tmp_path):
@@ -735,43 +701,43 @@ def test_a_steps_standard_output_and_error_reach_cis_standard_error_in_the_order
     assert "out 1\nerr 2\nout 3\n" in result.stderr
 
 
-def test_a_step_writes_to_a_terminal_when_ci_writes_to_one(tmp_path):
+def test_a_step_writes_to_a_terminal_when_ci_writes_to_one(tmp_path, recording_stub, terminal):
     # so it prints its colours and progress lines, as it does run on its own
     name = _action_with_steps(tmp_path, ONE_STEP)
-    status, received = _execute_ci_on_a_terminal(
-        tmp_path, name, stub_bin=_stub_yarn_reporting_its_terminal(tmp_path / "stub")
-    )
+    yarn = recording_stub("yarn", reports_its_terminal=True)
+    status, received = _execute_ci_on_a_terminal(terminal, tmp_path, name, stub_bin=yarn.folder)
     assert status == 0, received
     assert "stdout is a terminal: True" in received
     assert "stderr is a terminal: True" in received
 
 
-def test_a_step_writes_to_no_terminal_when_ci_writes_to_none(tmp_path):
+def test_a_step_writes_to_no_terminal_when_ci_writes_to_none(tmp_path, recording_stub):
     # a run whose output goes to a file or a pipe gives its steps none either
     name = _action_with_steps(tmp_path, ONE_STEP)
-    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn_reporting_its_terminal(tmp_path / "stub"))
+    yarn = recording_stub("yarn", reports_its_terminal=True)
+    result = execute_ci_against(tmp_path, name, stub_bin=yarn.folder)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "stdout is a terminal: False" in result.stderr
     assert "stderr is a terminal: False" in result.stderr
 
 
-def test_a_step_on_a_terminal_gets_the_width_of_cis_terminal(tmp_path):
+def test_a_step_on_a_terminal_gets_the_width_of_cis_terminal(tmp_path, recording_stub, terminal):
     name = _action_with_steps(tmp_path, ONE_STEP)
-    status, received = _execute_ci_on_a_terminal(
-        tmp_path, name, stub_bin=_stub_yarn_reporting_its_terminal(tmp_path / "stub")
-    )
+    yarn = recording_stub("yarn", reports_its_terminal=True)
+    status, received = _execute_ci_on_a_terminal(terminal, tmp_path, name, stub_bin=yarn.folder)
     assert status == 0, received
-    assert f"columns: {TERMINAL_COLUMNS}" in received
+    assert f"columns: {terminal.columns}" in received
 
 
-def test_ctrl_c_on_a_terminal_stops_the_step_and_the_run(tmp_path):
+def test_ctrl_c_on_a_terminal_stops_the_step_and_the_run(tmp_path, terminal):
     # the step stays in bao-CI's process group, so Ctrl-C reaches both, with a pseudo-terminal between them as without
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
     status, received = _execute_ci_on_a_terminal(
-        tmp_path, name, stub_bin=stub, interrupt_once=tmp_path / "step-running"
+        terminal, tmp_path, name, stub_bin=stub, interrupt_once=tmp_path / "step-running"
     )
-    assert status == 130, received
+    # the run reports the Ctrl-C, then ends by it, so whatever started it learns how it ended
+    assert status == -signal.SIGINT, received
     assert f"{name} [2/2] blocks interrupted after" in received
 
 
@@ -1377,7 +1343,7 @@ def test_an_interrupt_after_a_failure_reports_the_failure_and_the_interrupted_st
     _two_actions_from_workflows(tmp_path)
     stub = _stub_yarn_logging(tmp_path / "stub", "first-one", blocking_argument="second-one")
     result = interrupt_ci_during_the_blocking_step(tmp_path, "-k", stub_bin=stub)
-    assert result.returncode == 130, result.stdout + result.stderr
+    assert result.returncode == -signal.SIGINT, result.stdout + result.stderr
     failure = result.stderr.index("--- ✗ first [1/2] first-one: yarn first-one (exit status 3)")
     interrupt = result.stderr.index("--- ✗ second [1/2] second-one: yarn second-one (interrupted)")
     assert failure < interrupt, result.stderr

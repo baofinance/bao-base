@@ -10,6 +10,8 @@ this just hands them to ruff.
 import subprocess
 from pathlib import Path
 
+from bao_base import program
+
 DEFAULT_PATHS = ("bin", "run", "script", "scripts", "test", "tests", "tool")
 
 
@@ -23,7 +25,7 @@ def default_paths() -> list[str]:
 
 def run(*args: str) -> int:
     """Run the ruff of the environment this runs in, bao-base's; return ruff's exit code."""
-    return subprocess.run(["ruff", *args]).returncode
+    return program.run(["ruff", *args])
 
 
 def python_files(*paths: str) -> list[str]:

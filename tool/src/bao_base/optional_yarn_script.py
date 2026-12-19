@@ -18,7 +18,7 @@ import logging
 import subprocess
 from pathlib import Path
 
-from bao_base import log, summary
+from bao_base import log, program, summary
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not arguments.output_means_failure:
         # Information: shown as it is printed, and the script's exit status is the only verdict.
-        status = subprocess.run(["yarn", name], check=False).returncode
+        status = program.run(["yarn", name])
         if status != 0:
             LOGGER.error(f"{name}: 'yarn {name}' failed, exiting {status}")
         return status

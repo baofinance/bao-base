@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-from bao_base import BAO_BASE, log
+from bao_base import BAO_BASE, log, program
 
 # The forge script that reads, and the signature of its entry point: the fork, the block, the listing's path, the
 # prefix, the known addresses, the path it writes its readings to.
@@ -359,9 +359,9 @@ def main(argv: list[str] | None = None) -> int:
     command = ["forge", "script", f"{os.path.relpath(SCRIPT)}:DumpSnap", "--sig", SIGNATURE, rpc, str(block)]
     command += [str(listing_file), arguments.prefix, f"[{','.join(arguments.known)}]", str(unsorted)]
     log.show_version("forge")
-    done = subprocess.run(command, check=False)
-    if done.returncode != 0:
-        raise log.Failure(f"the read at block {block} failed: forge script exited {done.returncode}")
+    status = program.run(command)
+    if status != 0:
+        raise log.Failure(f"the read at block {block} failed: forge script exited {status}")
     if not unsorted.is_file():
         raise log.Failure(f"the read at block {block} wrote no readings to {unsorted}")
 

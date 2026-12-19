@@ -1,18 +1,22 @@
 """`yarn slither`: slither's analysis of the repository it is run in, with bao-base's settings.
 
-`run slither` starts this in bao-base's environment, so the `slither` it calls is that environment's.
+`run slither` starts this in bao-base's environment, so the `slither` it calls is that environment's. slither prints as
+it does run on its own, on a terminal of its own when the console is one (`logged_run`). Its output is kept as text in
+tmp/slither.log, replaced each run.
 """
 
 import logging
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE, log
+from bao_base import BAO_BASE, log, logged_run
 
 LOGGER = logging.getLogger(__name__)
+
+# where slither's output is kept
+LOG = Path("tmp") / "slither.log"
 
 # slither builds into folders of its own, emptied first, so a slither run leaves the developer's build alone.
 # crytic_compile runs `forge clean` before building, and `forge clean` removes BOTH the out and the cache
@@ -58,14 +62,10 @@ def main(arguments: list[str] | None = None) -> int:
         "--fail-pedantic",
         *arguments,
     ]
-    lines = []
-    with subprocess.Popen(
-        command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-    ) as slither:
-        assert slither.stdout is not None, "Popen was given stdout=PIPE"
-        for line in slither.stdout:
-            print(line, end="", flush=True)
-            lines.append(line)
+    LOG.parent.mkdir(exist_ok=True)
+    LOG.unlink(missing_ok=True)
+    status = logged_run.run_logged(command, LOG, sys.stdout, environment).status
+    lines = LOG.read_text(encoding="utf-8").splitlines(keepends=True)
 
     # A source slither cannot parse is reported as an ERROR line and then SKIPPED: the contract is carried
     # forward with the unresolved part missing, so every detector runs against a program that is not the one
@@ -83,8 +83,8 @@ def main(arguments: list[str] | None = None) -> int:
 
     # Both are reported, and the run fails with the first that failed: a repository with findings learns of
     # its parse error too.
-    if slither.returncode != 0:
-        return slither.returncode
+    if status != 0:
+        return status
     if parse_errors:
         return 1
     return 0

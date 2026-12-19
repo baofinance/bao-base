@@ -1,7 +1,7 @@
 """`yarn setup`: what a clone needs once, before it is worked in. It is safe at any time.
 
-bao-base's own environment, every bao-base script's and tool's, is built before this starts: `run` starts it
-through `uv run`, in that environment.
+bao-base's own environment, every bao-base script's and tool's, is built before this starts: `run` brings it up to
+date with `uv sync`, then starts this script in it.
 
 1. `git dep setup`, run by the script's path, for the repository it is typed in. That writes the settings
    every clone holds, which the cookbook (doc/dependencies.md) gives, and the alias that lets git run
@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bao_base import BAO_BASE, log
+from bao_base import BAO_BASE, log, program
 
 LOGGER = logging.getLogger(__name__)
 
@@ -28,14 +28,14 @@ LOGGER = logging.getLogger(__name__)
 @log.entry_point
 def main(arguments: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if arguments is None else arguments
-    set_up = subprocess.run([BAO_BASE / "bin" / "git-dep", "setup", *arguments]).returncode
+    set_up = program.run([BAO_BASE / "bin" / "git-dep", "setup", *arguments])
     if set_up != 0:
         return set_up
     found = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True)
     top = Path(found.stdout.strip())
     if not (top / "pyproject.toml").exists():
         return 0
-    # `run` starts this script through uv, and uv hands its own path to what it starts, in `UV`.
+    # `run` hands the path of the uv it ran to the tool it starts, in `UV`, as `uv run` does.
     uv = os.environ.get("UV")
     if uv is None:
         raise log.Failure(
@@ -43,10 +43,10 @@ def main(arguments: list[str] | None = None) -> int:
             "`yarn setup` starts this script through `run`, which sets it."
         )
     LOGGER.info("$ uv sync --locked")
-    # uv also names the environment it started this script in, which is the one of bao-base's own scripts. It
+    # `run` also names the environment it started this script in, which is the one of bao-base's own scripts. It
     # is taken out: uv warns about an environment that is not the project's.
     environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
-    return subprocess.run([uv, "sync", "--locked"], cwd=top, env=environment).returncode
+    return program.run([uv, "sync", "--locked"], cwd=top, env=environment)
 
 
 if __name__ == "__main__":

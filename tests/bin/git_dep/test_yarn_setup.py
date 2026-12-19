@@ -166,7 +166,7 @@ def test_setup_runs_no_uv_when_the_git_dep_step_stops(world, uv):
 
 
 def test_setup_says_so_where_no_uv_was_handed_to_it(world, monkeypatch):
-    # `run` starts the script through uv, and uv hands its own path over in `UV`. Typed by its path, the script
+    # `run` hands the script the path of the uv it ran, in `UV`. Typed by its path, the script
     # has none. In a repository that has an environment of its own it says so, after the `git dep` step, and
     # names the command that goes through `run`.
     project = world.project

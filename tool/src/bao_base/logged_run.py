@@ -1,13 +1,15 @@
 """Running a command with its output copied to the console and to a log file.
 
-Shared by the long runs (CI-long, test-long), which are left going overnight and read the next morning, and by CI for
-each step it replays: the console shows the run as it happens, and the log keeps it once the terminal is gone. A long
-run's own messages reach the same log through `log.copy_to_file`.
+Shared by the long runs (CI-long, test-long), which are left going overnight and read the next morning; by CI for each
+step it replays; and by the tools that read back what a program printed (regression-of, slither, validate's
+upgrades-core): the console shows the run as it happens, and the log keeps it once the terminal is gone. A long run's
+own messages reach the same log through `log.copy_to_file`.
 
 The command prints as it does when run on its own. When the console is a terminal, the command gets a pseudo-terminal
 of the same size: it sees a terminal, and prints its colours and progress lines. Otherwise it gets a pipe, and sees no
 terminal. Either way its standard output and standard error are one stream, in the order printed. The command stays in
-this process's group, so Ctrl-C reaches both.
+this process's group, so Ctrl-C reaches both: the command decides how to end, and is read and waited for to its end
+(`bao_base.program`).
 
 The console gets the output as printed. The log gets it as text: terminal codes removed, and of a line rewritten with
 carriage returns, the text after the last. So a grep of the log finds what the console showed.
@@ -22,6 +24,8 @@ import termios
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
+
+from bao_base import program
 
 # A terminal code, as ECMA-48 defines them: a control sequence (colours, cursor moves, erasing), an operating system
 # command (a window title, a hyperlink) ended by BEL or ST, or a two-character escape.
@@ -40,13 +44,19 @@ def timestamped_log(name: str) -> Path:
     return log_file
 
 
-def run_logged(command: list[str], log_file: Path, console: TextIO, env: dict[str, str] | None = None) -> int:
-    """Run `command`, copying its output to `console` as printed and appending it to `log_file` as text. Returns the
-    command's exit status.
+def run_logged(
+    command: list[str],
+    log_file: Path,
+    console: TextIO,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+) -> program.Ended:
+    """Run `command`, copying its output to `console` as printed and appending it to `log_file` as text. Returns how
+    the command ended: its exit status, and whether a Ctrl-C reached this process while it ran. Raises program.Stopped
+    when a signal ended it. `env` and `cwd` are the command's environment and folder, by default this process's.
 
     Each line reaches the log as it arrives, so a run that is still going, or that died part-way, can be read from it.
-    On Ctrl-C, which reaches the command too, the output it prints as it stops is copied, and once it has ended the
-    KeyboardInterrupt goes on to the caller.
+    On Ctrl-C, which reaches the command too, the output it prints as it stops is copied.
     """
     # what the caller printed comes before the command's output
     console.flush()
@@ -56,7 +66,7 @@ def run_logged(command: list[str], log_file: Path, console: TextIO, env: dict[st
     else:
         reader, writer = os.pipe()
     try:
-        process = subprocess.Popen(command, stdout=writer, stderr=writer, env=env)
+        process = subprocess.Popen(command, stdout=writer, stderr=writer, env=env, cwd=cwd)
     finally:
         os.close(writer)
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -89,7 +99,4 @@ def run_logged(command: list[str], log_file: Path, console: TextIO, env: dict[st
                 # the command has it too: what it prints as it stops is still to copy
                 interrupted = True
     os.close(reader)
-    status = process.wait()
-    if interrupted:
-        raise KeyboardInterrupt
-    return status
+    return program.wait(process, interrupted)

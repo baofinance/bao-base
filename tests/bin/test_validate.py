@@ -82,17 +82,9 @@ def _stub(folder: Path, name: str, text: str) -> None:
     path.chmod(0o755)
 
 
-def _validate(
-    tmp_path: Path,
-    stub: Path,
-    files: dict[str, str] | None = None,
-    report: str = NO_UPGRADEABLE_CONTRACTS,
-    status: int = 0,
-    arguments: tuple[str, ...] = (),
-) -> subprocess.CompletedProcess:
-    """Run validate with `arguments` in `tmp_path/project`, a project with one plain contract and `files`
-    (project-relative path to text, written after the project's own), with `stub` first on PATH. The stub npx prints
-    `report`, exits with `status`, and records its arguments in `tmp_path/npx-arguments.json`."""
+def _project(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
+    """`tmp_path/project`, a project with one plain contract and `files` (project-relative path to text, written after
+    the project's own)."""
     project = tmp_path / "project"
     (project / "src").mkdir(parents=True)
     (project / "script").mkdir()
@@ -102,6 +94,20 @@ def _validate(
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    return project
+
+
+def _validate(
+    tmp_path: Path,
+    stub: Path,
+    files: dict[str, str] | None = None,
+    report: str = NO_UPGRADEABLE_CONTRACTS,
+    status: int = 0,
+    arguments: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess:
+    """Run validate with `arguments` in `_project(tmp_path, files)`, with `stub` first on PATH. The stub npx prints
+    `report`, exits with `status`, and records its arguments in `tmp_path/npx-arguments.json`."""
+    project = _project(tmp_path, files)
     _stub(
         stub,
         "npx",
@@ -354,6 +360,32 @@ def test_validate_reports_a_failing_upgrades_core_with_the_checks_after_it(tmp_p
         in lines
     ), result.stdout
     assert "✓ no import is relative" in lines, result.stdout + result.stderr
+
+
+def test_upgrades_core_writes_to_a_terminal_when_validate_writes_to_one(tmp_path, recording_stub, terminal):
+    # so it prints its colours as it does run on its own; the report kept is what it printed
+    npx = recording_stub("npx", stdout=NO_UPGRADEABLE_CONTRACTS, reports_its_terminal=True)
+    project = _project(tmp_path)
+
+    status, received = terminal.run(
+        [str(BAO_BASE / "run"), "validate"], project, {**npx.environ, "BAO_BASE_VERBOSITY": "0"}
+    )
+
+    assert status == 0, received
+    report = (project / "out" / "_validate" / "oz-validate.txt").read_text()
+    assert "stdout is a terminal: True" in report, report
+    assert "stderr is a terminal: True" in report, report
+
+
+def test_the_report_holds_upgrades_cores_output_as_text(tmp_path):
+    # upgrades-core colours its marks when it writes to a terminal: the report kept holds the text, whose contract lines
+    # upgrade-references reads
+    passing = _report_passing("src/Plain.sol:Plain")
+
+    result = _validate(tmp_path, tmp_path / "stub", report=passing.replace("✔", "\x1b[32m✔\x1b[39m"))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "project" / "out" / "_validate" / "oz-validate.txt").read_text() == passing + "\n"
 
 
 def test_validate_reports_every_failing_check_in_one_run(tmp_path):

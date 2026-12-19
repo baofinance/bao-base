@@ -542,6 +542,8 @@ def project(tmp_path, monkeypatch):
 
     forge = _Forge()
     monkeypatch.setattr(run_script.subprocess, "run", forge.run)
+    # the forge script runs to its end through bao_base.program, which gives back its exit status alone
+    monkeypatch.setattr(run_script.program, "run", lambda command, **popen: forge.run(command, **popen).returncode)
     monkeypatch.setattr(run_script.etherscan_report, "write", forge.write_report)
     return forge
 

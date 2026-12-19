@@ -59,6 +59,7 @@ from bao_base import (
     import_direction,
     log,
     naming,
+    program,
     reinitializer_access,
     relative_imports,
     role_bits,
@@ -239,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     log.show_version("forge")
     LOGGER.info("+ " + shlex.join(build))
-    status = subprocess.run(build).returncode
+    status = program.run(build)
     if status != 0:
         raise log.Failure(f"forge build exited with status {status}")
 

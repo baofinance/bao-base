@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bao_base import BAO_BASE, extract_duration, log, ratchet, summary
+from bao_base import BAO_BASE, extract_duration, log, program, ratchet, summary
 
 COMPARE = "bao_base.compare_duration"
 
@@ -59,7 +59,7 @@ def main():
     # round-trip time rather than the code, and has swung 10x run to run on cache state and provider
     # latency alone - the size of the band compare_duration judges against. Remove this return to
     # restore it, along with the --ignore in pyproject.toml holding test_duration_of.py out of pytest.
-    return subprocess.call([os.environ.get("BAO_BASE_DIR", str(BAO_BASE)) + "/run", *args])
+    return program.run([os.environ.get("BAO_BASE_DIR", str(BAO_BASE)) + "/run", *args])
 
     name = measure_name(args)
     regression_dir = Path("regression")

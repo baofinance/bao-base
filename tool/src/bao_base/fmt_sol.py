@@ -6,10 +6,9 @@ typed. prettier is found on the PATH, which yarn starts with the project's node_
 and its version comes before what prettier says.
 """
 
-import subprocess
 import sys
 
-from bao_base import log
+from bao_base import log, program
 
 
 @log.entry_point
@@ -17,4 +16,4 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     log.show_version("prettier")
     command = ["prettier", "--log-level", "warn", "--ignore-path", ".gitignore", "{src,test,script}/**/*.sol", *argv]
-    return subprocess.run(command, check=False).returncode
+    return program.run(command)

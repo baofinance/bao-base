@@ -6,6 +6,14 @@ Driven end to end through the stand-in `run` in conftest, so what is asserted is
 """
 
 import re
+import signal
+
+
+def test_a_run_a_signal_ended_ends_test_long_by_that_signal_before_the_next_seed(bao_base):
+    # a Ctrl-C ends a run the same way: the seeds stop there, and whatever started test-long learns how
+    result = bao_base.run_script("test-long", signal_commands=["test"])
+    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert len(bao_base.seeds()) == 1
 
 
 def test_seed_1_runs_first_then_two_fresh_seeds(bao_base):
