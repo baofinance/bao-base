@@ -9,7 +9,8 @@ constructor rule: a constructor writes in one of three shapes.
 - Any other contract writes nothing.
 
 The writes are the SSTOREs of the constructor's code: the creation code before the runtime code, from `forge inspect`
-on validate's build, disassembled by `cast`. A problem is named at the contract's constructor, or at the contract's
+on validate's build, disassembled by `cast`. A contract whose runtime code is not inside its creation code has no
+constructor code to read, and is a problem. A problem is named at the contract's constructor, or at the contract's
 declaration where it declares none, which a `bao-validate` directive naming `constructor-writes` exempts. validate runs
 the check; it has no command of its own.
 """
@@ -70,18 +71,18 @@ def check(
         runtime = _output([*inspect, "deployedBytecode"], f"forge inspect {contract} deployedBytecode")
         runtime = runtime.replace("\n", "")
         broken = []
+        position = creation.lower().rfind(runtime.removeprefix("0x").lower())
         if creation == "0x" or runtime == "0x":
             broken.append(f"the constructor of {name} cannot be read: forge inspect gives no creation or runtime code")
+        elif position < 0:
+            broken.append(
+                f"the constructor of {name} cannot be read: forge inspect's runtime code is not inside its creation code"
+            )
         else:
             is_beacon = BEACON_IMPLEMENTATION_SLOT in runtime
             # the whole creation code, because the slot can sit in the immutable data appended after the runtime
             references_slot = not is_beacon and INITIALIZABLE_SLOT in creation
-            position = creation.lower().rfind(runtime.removeprefix("0x").lower())
-            if position >= 0:
-                constructor = creation[:position]
-            else:
-                LOGGER.warning(f"Couldn't locate runtime inside creation for {contract}; scanning full creation code")
-                constructor = creation
+            constructor = creation[:position]
             disassembly = _output(["cast", "disassemble", constructor], f"cast disassemble of {contract}'s constructor")
             writes = sum(1 for line in disassembly.split("\n") if _SSTORE.search(line))
             if is_beacon:

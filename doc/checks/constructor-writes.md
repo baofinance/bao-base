@@ -8,9 +8,13 @@ rule allows. A constructor writes in one of three shapes:
   `_disableInitializers()`.
 - Any other contract writes nothing.
 
-The writes are the SSTOREs of the constructor's code. Whether a contract inherits `Initializable` is read from the
-build, not from the bytecode: a contract that forgets `_disableInitializers()` writes nothing, as a contract with no
-initializer does, and only its inheritance tells the two apart.
+The writes are the SSTOREs of the constructor's code: the creation code before the runtime code. Whether a contract
+inherits `Initializable` is read from the build, not from the bytecode: a contract that forgets
+`_disableInitializers()` writes nothing, as a contract with no initializer does, and only its inheritance tells the two
+apart.
+
+A contract whose constructor cannot be read is a problem: one whose creation or runtime code forge does not give, and
+one whose runtime code is not inside its creation code.
 
 ## Why
 
