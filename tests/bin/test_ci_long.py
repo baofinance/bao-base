@@ -14,7 +14,8 @@ def test_test_long_runs_first_with_the_arguments_then_CI(bao_base):
     assert commands == ["test-long", "test", "test", "test", "CI"]
     for call in bao_base.calls("test"):
         assert call["argv"][-2:] == ["--match-path", "test/A.t.sol"]
-    assert bao_base.calls("CI")[0]["argv"] == ["CI"]
+    # CI carries on past each failing step, so the morning has every failure, not only the first
+    assert bao_base.calls("CI")[0]["argv"] == ["CI", "--keep-going"]
 
 
 def test_run_is_reached_inside_bao_base_where_its_directory_is_dot(bao_base):
@@ -31,7 +32,7 @@ def test_test_long_and_CI_share_one_new_timestamped_log(bao_base):
     assert re.fullmatch(r"CI-long-\d{8}-\d{6}\.log", log_name)
     assert bao_base.calls("test-long")[0]["argv"][1:3] == ["--log-file", f"tmp/{log_name}"]
     log = (bao_base.work / "tmp" / log_name).read_text()
-    assert log.index("output of run test --fuzz-seed 1\n") < log.index("output of run CI\n")
+    assert log.index("output of run test --fuzz-seed 1\n") < log.index("output of run CI --keep-going\n")
     assert "output of run CI" in result.stdout
     # the run's own messages are logged, to the console's standard error and to the log
     assert f"INFO  === CI-long logging to tmp/{log_name} ===" in result.stderr.splitlines()

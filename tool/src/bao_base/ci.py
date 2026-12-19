@@ -3,15 +3,22 @@
 Without an action named, a run covers every action the repository's own workflows use, which is what GitHub runs for
 it: all of bao-base's in bao-base, the one a project has copied in a project. The workflows are the repository's, in
 `.github/workflows` of the folder the command is typed in; the actions they name are bao-base's, in
-`$BAO_BASE_DIR/.github/actions`, which `run` sets.
+`$BAO_BASE_DIR/.github/actions`, which `run` sets. Every action is read before any step runs.
+
+A run stops at its first failing step, as GitHub does. With `--keep-going` it carries on past each failing step, and
+fails at the end: a run left going while no one watches ends with every failure in it. Ctrl-C stops a run either way.
 
 A run that stops part-way, at a failing step or at Ctrl-C, carries on with `--retry` from the step that stopped, or
-with `--skip` from the step after it. `tmp/.ci-state` records where it stopped, from before each step starts until
-every step of the run has passed.
+with `--skip` from the step after it; `--keep-going` combines with either. `tmp/.ci-state` records where it stopped,
+from before each step starts until every step of the run has passed. Once a step fails the record stays at it, so a
+run that kept going carries on from its first failure.
 
 Each step opens with a rule across the screen: a dash, the action's name and the step's place in it, then dashes to
 the screen's edge. The command follows on a line of its own. The step ends with a line saying whether it passed,
 failed or was interrupted, and how long it took. These print as a check's result does, at every verbosity.
+
+A run ends with a report: each step that failed or was interrupted, in run order, then the step `--retry` carries on
+from, then a summary line counting the steps that failed, passed, were interrupted and were not run.
 """
 
 import argparse
@@ -31,7 +38,10 @@ LOGGER = logging.getLogger(__name__)
 
 MARKER = "# ci-execute-next-line"
 
-RESUME = "Run 'yarn CI --retry' (or -r) to retry this step, or 'yarn CI --skip' (or -s) to skip it."
+RESUME = (
+    "Run 'yarn CI --retry' (or -r) to carry on from {step}, or 'yarn CI --skip' (or -s) to carry on from the step "
+    "after it."
+)
 
 # A workflow reaches an action through a `uses:` naming a folder in the repository. The other kind of `uses:` names a
 # published action (actions/checkout@v6), which has no local path.
@@ -61,6 +71,9 @@ def main(argv: list[str] | None = None) -> int:
         "-r", "--retry", action="store_true", help="carry on the stopped run from the step that stopped"
     )
     resume.add_argument("-s", "--skip", action="store_true", help="carry on the stopped run from the step after it")
+    parser.add_argument(
+        "-k", "--keep-going", action="store_true", help="carry on past each failing step; the run fails at the end"
+    )
     arguments = parser.parse_args(argv)
 
     actions_dir = Path(os.environ["BAO_BASE_DIR"]) / ".github" / "actions"
@@ -135,17 +148,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    # The file is removed at the end only when it records this run: the stopped run this one carries on, or a run
-    # that recorded a step of its own.
-    records_this_run = resuming
+    # Every action is read before any step runs, so a malformed action.yml stops the run before it has run anything.
+    # Each action the run reaches: its name, the workflows that use it, its steps, and the step it starts at.
+    reached: list[tuple[str, str, list[str], int]] = []
     skipped: list[str] = []
-    # the rule and the closing line of each step, beside the run's other messages
-    console = Console(stderr=True, theme=THEME, markup=False, highlight=False, soft_wrap=True)
     for action, workflows in actions.items():
         if resuming and action in completed:
             continue
-        LOGGER.info(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
-
         action_yml = actions_dir / action / "action.yml"
         if not action_yml.is_file():
             # The valid names are written down nowhere else: they are the folders that hold an action.yml.
@@ -191,10 +200,25 @@ def main(argv: list[str] | None = None) -> int:
                 start += 1
             else:
                 LOGGER.info(f"Retrying from {action} step {start + 1} of {len(steps)}: {steps[start]}")
+        reached.append((action, workflows, steps, start))
 
+    # The file is removed at the end only when it records this run: the stopped run this one carries on, or a run
+    # that recorded a step of its own.
+    records_this_run = resuming
+    # What the steps came to: a line for each step that failed or was interrupted, in run order, and the count passed.
+    failures: list[str] = []
+    passed = 0
+    interrupted = False
+    # the step the file records for a resume to carry on from, which the report names
+    resume_from = ""
+    # the rule and the closing line of each step, beside the run's other messages
+    console = Console(stderr=True, theme=THEME, markup=False, highlight=False, soft_wrap=True)
+    for action, workflows, steps, start in reached:
+        LOGGER.info(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
         for index in range(start, len(steps)):
             command = steps[index]
             step_name = f"{action} [{index + 1}/{len(steps)}]"
+            place = f"{action} step {index + 1}/{len(steps)}"
             # A rule cuts a title wider than the screen, so the command follows whole, on a line of its own.
             console.rule("- " + step_name, characters="-", style="info", align="left")
             LOGGER.info(f"+ {command}")
@@ -205,11 +229,14 @@ def main(argv: list[str] | None = None) -> int:
             # step returns here: Ctrl-C stops this process along with the step, and a machine that goes away runs
             # nothing more. With it goes the run it belongs to: the action argument (empty when the workflows chose
             # the actions), so carrying on resumes that run, and the actions finished, so a resume skips them by name.
-            state_file.parent.mkdir(parents=True, exist_ok=True)
-            state_file.write_text(
-                f"action {action_argument or ''}\nstopped {action} {index}\ncompleted {' '.join(completed)}\n"
-            )
-            records_this_run = True
+            # Once a step has failed the record stays at it, the first failure: every step before it passed.
+            if not failures:
+                state_file.parent.mkdir(parents=True, exist_ok=True)
+                state_file.write_text(
+                    f"action {action_argument or ''}\nstopped {action} {index}\ncompleted {' '.join(completed)}\n"
+                )
+                records_this_run = True
+                resume_from = place
             # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or an
             # environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
             # startup file a script shell reads.
@@ -225,22 +252,45 @@ def main(argv: list[str] | None = None) -> int:
                 step.wait()
                 took = time.monotonic() - started
                 console.print(f"{log.FAILED_MARK} {step_name} interrupted after {took:.1f} s", style="failed")
-                LOGGER.error(f"INTERRUPTED at {action} step {index + 1}/{len(steps)}: {command}\n{RESUME}")
-                return 130
+                failures.append(f"INTERRUPTED at {place}: {command}")
+                interrupted = True
+                break
             took = time.monotonic() - started
-            if status != 0:
+            if status == 0:
+                console.print(f"{log.PASSED_MARK} {step_name} passed in {took:.1f} s", style="passed")
+                passed += 1
+            else:
                 console.print(
                     f"{log.FAILED_MARK} {step_name} failed with exit status {status} in {took:.1f} s", style="failed"
                 )
-                LOGGER.error(f"FAILED at {action} step {index + 1}/{len(steps)}: {command}\n{RESUME}")
-                return 1
-            console.print(f"{log.PASSED_MARK} {step_name} passed in {took:.1f} s", style="passed")
+                failures.append(f"FAILED at {place}: {command} (exit status {status})")
+                if not arguments.keep_going:
+                    break
+        if interrupted or (failures and not arguments.keep_going):
+            break
         completed.append(action)
 
-    # A --debug run runs no step, so it finishes no run and leaves the file as it found it.
-    if not arguments.debug and records_this_run:
+    # A --debug run runs no step, so it finishes no run and leaves the file as it found it. A run with a step that
+    # failed or was interrupted leaves the file for --retry and --skip.
+    if not arguments.debug and records_this_run and not failures:
         state_file.unlink(missing_ok=True)
 
     if skipped:
         LOGGER.info("\n".join([f"=== commands not executed (add '{MARKER}' above to run) ===", *skipped]))
-    return 0
+
+    # Each step the run reached, counted by what it came to: passed shows at zero, the others only when they happened.
+    counts = {
+        "failed": len(failures) - int(interrupted),
+        "passed": passed,
+        "interrupted": int(interrupted),
+        "not run": sum(len(steps) - start for _, _, steps, start in reached) - passed - len(failures),
+    }
+    summary_line = "CI: " + ", ".join(
+        f"{count} {outcome}" for outcome, count in counts.items() if count > 0 or outcome == "passed"
+    )
+    if not failures:
+        LOGGER.info(summary_line)
+        return 0
+    LOGGER.error("\n".join([*failures, RESUME.format(step=resume_from), summary_line]))
+    # 130 is the shell's status for a run Ctrl-C stopped
+    return 130 if interrupted else 1
