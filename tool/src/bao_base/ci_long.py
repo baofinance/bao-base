@@ -32,7 +32,7 @@ def main():
     long_status = subprocess.run(
         [str(run), "test-long", "--log-file", str(log_file), *sys.argv[1:]], check=False
     ).returncode
-    ci_status = logged_run.run_logged([str(run), "CI", "--keep-going"], log_file)
+    ci_status = logged_run.run_logged([str(run), "CI", "--keep-going"], log_file, sys.stdout)
 
     verdict = f"CI-long: test-long exit {long_status}, CI exit {ci_status}"
     if long_status != 0 or ci_status != 0:

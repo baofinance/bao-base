@@ -19,27 +19,37 @@ order: the steps that failed, the step Ctrl-C stopped and the steps not reached.
 its action, name and command match a line of the record, so a step added or changed since the run runs again. With no
 run recorded, `--rerun` runs every step. `--keep-going` combines with it.
 
-Each step opens with a rule across the screen: a dash and the step's name, then dashes to the screen's edge. The
-command follows on a line of its own. The step ends with a line saying whether it passed, failed or was interrupted,
-and how long it took. These print as a check's result does, at every verbosity.
+Each level of a run has a rule of its own across the screen, so a reader scrolling back finds where each part begins
+and ends. An action opens with a double rule (`═`) naming its workflows and itself, and ends with one saying what its
+steps came to. A step opens with a rule of dashes naming it, and its command follows on a line of its own. The step ends
+with a line saying whether it passed, failed or was interrupted, and how long it took. These print as a check's result
+does, at every verbosity.
 
-A run ends with a report. Its first line says how the run ended, and lists the ids of the steps that failed. Then come
-each step that failed or was interrupted, in run order, the count of steps `--rerun` would run, and a summary line
+A step prints as it does when run on its own (`logged_run`): on a terminal it gets a pseudo-terminal. Its standard
+output and standard error reach this run's standard error, where the run's own messages go. Its whole output, as text,
+is kept in `tmp/ci/<action>/<step>.log`, replaced each time the step runs.
+
+A run with a failure ends with a report between heavy rules (`━`), so it does not read as more of the last step's
+output. Its first line says how the run ended, and lists the ids of the steps that failed. Then comes each action with
+a step that failed or was interrupted: its closing rule again, then each such step, with the last lines it printed and
+the file that holds them all. The count of steps `--rerun` would run follows the report, and then a summary line
 counting the steps that failed, passed, were interrupted and were not run.
 """
 
 import argparse
+import itertools
 import logging
 import os
 import re
-import subprocess
+import sys
 import time
 from pathlib import Path
 
 import yaml
 from rich.console import Console
+from rich.text import Text
 
-from bao_base import log, summary
+from bao_base import log, logged_run, summary
 from bao_base.checks import THEME
 
 LOGGER = logging.getLogger(__name__)
@@ -47,6 +57,9 @@ LOGGER = logging.getLogger(__name__)
 MARKER = "# ci-execute-next-line"
 
 RERUN = "Run 'yarn CI --rerun' (or -r) to run the {steps} that did not pass."
+
+# how many lines of a failed step's output the report quotes, from its last line that is not blank
+QUOTED_LINES = 10
 
 # A workflow reaches an action through a `uses:` naming a folder in the repository. The other kind of `uses:` names a
 # published action (actions/checkout@v6), which has no local path.
@@ -78,6 +91,13 @@ def key_of(action: str, step: tuple[str, str]) -> str:
 
 def steps_counted(count: int) -> str:
     return f"{count} step{'' if count == 1 else 's'}"
+
+
+def outcome(failed: int, passed: int, interrupted: int, not_run: int) -> str:
+    """What steps came to, as `1 failed, 3 passed, 9 not run`: passed shows at zero, the others only when they
+    happened."""
+    counts = {"failed": failed, "passed": passed, "interrupted": interrupted, "not run": not_run}
+    return ", ".join(f"{count} {name}" for name, count in counts.items() if count > 0 or name == "passed")
 
 
 @log.entry_point
@@ -262,18 +282,24 @@ def main(argv: list[str] | None = None) -> int:
     # The file is removed at the end only when it records this run: the run this one reruns, or a run that recorded a
     # step of its own.
     records_this_run = rerunning
-    # What the steps came to: for each step that failed or was interrupted, in run order, its id and its line in the
-    # report; and the count passed.
-    failures: list[tuple[str, str]] = []
+    # What the steps came to: for each step that failed or was interrupted, in run order, its action, its id, its
+    # heading in the report and the file holding its output; and the count passed.
+    failures: list[tuple[str, str, str, Path]] = []
     passed = 0
     interrupted = False
-    # the rule and the closing line of each step, beside the run's other messages
+    # each action's closing rule, which the report shows again for an action with a step that did not pass
+    closings: dict[str, Text] = {}
+    # the rules, the closing line of each step and the report, beside the run's other messages
     console = Console(stderr=True, theme=THEME, markup=False, highlight=False, soft_wrap=True)
     for action, workflows, steps, to_run in reached:
         # an action whose steps have all passed is not announced: a rerun runs nothing of it
         if not to_run:
             continue
-        LOGGER.info(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
+        console.rule(
+            f"═══ {workflows} -> {action}" if workflows else f"═══ {action}", characters="═", style="info", align="left"
+        )
+        first_failure = len(failures)
+        passed_before = passed
         for index in to_run:
             step_id, command = steps[index]
             step_name = name_of_step(action, index, steps)
@@ -288,22 +314,26 @@ def main(argv: list[str] | None = None) -> int:
             # machine that goes away runs nothing more. Either way the record lists no step that did not pass.
             write_record()
             records_this_run = True
-            # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or an
-            # environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
-            # startup file a script shell reads.
+            # The step's whole output, for the report to quote and name: each run of the step replaces it.
+            step_log = Path("tmp") / "ci" / action / f"{step_id}.log"
+            step_log.parent.mkdir(parents=True, exist_ok=True)
+            step_log.unlink(missing_ok=True)
             started = time.monotonic()
-            step = subprocess.Popen(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
-                env={name: value for name, value in os.environ.items() if name != "BASH_ENV"},
-            )
             try:
-                status = step.wait()
+                # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or
+                # an environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
+                # startup file a script shell reads.
+                status = logged_run.run_logged(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
+                    step_log,
+                    sys.stderr,
+                    env={name: value for name, value in os.environ.items() if name != "BASH_ENV"},
+                )
             except KeyboardInterrupt:
-                # Ctrl-C reaches the step too: the run stops once the step has ended.
-                step.wait()
+                # Ctrl-C reaches the step too, and the run stops once the step has ended.
                 took = time.monotonic() - started
                 console.print(f"{log.FAILED_MARK} {step_name} interrupted after {took:.1f} s", style="failed")
-                failures.append((step_id, f"INTERRUPTED at {step_name}: {command}"))
+                failures.append((action, step_id, f"{step_name}: {command} (interrupted)", step_log))
                 interrupted = True
                 break
             took = time.monotonic() - started
@@ -316,9 +346,22 @@ def main(argv: list[str] | None = None) -> int:
                 console.print(
                     f"{log.FAILED_MARK} {step_name} failed with exit status {status} in {took:.1f} s", style="failed"
                 )
-                failures.append((step_id, f"FAILED at {step_name}: {command} (exit status {status})"))
+                failures.append((action, step_id, f"{step_name}: {command} (exit status {status})", step_log))
                 if not arguments.keep_going:
                     break
+        # What the action's steps came to, counted as the summary line counts the run's. Only the action that ran last
+        # can hold the interrupted step.
+        action_failures = len(failures) - first_failure
+        action_passed = passed - passed_before
+        mark, style = (log.FAILED_MARK, "failed") if action_failures else (log.PASSED_MARK, "passed")
+        came_to = outcome(
+            action_failures - int(interrupted),
+            action_passed,
+            int(interrupted),
+            len(to_run) - action_passed - action_failures,
+        )
+        closings[action] = Text(f"═══ {mark} {action}: {came_to}", style=style)
+        console.rule(closings[action], characters="═", style=style, align="left")
         if interrupted or (failures and not arguments.keep_going):
             break
 
@@ -331,18 +374,8 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.info("\n".join([f"=== commands not executed (add '{MARKER}' above to run) ===", *skipped]))
 
     # the ids of the steps that failed, in run order: an interrupted step is the last of the failures, and did not fail
-    failed = [step_id for step_id, _ in failures[: len(failures) - int(interrupted)]]
-    # Each step the run was to pass, counted by what it came to: passed shows at zero, the others only when they
-    # happened.
-    counts = {
-        "failed": len(failed),
-        "passed": passed,
-        "interrupted": int(interrupted),
-        "not run": to_pass - passed - len(failures),
-    }
-    summary_line = "CI: " + ", ".join(
-        f"{count} {outcome}" for outcome, count in counts.items() if count > 0 or outcome == "passed"
-    )
+    failed = [step_id for _, step_id, _, _ in failures[: len(failures) - int(interrupted)]]
+    summary_line = "CI: " + outcome(len(failed), passed, int(interrupted), to_pass - passed - len(failures))
     if not failures:
         LOGGER.info(summary_line)
         return 0
@@ -351,14 +384,33 @@ def main(argv: list[str] | None = None) -> int:
     listed = f"{steps_counted(len(failed))} failed"
     ids = ", ".join(failed)
     if interrupted:
-        opening = f"Ctrl-C stopped the run at {failures[-1][0]}."
+        opening = f"Ctrl-C stopped the run at {failures[-1][1]}."
         if failed:
             opening += f" {listed} before it: {ids}"
     elif arguments.keep_going:
         opening = f"The run kept going past each failing step (--keep-going). {listed}: {ids}"
     else:
         opening = f"The run stopped at its first failing step; --keep-going (or -k) runs past it. {listed}: {ids}"
-    rerun = RERUN.format(steps=steps_counted(to_pass - passed))
-    LOGGER.error("\n".join([opening, *(line for _, line in failures), rerun, summary_line]))
+    console.rule(Text("━━━ CI report", style="failed"), characters="━", style="failed", align="left")
+    console.print(opening)
+    # Each action with a step that did not pass, under its closing rule again: each such step, with the last lines it
+    # printed, quoted as printed, and the file that holds them all. A step's failures are in run order, so an action's
+    # are together.
+    for action, failures_of_action in itertools.groupby(failures, key=lambda failure: failure[0]):
+        console.rule(closings[action], characters="═", style="failed", align="left")
+        for _, _, heading, step_log in failures_of_action:
+            console.print(f"--- {log.FAILED_MARK} {heading}", style="failed")
+            lines = step_log.read_text(encoding="utf-8").splitlines()
+            while lines and not lines[-1].strip():
+                lines.pop()
+            for line in lines[-QUOTED_LINES:]:
+                console.print(f"    │ {line}".rstrip(), style="failed.detail")
+            if lines:
+                console.print(f"    the whole output: {step_log}", style="failed.detail")
+            else:
+                console.print("    the step printed nothing", style="failed.detail")
+    console.rule(characters="━", style="failed")
+    console.print(RERUN.format(steps=steps_counted(to_pass - passed)))
+    LOGGER.error(summary_line)
     # 130 is the shell's status for a run Ctrl-C stopped
     return 130 if interrupted else 1

@@ -10,11 +10,14 @@ The expected names are read from the filesystem here rather than hardcoded, so a
 does not make this test stale.
 """
 
+import errno
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -271,19 +274,20 @@ def _record(base_dir):
 
 
 def _stub_yarn_that_blocks_on(directory, blocking_argument):
-    """A `yarn` on PATH that hangs when given `blocking_argument`, so a test can interrupt bao-CI
+    """A `yarn` on PATH that prints a line and then hangs when given `blocking_argument`, so a test can interrupt bao-CI
     while a step is genuinely mid-flight. It announces the start through a file rather than stdout
     because the test has to wait for that moment, and bao-CI's own pipes are read only on exit.
 
     No child process runs between the file appearing and the hang. A bash script waiting for a child
     when Ctrl-C arrives carries on if that child then exits normally, so a `touch` finishing as the
-    signal landed left the stub asleep for the full minute. The file is made by bash itself, and `exec`
+    signal landed left the stub asleep for the full minute. The line and the file are made by bash itself, and `exec`
     replaces the script with `sleep`, so Ctrl-C ends whichever of the two is running."""
     directory.mkdir(exist_ok=True)
     stub = directory / "yarn"
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f'if [[ "$1" == "{blocking_argument}" ]]; then\n'
+        '  echo "STUB-YARN-BLOCKS $1"\n'
         "  : >step-running\n"
         "  exec sleep 60\n"
         "fi\n"
@@ -371,7 +375,7 @@ def test_an_interrupt_says_which_step_it_stopped_at(tmp_path):
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
     result = interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
-    assert f"INTERRUPTED at {name} [2/2] blocks: yarn blocks" in result.stderr
+    assert f"--- ✗ {name} [2/2] blocks: yarn blocks (interrupted)" in result.stderr
 
 
 def test_an_interrupt_names_both_spellings_of_rerun(tmp_path):
@@ -410,7 +414,7 @@ def test_an_interrupt_before_any_step_starts_reports_nothing_to_resume(tmp_path)
     )
     os.killpg(process.pid, signal.SIGINT)
     _, stderr = process.communicate(timeout=30)
-    assert "INTERRUPTED" not in stderr
+    assert "CI report" not in stderr
 
 
 def test_a_successful_run_leaves_no_state_file(tmp_path, recording_stub):
@@ -478,7 +482,7 @@ def test_each_step_ends_with_a_line_saying_it_passed_and_how_long_it_took(tmp_pa
         assert lines[closing - 1] == STEP_OUTPUT, result.stderr
 
 
-def test_a_failed_step_ends_with_a_line_saying_so_before_how_to_resume(tmp_path, recording_stub):
+def test_a_failed_step_ends_with_a_line_saying_so_before_its_actions_closing_rule(tmp_path, recording_stub):
     name = _action_with_steps(tmp_path, TWO_STEPS)
     yarn = recording_stub("yarn", exit_code=3, stderr=f"{STEP_OUTPUT}\n")
 
@@ -490,10 +494,10 @@ def test_a_failed_step_ends_with_a_line_saying_so_before_how_to_resume(tmp_path,
     assert closing is not None, result.stderr
     assert re.fullmatch(rf"✗ {name} \[1/2\] one failed with exit status 3 in \d+\.\d s", lines[closing]), lines[closing]
     assert lines[closing - 1] == STEP_OUTPUT, result.stderr
-    assert lines[closing + 1].startswith("ERROR "), result.stderr
+    assert re.fullmatch(rf"═══ ✗ {name}: 1 failed, 0 passed, 1 not run ═+", lines[closing + 1]), result.stderr
 
 
-def test_an_interrupted_step_ends_with_a_line_saying_so_before_how_to_resume(tmp_path):
+def test_an_interrupted_step_ends_with_a_line_saying_so_before_its_actions_closing_rule(tmp_path):
     name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
     stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
 
@@ -503,7 +507,272 @@ def test_an_interrupted_step_ends_with_a_line_saying_so_before_how_to_resume(tmp
     closing = next((index for index, line in enumerate(lines) if line.startswith(f"✗ {name} [2/2] blocks ")), None)
     assert closing is not None, result.stderr
     assert re.fullmatch(rf"✗ {name} \[2/2\] blocks interrupted after \d+\.\d s", lines[closing]), lines[closing]
-    assert lines[closing + 1].startswith("ERROR "), result.stderr
+    assert re.fullmatch(rf"═══ ✗ {name}: 1 passed, 1 interrupted ═+", lines[closing + 1]), result.stderr
+
+
+# ── how each part of a run is set apart ───────────────────────────────────────────────────────────
+# A run left going is read once it has ended, and a step's output can run to thousands of lines. Each level of a run
+# has a rule of its own across the screen: `-` for a step, `═` for an action, and `━` for the report a run with a
+# failure ends with. So the report does not read as more of the last step's output, and a reader scrolling back finds
+# where each action begins and ends. The report quotes each failed step's last lines; the step's whole output is kept
+# in a file of its own.
+
+FIFTEEN_LINES = "".join(f"line {number}\n" for number in range(1, 16))
+ONE_STEP = "runs:\n  steps:\n    - run: |\n        # ci-execute-next-line\n        yarn thing\n      id: thing\n"
+# the width of the terminal a test gives bao-CI: not a width any terminal starts with
+TERMINAL_COLUMNS = 123
+
+
+def _report(result):
+    """The lines of the report a run with a failure ends with: those between its opening rule, `━━━ CI report`, and
+    its closing rule."""
+    lines = result.stderr.splitlines()
+    start = next(index for index, line in enumerate(lines) if re.fullmatch("━━━ CI report ━+", line))
+    end = next(index for index in range(start + 1, len(lines)) if re.fullmatch("━+", lines[index]))
+    return lines[start + 1 : end]
+
+
+def _a_failing_step_that_prints(base_dir, recording_stub, output):
+    """A run of one action, `an-action`, whose one step, `thing`, prints `output` and fails."""
+    name = _action_with_steps(base_dir, ONE_STEP)
+    return execute_ci_against(base_dir, name, stub_bin=recording_stub("yarn", exit_code=3, stderr=output).folder)
+
+
+def _quoted(result):
+    """The lines of its output the report quotes for a step, without the mark before each."""
+    return [line.removeprefix("    │").removeprefix(" ") for line in _report(result) if line.startswith("    │")]
+
+
+def _stub_yarn_reporting_its_terminal(directory):
+    """A `yarn` on PATH that prints whether its standard output and standard error are terminals, and the width of
+    the terminal when its standard output is one."""
+    directory.mkdir(exist_ok=True)
+    stub = directory / "yarn"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "print('stdout is a terminal:', os.isatty(1))\n"
+        "print('stderr is a terminal:', os.isatty(2))\n"
+        "if os.isatty(1):\n"
+        "    print('columns:', os.get_terminal_size(1).columns)\n"
+    )
+    stub.chmod(0o755)
+    return directory
+
+
+def _execute_ci_on_a_terminal(base_dir, *args, stub_bin, interrupt_once=None):
+    """bao-CI writing to a pseudo-terminal TERMINAL_COLUMNS wide, as it does when typed at a terminal: its exit status
+    and what the terminal received. With `interrupt_once`, a path: Ctrl-C reaches bao-CI's process group once a file is
+    there, as in `interrupt_ci_during_the_blocking_step`.
+
+    The terminal is read while bao-CI runs, as a terminal is: one left unread fills, and stops whatever writes to it."""
+    controller, terminal = os.openpty()
+    termios.tcsetwinsize(terminal, (24, TERMINAL_COLUMNS))
+    process = subprocess.Popen(
+        [str(CI), *args],
+        cwd=base_dir,
+        env={**os.environ, "BAO_BASE_DIR": str(base_dir), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"},
+        stdin=subprocess.DEVNULL,
+        stdout=terminal,
+        stderr=terminal,
+        start_new_session=True,
+    )
+    os.close(terminal)
+    received = bytearray()
+    deadline = time.monotonic() + 30
+    while True:
+        assert time.monotonic() < deadline, f"bao-CI had not finished after 30 s:\n{received.decode()}"
+        if interrupt_once is not None and interrupt_once.exists():
+            os.killpg(process.pid, signal.SIGINT)
+            interrupt_once = None
+        ready, _, _ = select.select([controller], [], [], 0.05)
+        if not ready:
+            continue
+        try:
+            data = os.read(controller, 65536)
+        except OSError as error:
+            # Linux ends a pseudo-terminal's output with EIO once every process that writes to it has closed it
+            assert error.errno == errno.EIO, error
+            break
+        if not data:
+            break
+        received += data
+    os.close(controller)
+    return process.wait(timeout=30), received.decode()
+
+
+def test_each_action_opens_with_a_double_rule_naming_its_workflow_and_itself(tmp_path):
+    _two_actions_from_workflows(tmp_path)
+    result = execute_ci_against(tmp_path, stub_bin=_stub_yarn_logging(tmp_path / "stub"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stderr.splitlines()
+    for workflow, action in (("CI-first.yml", "first"), ("CI-second.yml", "second")):
+        step = next(index for index, line in enumerate(lines) if line.startswith(f"- {action} [1/2] "))
+        assert re.fullmatch(rf"═══ {workflow} -> {action} ═+", lines[step - 1]), result.stderr
+
+
+def test_an_action_whose_steps_passed_ends_with_a_double_rule_saying_so(tmp_path):
+    _two_actions_from_workflows(tmp_path)
+    result = execute_ci_against(tmp_path, stub_bin=_stub_yarn_logging(tmp_path / "stub"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stderr.splitlines()
+    for action in ("first", "second"):
+        closing = next(index for index, line in enumerate(lines) if line.startswith(f"✓ {action} [2/2] "))
+        assert re.fullmatch(rf"═══ ✓ {action}: 2 passed ═+", lines[closing + 1]), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "last_step", "outcome"),
+    [(["-k"], "✓ first [2/2] ", "1 failed, 1 passed"), ([], "✗ first [1/2] ", "1 failed, 0 passed, 1 not run")],
+    ids=["kept-going", "stopped"],
+)
+def test_an_action_with_a_failed_step_ends_with_a_double_rule_counting_what_its_steps_came_to(
+    tmp_path, arguments, last_step, outcome
+):
+    # counted as the summary line counts the run: a run that stops in an action does not run the rest of its steps
+    _two_actions_from_workflows(tmp_path)
+    result = execute_ci_against(tmp_path, *arguments, stub_bin=_stub_yarn_logging(tmp_path / "stub", "first-one"))
+    lines = result.stderr.splitlines()
+    closing = next(index for index, line in enumerate(lines) if line.startswith(last_step))
+    assert re.fullmatch(rf"═══ ✗ first: {outcome} ═+", lines[closing + 1]), result.stderr
+
+
+def test_the_report_follows_the_last_actions_rule_between_heavy_rules_of_its_own(tmp_path):
+    # the hint and the summary line follow it
+    _two_actions_from_workflows(tmp_path)
+    result = execute_ci_against(tmp_path, "-k", stub_bin=_stub_yarn_logging(tmp_path / "stub", "first-two"))
+    lines = result.stderr.splitlines()
+    opening = next(index for index, line in enumerate(lines) if re.fullmatch("━━━ CI report ━+", line))
+    closing = next(index for index in range(opening + 1, len(lines)) if re.fullmatch("━+", lines[index]))
+    assert re.fullmatch("═══ ✓ second: 2 passed ═+", lines[opening - 1]), result.stderr
+    assert lines[closing + 1] == "Run 'yarn CI --rerun' (or -r) to run the 1 step that did not pass.", result.stderr
+    assert lines[-1] == "      CI: 1 failed, 3 passed", result.stderr
+
+
+def test_the_report_groups_each_failed_step_under_its_actions_rule(tmp_path):
+    _two_actions_from_workflows(tmp_path)
+    result = execute_ci_against(
+        tmp_path, "-k", stub_bin=_stub_yarn_logging(tmp_path / "stub", "first-two", "second-one")
+    )
+    headings = [re.sub(" ═+$", "", line) for line in _report(result) if line.startswith(("═══ ", "--- "))]
+    assert headings == [
+        "═══ ✗ first: 1 failed, 1 passed",
+        "--- ✗ first [2/2] first-two: yarn first-two (exit status 3)",
+        "═══ ✗ second: 1 failed, 1 passed",
+        "--- ✗ second [1/2] second-one: yarn second-one (exit status 3)",
+    ], result.stderr
+
+
+def test_the_report_quotes_the_last_ten_lines_of_a_failed_step(tmp_path, recording_stub):
+    result = _a_failing_step_that_prints(tmp_path, recording_stub, FIFTEEN_LINES)
+    assert _quoted(result) == [f"line {number}" for number in range(6, 16)], result.stderr
+
+
+def test_the_report_quotes_every_line_of_a_step_that_printed_fewer_up_to_its_last_that_is_not_blank(
+    tmp_path, recording_stub
+):
+    result = _a_failing_step_that_prints(tmp_path, recording_stub, "line 1\n\nline 3\n\n\n")
+    assert _quoted(result) == ["line 1", "", "line 3"], result.stderr
+
+
+def test_the_report_quotes_a_line_without_its_terminal_codes_and_a_rewritten_line_as_its_last_rewrite(
+    tmp_path, recording_stub
+):
+    # a coloured line, a progress line rewritten with carriage returns, and a line ended as a terminal ends it
+    output = "\x1b[1;31mred\x1b[0m text\nprogress 1\rprogress 2\rdone\nended by a terminal\r\n"
+    result = _a_failing_step_that_prints(tmp_path, recording_stub, output)
+    assert _quoted(result) == ["red text", "done", "ended by a terminal"], result.stderr
+
+
+def test_the_report_names_the_file_holding_a_failed_steps_whole_output(tmp_path, recording_stub):
+    result = _a_failing_step_that_prints(tmp_path, recording_stub, FIFTEEN_LINES)
+    assert "    the whole output: tmp/ci/an-action/thing.log" in _report(result), result.stderr
+
+
+def test_the_report_says_when_a_failed_step_printed_nothing(tmp_path, recording_stub):
+    result = _a_failing_step_that_prints(tmp_path, recording_stub, "")
+    report = _report(result)
+    assert "    the step printed nothing" in report, result.stderr
+    assert not [line for line in report if line.startswith(("    │", "    the whole output"))], result.stderr
+
+
+def test_the_report_quotes_the_last_lines_of_an_interrupted_step(tmp_path):
+    name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
+    stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
+    result = interrupt_ci_during_the_blocking_step(tmp_path, name, stub_bin=stub)
+    report = _report(result)
+    step = report.index(f"--- ✗ {name} [2/2] blocks: yarn blocks (interrupted)")
+    assert report[step + 1] == "    │ STUB-YARN-BLOCKS blocks", result.stderr
+
+
+def test_each_steps_whole_output_is_kept_in_a_file_of_its_own(tmp_path, recording_stub):
+    name = _action_with_steps(tmp_path, TWO_STEPS)
+    result = execute_ci_against(tmp_path, name, stub_bin=recording_stub("yarn", stderr=FIFTEEN_LINES).folder)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for step_id in ("one", "two"):
+        assert (tmp_path / "tmp" / "ci" / name / f"{step_id}.log").read_text() == FIFTEEN_LINES
+
+
+def test_a_step_run_again_replaces_its_file(tmp_path, recording_stub):
+    name = _action_with_steps(tmp_path, TWO_STEPS)
+    stub = recording_stub("yarn", stderr=FIFTEEN_LINES).folder
+    execute_ci_against(tmp_path, name, stub_bin=stub)
+    result = execute_ci_against(tmp_path, name, stub_bin=stub)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "tmp" / "ci" / name / "one.log").read_text() == FIFTEEN_LINES
+
+
+def test_a_steps_standard_output_and_error_reach_cis_standard_error_in_the_order_printed(tmp_path):
+    # one stream, as GitHub's log of a step is, beside bao-CI's own messages
+    stub = tmp_path / "stub" / "yarn"
+    stub.parent.mkdir()
+    stub.write_text("#!/usr/bin/env bash\necho 'out 1'\necho 'err 2' >&2\necho 'out 3'\n")
+    stub.chmod(0o755)
+    name = _action_with_steps(tmp_path, ONE_STEP)
+    result = execute_ci_against(tmp_path, name, stub_bin=stub.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+    assert "out 1\nerr 2\nout 3\n" in result.stderr
+
+
+def test_a_step_writes_to_a_terminal_when_ci_writes_to_one(tmp_path):
+    # so it prints its colours and progress lines, as it does run on its own
+    name = _action_with_steps(tmp_path, ONE_STEP)
+    status, received = _execute_ci_on_a_terminal(
+        tmp_path, name, stub_bin=_stub_yarn_reporting_its_terminal(tmp_path / "stub")
+    )
+    assert status == 0, received
+    assert "stdout is a terminal: True" in received
+    assert "stderr is a terminal: True" in received
+
+
+def test_a_step_writes_to_no_terminal_when_ci_writes_to_none(tmp_path):
+    # a run whose output goes to a file or a pipe gives its steps none either
+    name = _action_with_steps(tmp_path, ONE_STEP)
+    result = execute_ci_against(tmp_path, name, stub_bin=_stub_yarn_reporting_its_terminal(tmp_path / "stub"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stdout is a terminal: False" in result.stderr
+    assert "stderr is a terminal: False" in result.stderr
+
+
+def test_a_step_on_a_terminal_gets_the_width_of_cis_terminal(tmp_path):
+    name = _action_with_steps(tmp_path, ONE_STEP)
+    status, received = _execute_ci_on_a_terminal(
+        tmp_path, name, stub_bin=_stub_yarn_reporting_its_terminal(tmp_path / "stub")
+    )
+    assert status == 0, received
+    assert f"columns: {TERMINAL_COLUMNS}" in received
+
+
+def test_ctrl_c_on_a_terminal_stops_the_step_and_the_run(tmp_path):
+    # the step stays in bao-CI's process group, so Ctrl-C reaches both, with a pseudo-terminal between them as without
+    name = _action_with_steps(tmp_path, TWO_STEPS_THE_SECOND_BLOCKING)
+    stub = _stub_yarn_that_blocks_on(tmp_path / "stub", "blocks")
+    status, received = _execute_ci_on_a_terminal(
+        tmp_path, name, stub_bin=stub, interrupt_once=tmp_path / "step-running"
+    )
+    assert status == 130, received
+    assert f"{name} [2/2] blocks interrupted after" in received
 
 
 # ── which actions a run covers ────────────────────────────────────────────────────────────────────
@@ -1032,8 +1301,8 @@ def test_keep_going_lists_every_failed_step_in_run_order(tmp_path):
     _two_actions_from_workflows(tmp_path)
     stub = _stub_yarn_logging(tmp_path / "stub", "second-one", "first-two")
     result = execute_ci_against(tmp_path, "-k", stub_bin=stub)
-    first = result.stderr.index("FAILED at first [2/2] first-two: yarn first-two (exit status 3)")
-    second = result.stderr.index("FAILED at second [1/2] second-one: yarn second-one (exit status 3)")
+    first = result.stderr.index("--- ✗ first [2/2] first-two: yarn first-two (exit status 3)")
+    second = result.stderr.index("--- ✗ second [1/2] second-one: yarn second-one (exit status 3)")
     assert first < second, result.stderr
 
 
@@ -1109,8 +1378,8 @@ def test_an_interrupt_after_a_failure_reports_the_failure_and_the_interrupted_st
     stub = _stub_yarn_logging(tmp_path / "stub", "first-one", blocking_argument="second-one")
     result = interrupt_ci_during_the_blocking_step(tmp_path, "-k", stub_bin=stub)
     assert result.returncode == 130, result.stdout + result.stderr
-    failure = result.stderr.index("FAILED at first [1/2] first-one: yarn first-one (exit status 3)")
-    interrupt = result.stderr.index("INTERRUPTED at second [1/2] second-one: yarn second-one")
+    failure = result.stderr.index("--- ✗ first [1/2] first-one: yarn first-one (exit status 3)")
+    interrupt = result.stderr.index("--- ✗ second [1/2] second-one: yarn second-one (interrupted)")
     assert failure < interrupt, result.stderr
 
 
@@ -1139,13 +1408,6 @@ def test_an_action_that_cannot_be_read_stops_the_run_before_any_step(tmp_path):
 # Every message names a step one way: its action, its place in the action, and its id, as `test-foundry [10/13]
 # coverage`. A replayed step needs an id for that, and has one command. The report a run ends with opens by saying how
 # the run ended, and lists the steps that failed by id.
-
-
-def _report(result):
-    """The lines of the report a run ends with: those after its ERROR line, without their indent."""
-    lines = result.stderr.splitlines()
-    start = max(index for index, line in enumerate(lines) if line.startswith("ERROR "))
-    return [line.removeprefix("      ") for line in lines[start + 1 :]]
 
 
 def test_a_marked_step_without_an_id_is_rejected(tmp_path):

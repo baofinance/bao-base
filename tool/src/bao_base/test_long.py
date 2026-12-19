@@ -49,7 +49,9 @@ def main():
     failed = []
     for seed in [1, secrets.randbits(32), secrets.randbits(32)]:
         LOGGER.info(f"=== test-long --fuzz-seed {seed}, {fuzz_runs} fuzz runs ===")
-        status = logged_run.run_logged([str(run), "test", "--fuzz-seed", str(seed), *forge_args], log_file, env)
+        status = logged_run.run_logged(
+            [str(run), "test", "--fuzz-seed", str(seed), *forge_args], log_file, sys.stdout, env
+        )
         if status != 0:
             failed.append(str(seed))
 
