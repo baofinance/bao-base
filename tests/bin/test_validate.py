@@ -9,9 +9,9 @@ folder with no node_modules of its own would download it. A stub `npx` first on 
 the report the test gives it, and exits with the status the test gives it. By default it prints the report
 upgrades-core gives for a project with no upgradeable contracts, and succeeds.
 
-validate reports every check after the ignore file and the build, in one report: a check's line, `✓ <check>` or
-`✗ <check>`, and under a failed one, its reason and each problem, `    * <problem>`. The tests read the report as
-wide as its lines run, so none is wrapped.
+validate reports every check after the build, in one report: a check's line, `✓ <check>` or `✗ <check>`, and under a
+failed one, each problem, `    * <file>:<line>: <problem>, see <explanation>`, the explanation being the file that
+explains the check. The tests read the report as wide as its lines run, so none is wrapped.
 """
 
 import json
@@ -162,7 +162,7 @@ def test_forge_is_named_before_the_build(tmp_path, recording_stub):
     assert lines[started - 1] == "INFO  forge 1.10.1", result.stderr
 
 
-def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):
+def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path, see):
     # imports run one way: validate fails a project whose script/ imports from its test/ folder, naming the import
     files = {
         "foundry.toml": '[profile.default]\nremappings = ["@project-test/=test/"]\n',
@@ -179,11 +179,12 @@ def test_validate_refuses_a_script_that_imports_from_a_test_folder(tmp_path):
     assert "✗ src/ and script/ import nothing from a test/ folder" in lines, result.stdout + result.stderr
     assert (
         '    * script/Uses.sol:4: imports "@project-test/Helper.sol", which is test/Helper.sol, in a test/ folder'
+        + see(tmp_path / "project", "import-direction")
         in lines
     ), result.stdout + result.stderr
 
 
-def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path):
+def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path, see):
     # a reinitializer runs once, for whoever calls it first: validate fails one with no access check, naming it
     files = {
         "src/Reinitializable.sol": _solidity(
@@ -203,12 +204,14 @@ def test_validate_refuses_a_reinitializer_with_no_access_check(tmp_path):
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "✗ every reinitializer in src/ carries an access check" in lines, result.stdout + result.stderr
-    assert "    * src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check" in lines, (
-        result.stdout + result.stderr
-    )
+    assert (
+        "    * src/Reinitializable.sol:10: initializeAgain is a reinitializer with no access check"
+        + see(tmp_path / "project", "reinitializer-access")
+        in lines
+    ), result.stdout + result.stderr
 
 
-def test_validate_refuses_two_roles_on_one_bit(tmp_path):
+def test_validate_refuses_two_roles_on_one_bit(tmp_path, see):
     # granting one role grants every role on its bit: validate fails a contract in src/ whose roles share one, naming
     # the roles and the bit
     files = {
@@ -227,7 +230,11 @@ def test_validate_refuses_two_roles_on_one_bit(tmp_path):
     assert "✗ no two roles in a contract in src/ share a bit, and each keeps its bit in later versions" in lines, (
         result.stdout + result.stderr
     )
-    assert "    * src/Shared.sol:Shared: FIRST_ROLE and SECOND_ROLE share bit 0" in lines, result.stdout + result.stderr
+    assert (
+        "    * src/Shared.sol:4: Shared: FIRST_ROLE and SECOND_ROLE share bit 0"
+        + see(tmp_path / "project", "role-bits")
+        in lines
+    ), result.stdout + result.stderr
 
 
 # A script that asks a contract through ERC165Checker. The check knows OpenZeppelin's library by its name, which the
@@ -252,15 +259,17 @@ SCRIPT_ASKS_THROUGH_ERC165_CHECKER = {
 }
 
 
-def test_validate_refuses_a_script_that_asks_through_erc165_checker(tmp_path):
+def test_validate_refuses_a_script_that_asks_through_erc165_checker(tmp_path, see):
     # ERC165Checker answers false for a call that fails, and a script's guard decides a batch on the answer: validate
     # fails a script that asks through it, naming it
     result = _validate(tmp_path, tmp_path / "stub", SCRIPT_ASKS_THROUGH_ERC165_CHECKER)
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "    * script/Asker.sol:Asker: asks through ERC165Checker, which answers false for a call that fails" in (
-        lines
+    assert (
+        "    * script/Asker.sol:8: Asker: asks through ERC165Checker, which answers false for a call that fails"
+        + see(tmp_path / "project", "supports-interface")
+        in lines
     ), result.stdout + result.stderr
 
 
@@ -298,7 +307,7 @@ SILENT_ON_AN_INTERFACE_ASKED_FOR = {
 }
 
 
-def test_validate_refuses_a_contract_that_answers_false_for_an_interface_a_caller_asks_for(tmp_path):
+def test_validate_refuses_a_contract_that_answers_false_for_an_interface_a_caller_asks_for(tmp_path, see):
     # a caller that asks a contract for an interface by its id refuses one that has it and answers false: validate
     # fails the contract, naming the caller
     result = _validate(tmp_path, tmp_path / "stub", SILENT_ON_AN_INTERFACE_ASKED_FOR)
@@ -309,8 +318,8 @@ def test_validate_refuses_a_contract_that_answers_false_for_an_interface_a_calle
         lines
     ), result.stdout + result.stderr
     assert (
-        "    * src/Silent.sol:Silent: answers false for IAsked, which it inherits, asked for by its id in "
-        "src/Asker.sol:Asker"
+        "    * src/Silent.sol:6: Silent: answers false for IAsked, which it inherits, asked for by its id in "
+        "src/Asker.sol:Asker" + see(tmp_path / "project", "supports-interface")
     ) in lines, result.stdout + result.stderr
 
 
@@ -332,14 +341,18 @@ def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):
     ]
 
 
-def test_validate_reports_a_failing_upgrades_core_with_the_checks_after_it(tmp_path):
+def test_validate_reports_a_failing_upgrades_core_with_the_checks_after_it(tmp_path, see):
     # upgrades-core is one check of the report: it fails there, naming its kept report, and the checks after it run
     result = _validate(tmp_path, tmp_path / "stub", status=1)
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "✗ OpenZeppelin upgrades-core validates each upgradeable contract" in lines, result.stdout + result.stderr
-    assert "    * upgrades-core exited 1; its report is out/_validate/oz-validate.txt" in lines, result.stdout
+    assert (
+        "    * upgrades-core exited 1; its report is out/_validate/oz-validate.txt"
+        + see(tmp_path / "project", "upgrades-core")
+        in lines
+    ), result.stdout
     assert "✓ no import is relative" in lines, result.stdout + result.stderr
 
 
@@ -359,22 +372,25 @@ def test_validate_reports_every_failing_check_in_one_run(tmp_path):
     assert re.search(r"^      2 of \d+ checks failed$", result.stderr, re.MULTILINE), result.stderr
 
 
-def test_validate_refuses_root_storage_in_src(tmp_path):
+def test_validate_names_a_root_variable_at_its_declaration(tmp_path, see):
     # a production implementation keeps its storage in namespaces: a contract in src/ that upgrades-core reports, with
-    # a variable at the root, fails with the variable named
+    # a variable at the root, fails, named at the variable's declaration
     files = {"src/Rooted.sol": _solidity("contract Rooted {\n    uint256 public total;\n}\n")}
 
     result = _validate(tmp_path, tmp_path / "stub", files, report=_report_passing("src/Rooted.sol:Rooted"))
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "    * Root storage in src/Rooted.sol:Rooted:" in lines, result.stdout + result.stderr
-    assert "      - total slot 0 offset 0" in lines, result.stdout + result.stderr
+    assert (
+        "    * src/Rooted.sol:5: total is a root variable of Rooted: slot 0, offset 0"
+        + see(tmp_path / "project", "root-storage")
+        in lines
+    ), result.stdout + result.stderr
 
 
-def test_validate_refuses_a_constructor_that_writes_storage(tmp_path):
+def test_validate_names_a_constructor_write_at_the_constructor(tmp_path, see):
     # a proxy never runs its implementation's constructor: a contract in src/ that inherits nothing may write nothing
-    # there
+    # there, and fails, named at its constructor
     files = {
         "src/Writes.sol": _solidity(
             "contract Writes {\n"
@@ -391,36 +407,41 @@ def test_validate_refuses_a_constructor_that_writes_storage(tmp_path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert (
-        "    * Constructor performs 1 SSTORE(s) in src/Writes.sol:Writes"
-        " (does not inherit Initializable, so must write no storage)" in result.stdout.splitlines()
+        "    * src/Writes.sol:5: the constructor of Writes performs 1 SSTORE(s); a contract that does not inherit "
+        "Initializable writes no storage"
+        + see(tmp_path / "project", "constructor-writes")
+        in result.stdout.splitlines()
     ), result.stdout + result.stderr
 
 
-def test_validate_refuses_a_file_not_named_after_its_contract(tmp_path):
-    # a file in src/ is named after the first contract or library it declares
+def test_validate_names_a_misnamed_file_at_its_contract_line(tmp_path, see):
+    # a file in src/ is named after the first contract or library it declares, and one that is not fails, named at
+    # that declaration
     files = {"src/Misnamed.sol": _solidity("contract Other {}\n")}
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "    * src/Misnamed.sol: filename 'Misnamed' does not match 'Other'" in result.stdout.splitlines(), (
-        result.stdout + result.stderr
-    )
+    assert (
+        "    * src/Misnamed.sol:4: filename 'Misnamed' does not match 'Other'" + see(tmp_path / "project", "naming")
+        in result.stdout.splitlines()
+    ), result.stdout + result.stderr
 
 
-def test_validate_refuses_a_bare_import(tmp_path):
+def test_validate_refuses_a_bare_import(tmp_path, see):
     # a bare src/ path gives a type a second identity when another repository compiles the file
     files = {"script/Uses.sol": _solidity('import {Plain} from "src/Plain.sol";\n\ncontract Uses is Plain {}\n')}
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert '    * script/Uses.sol:4: import {Plain} from "src/Plain.sol";' in result.stdout.splitlines(), (
-        result.stdout + result.stderr
-    )
+    assert (
+        '    * script/Uses.sol:4: import {Plain} from "src/Plain.sol";' + see(tmp_path / "project", "bare-imports")
+        in result.stdout.splitlines()
+    ), result.stdout + result.stderr
 
 
-def test_validate_refuses_a_relative_import(tmp_path):
+def test_validate_refuses_a_relative_import(tmp_path, see):
     # an import names its file through a remapped prefix, never relative to the importing file
     files = {"script/Uses.sol": _solidity('import {Plain} from "../src/Plain.sol";\n\ncontract Uses is Plain {}\n')}
 
@@ -429,10 +450,14 @@ def test_validate_refuses_a_relative_import(tmp_path):
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "✗ no import is relative" in lines, result.stdout + result.stderr
-    assert '    * script/Uses.sol:4: import {Plain} from "../src/Plain.sol";' in lines, result.stdout + result.stderr
+    assert (
+        '    * script/Uses.sol:4: import {Plain} from "../src/Plain.sol";'
+        + see(tmp_path / "project", "relative-imports")
+        in lines
+    ), result.stdout + result.stderr
 
 
-def test_validate_refuses_vm_setenv_in_a_test(tmp_path):
+def test_validate_refuses_vm_setenv_in_a_test(tmp_path, see):
     # vm.setEnv changes the variable for every test running at the time
     files = {
         "test/SetsAVariable.t.sol": _solidity(
@@ -445,35 +470,56 @@ def test_validate_refuses_vm_setenv_in_a_test(tmp_path):
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "✗ no test calls vm.setEnv" in lines, result.stdout + result.stderr
-    assert '    * test/SetsAVariable.t.sol:6: vm.setEnv("NAME", "value");' in lines, result.stdout + result.stderr
+    assert (
+        '    * test/SetsAVariable.t.sol:6: vm.setEnv("NAME", "value");' + see(tmp_path / "project", "test-setenv")
+        in lines
+    ), result.stdout + result.stderr
 
 
-def test_validate_refuses_an_unknown_check_in_its_ignore_file(tmp_path):
-    # an ignore file validate cannot read stops it before the build
-    files = {".validate-ignore": "nonsense src/Plain.sol\n"}
+def test_validate_exempts_a_problem_by_a_directive(tmp_path):
+    # a directive on the line before a problem's takes that line out of the check it names, which then passes
+    files = {
+        "src/Misnamed.sol": _solidity(
+            "// bao-validate-disable-next-line naming the file keeps the name it was deployed from\ncontract Other {}\n"
+        )
+    }
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
-    lines = result.stderr.splitlines()
+    lines = result.stdout.splitlines()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✓ each file in src/ is named after the first contract or library it declares" in lines, result.stdout
+    assert "✓ each bao-validate directive can be read, and exempts a problem of each check it names" in lines
+
+
+def test_validate_reports_a_directive_that_exempts_nothing(tmp_path, see):
+    # a directive with no problem to exempt would hide the next problem written on its line: validate fails it, named
+    # at the directive
+    files = {
+        "src/Named.sol": _solidity(
+            "// bao-validate-disable-next-line naming the file keeps the name it was deployed from\ncontract Named {}\n"
+        )
+    }
+
+    result = _validate(tmp_path, tmp_path / "stub", files)
+
+    lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    # one error record: what is wrong, then each line of the file that says so; `run`'s own lines follow it
-    message = lines.index("      .validate-ignore has errors: fix them before continuing")
-    assert lines[message - 1].startswith("ERROR "), result.stderr
-    assert lines[message + 1] == (
-        "      .validate-ignore:1: unknown check 'nonsense' (valid: naming pragma storage upgrades bare-imports"
-        " relative-imports test-setenv broadcast-scope supports-interface)"
+    assert "✗ each bao-validate directive can be read, and exempts a problem of each check it names" in lines
+    assert (
+        "    * src/Named.sol:4: the directive exempts no problem of naming on line 5"
+        + see(tmp_path / "project", "validate-directives")
+        in lines
     ), result.stdout + result.stderr
-    assert not (tmp_path / "project" / "out" / "_validate").exists()
 
 
-def test_validate_refuses_a_stale_ignore_entry(tmp_path):
-    # an exemption for a file that passes its check is stale, and fails, so the ignore file holds no dead entry
+def test_validate_refuses_a_validate_ignore_file(tmp_path):
+    # directives in the source exempt a line: an ignore file left in a project stops validate before the build, named,
+    # so its exemptions do not end without a word
     files = {".validate-ignore": "naming src/Plain.sol\n"}
 
     result = _validate(tmp_path, tmp_path / "stub", files)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert (
-        '    * stale .validate-ignore entry: naming "src/Plain.sol" — check passes, remove from .validate-ignore'
-        in result.stdout.splitlines()
-    ), result.stdout + result.stderr
+    assert ".validate-ignore is not read: write each of its entries as a directive" in result.stderr, result.stderr
+    assert not (tmp_path / "project" / "out" / "_validate").exists()

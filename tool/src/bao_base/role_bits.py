@@ -27,7 +27,11 @@ whose source path starts with the scope:
    later one, a role since removed included. A predecessor that is not one concrete contract in the scope, or a chain
    of predecessors that returns to a contract, is a problem.
 
-`check` gives the check validate runs with its others, and `main` reports it alone.
+A problem about a contract's roles together (two on one bit, a version that moves one) is named at the contract's
+declaration; a role held in storage, or one the check cannot resolve, at the role's declaration; an unnamed bit, where it
+is used. A `bao-validate` directive naming `role-bits` exempts that line.
+
+`check` gives the check validate runs with its others, and `main` reports it alone, with the directives read.
 """
 
 from __future__ import annotations
@@ -37,19 +41,18 @@ import logging
 import operator
 import re
 import sys
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from bao_base import log, storage_successor, upgrade_references
-from bao_base.checks import Check, report
+from bao_base.checks import Check, Problem, report
+from bao_base.solidity_source import Node, SourceTree, walk
+from bao_base.validate_directives import CheckId, exempt
 
 LOGGER = logging.getLogger(__name__)
-
-# A syntax tree's node, as solc writes it in a build-info.
-Node = dict[str, Any]
 
 # A role's name, and the name of one of BaoRoles_v2's role bits.
 _ROLE = re.compile(r"_ROLE$")
@@ -94,19 +97,6 @@ class _Role:
         return self.name.lstrip("_")
 
 
-def _walk(root: object) -> Iterator[Node]:
-    """Every node of the syntax tree under `root`, `root` included, walked without recursion: a tree can be deeper than
-    Python's stack."""
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, list):
-            pending.extend(node)
-        elif isinstance(node, dict):
-            yield node
-            pending.extend(value for value in node.values() if isinstance(value, (dict, list)))
-
-
 def _constructor(contract: Node) -> Node | None:
     """The constructor `contract` declares, or None for a contract that declares none."""
     return next(
@@ -134,34 +124,13 @@ def _listed(items: Iterable[str]) -> str:
     return listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
 
 
-class _Tree:
-    """The syntax trees of one build-info: each node by its id, each source's path by the index solc gives it, and
-    each source's text. For each contract read, what its code names that the check reads, kept as `named_in` gives it."""
+class _Tree(SourceTree):
+    """The syntax trees of one build-info, and for each contract read, what its code names that the check reads, kept
+    as `named_in` gives it."""
 
     def __init__(self, build_info: dict[str, Any]) -> None:
-        self.nodes: dict[int, Node] = {}
-        self.paths: dict[int, str] = {}
-        for path, source in build_info["output"]["sources"].items():
-            self.paths[source["id"]] = path
-            for node in _walk(source["ast"]):
-                if "id" in node and "nodeType" in node:
-                    self.nodes[node["id"]] = node
-        self.texts = {
-            path: source["content"].encode("utf-8") for path, source in build_info["input"]["sources"].items()
-        }
+        super().__init__(build_info)
         self._named: dict[int, tuple[list[Node], list[Node]]] = {}
-
-    def text(self, node: Node) -> str:
-        """The source text of `node`."""
-        start, length, source = (int(part) for part in node["src"].split(":"))
-        return self.texts[self.paths[source]][start : start + length].decode("utf-8")
-
-    def where(self, node: Node) -> str:
-        """Where `node` starts: its source's path, and the number of the line."""
-        start, _length, source = (int(part) for part in node["src"].split(":"))
-        path = self.paths[source]
-        line = self.texts[path].count(b"\n", 0, start) + 1
-        return f"{path}:{line}"
 
     def fixed(self, declaration: Node) -> bool:
         """Whether the variable `declaration` is fixed when its contract is constructed: a constant, an immutable, or a
@@ -187,15 +156,15 @@ class _Tree:
         if contract["id"] not in self._named:
             in_role_values = {
                 inner.get("id")
-                for declaration in _walk(contract)
+                for declaration in walk(contract)
                 if declaration.get("nodeType") == "VariableDeclaration"
                 and _ROLE.search(declaration["name"])
                 and declaration.get("value") is not None
-                for inner in _walk(declaration["value"])
+                for inner in walk(declaration["value"])
             }
             outside_roles = []
             unnamed_bits = []
-            for reference in _walk(contract):
+            for reference in walk(contract):
                 declaration = self.variable(reference)
                 if declaration is None:
                     continue
@@ -256,7 +225,7 @@ class _Contract:
             right, right_given_by = self.value(expression["rightExpression"])
             return _OPERATIONS[expression["operator"]](left, right) % _WORD, left_given_by or right_given_by
         raise _Unresolved(
-            f"has a value the check cannot evaluate: {self.tree.text(expression)}, at {self.tree.where(expression)}"
+            f"has a value the check cannot evaluate: {self.tree.text(expression)}, at {self.tree.location(expression)}"
         )
 
     def declared(self, declaration: Node) -> tuple[int, str | None]:
@@ -268,7 +237,7 @@ class _Contract:
             constructor = _constructor(owner)
             assigned = [
                 node["rightHandSide"]
-                for node in _walk(constructor["body"] if constructor is not None else [])
+                for node in walk(constructor["body"] if constructor is not None else [])
                 if node.get("nodeType") == "Assignment"
                 and node["leftHandSide"].get("referencedDeclaration") == declaration["id"]
             ]
@@ -288,9 +257,10 @@ class _Contract:
         return number, given_by or giver
 
 
-def _read(tree: _Tree, node: Node, label: str) -> tuple[list[_Role], list[str]]:
-    """The roles of the concrete contract `node`, said as `label`, and the problems of their declarations: a role held
-    in storage, a value that cannot be resolved, a bit without a role name."""
+def _read(tree: _Tree, node: Node) -> tuple[list[_Role], list[Problem]]:
+    """The roles of the concrete contract `node`, and the problems of their declarations: a role held in storage or a
+    value that cannot be resolved, each at the role's declaration, and a bit without a role name, where it is used."""
+    name = node["name"]
     contract = _Contract(tree, node)
     declarations: dict[int, tuple[Node, str]] = {}
     unnamed_bits: list[Node] = []
@@ -312,32 +282,37 @@ def _read(tree: _Tree, node: Node, label: str) -> tuple[list[_Role], list[str]]:
     for declaration, origin in declarations.values():
         if declaration["mutability"] == "mutable":
             problems.append(
-                f"{label}: {declaration['name']} is a storage variable; a role is a constant or an immutable"
+                Problem(
+                    tree.location(declaration),
+                    f"{name}: {declaration['name']} is a storage variable; a role is a constant or an immutable",
+                )
             )
             continue
         try:
             value, given_by = contract.declared(declaration)
         except _Unresolved as unresolved:
-            problems.append(f"{label}: {declaration['name']} {unresolved}")
+            problems.append(Problem(tree.location(declaration), f"{name}: {declaration['name']} {unresolved}"))
             continue
         roles.append(_Role(declaration["name"], f"{origin}, given by {given_by}" if given_by else origin, value))
     problems.extend(
-        f"{label}: {tree.text(bit)} is used without a role name, at {tree.where(bit)}" for bit in unnamed_bits
+        Problem(tree.location(bit), f"{name}: {tree.text(bit)} is used without a role name") for bit in unnamed_bits
     )
     return roles, problems
 
 
-def _problem(label: str, headline: str, roles: Iterable[_Role]) -> str:
-    """A problem of `label`'s roles: `headline`, then a line for each of `roles`, by value and then by name."""
+def _problem(name: str, headline: str, roles: Iterable[_Role]) -> str:
+    """A problem of the roles of the contract `name`: `headline`, then a line for each of `roles`, by value and then by
+    name."""
     lines = [
         f"  {role.name}: {_shown(role.value)}, {role.origin}"
         for role in sorted(roles, key=lambda role: (role.value, role.name))
     ]
-    return "\n".join([f"{label}: {headline}", *lines])
+    return "\n".join([f"{name}: {headline}", *lines])
 
 
-def _bit_problems(label: str, roles: list[_Role]) -> list[str]:
-    """The problems of `label`'s roles' values: a role that is not one bit, one role on two bits, two roles on one."""
+def _bit_problems(contract: str, roles: list[_Role]) -> list[str]:
+    """The problems of the values of the roles of the contract named `contract`: a role that is not one bit, one role on
+    two bits, two roles on one."""
     problems = []
     by_role: dict[str, list[_Role]] = {}
     for role in roles:
@@ -348,11 +323,13 @@ def _bit_problems(label: str, roles: list[_Role]) -> list[str]:
             if not _is_one_bit(value):
                 problems.append(
                     _problem(
-                        label, f"{name} is {value:#b}, not one bit", [role for role in declared if role.value == value]
+                        contract,
+                        f"{name} is {value:#b}, not one bit",
+                        [role for role in declared if role.value == value],
                     )
                 )
         if len(values) > 1:
-            problems.append(_problem(label, f"{name} has {_listed(_shown(value) for value in values)}", declared))
+            problems.append(_problem(contract, f"{name} has {_listed(_shown(value) for value in values)}", declared))
     by_bit: dict[int, dict[str, list[_Role]]] = {}
     for role in roles:
         if _is_one_bit(role.value):
@@ -360,7 +337,7 @@ def _bit_problems(label: str, roles: list[_Role]) -> list[str]:
     for value, names in sorted(by_bit.items()):
         if len(names) > 1:
             shared = [role for declared in names.values() for role in declared]
-            problems.append(_problem(label, f"{_listed(sorted(names))} share {_shown(value)}", shared))
+            problems.append(_problem(contract, f"{_listed(sorted(names))} share {_shown(value)}", shared))
     return problems
 
 
@@ -380,8 +357,9 @@ def _version_problems(
     predecessors: Mapping[str, str],
     scope: str,
 ) -> list[str]:
-    """The problems of `label`'s roles against those of its predecessors, which `predecessors` names. `roles` gives
-    each concrete contract's roles, and `labels` each concrete contract's label by its name."""
+    """The problems of `label`'s roles against those of its predecessors, which `predecessors` names, each said of the
+    contract by its name. `roles` gives each concrete contract's roles, and `labels` each concrete contract's label by
+    its name."""
     name = label.rsplit(":", 1)[1]
     problems = []
     earlier: list[str] = []
@@ -389,7 +367,7 @@ def _version_problems(
     while current in predecessors:
         current = predecessors[current]
         if current == name or current in earlier:
-            problems.append(f"{label}: its predecessors return to {current}: {', '.join([name, *earlier, current])}")
+            problems.append(f"{name}: its predecessors return to {current}: {', '.join([name, *earlier, current])}")
             break
         earlier.append(current)
     own = _bits(roles[label])
@@ -398,7 +376,7 @@ def _version_problems(
         matches = labels.get(predecessor, [])
         if len(matches) != 1:
             problems.append(
-                f"{label}: its predecessor {predecessor} matches {len(matches)} concrete contracts in {scope}; the "
+                f"{name}: its predecessor {predecessor} matches {len(matches)} concrete contracts in {scope}; the "
                 "check needs one"
             )
             continue
@@ -406,15 +384,13 @@ def _version_problems(
         for role, bits in own.items():
             if role in theirs and theirs[role] != bits:
                 problems.append(
-                    f"{label}: {role} is {_listed(_shown(bit) for bit in sorted(bits))}; {predecessor} has it at "
+                    f"{name}: {role} is {_listed(_shown(bit) for bit in sorted(bits))}; {predecessor} has it at "
                     f"{_listed(_shown(bit) for bit in sorted(theirs[role]))}"
                 )
             for bit in sorted(bits):
                 holders = sorted(other for other, their_bits in theirs.items() if bit in their_bits)
                 if holders and role not in holders:
-                    problems.append(
-                        f"{label}: {role} takes {_shown(bit)}, which {predecessor} gives {_listed(holders)}"
-                    )
+                    problems.append(f"{name}: {role} takes {_shown(bit)}, which {predecessor} gives {_listed(holders)}")
         compared.append(predecessor)
     if own and compared and not problems:
         LOGGER.log(log.INFO1, f"{label}: its roles keep the bits of {_listed(compared)}")
@@ -423,7 +399,8 @@ def _version_problems(
 
 def check(build_infos: list[dict[str, Any]], predecessors: Mapping[str, str], scope: str) -> Check:
     """The check of each concrete contract in `build_infos` whose source path starts with `scope`, with each contract's
-    predecessor by name from `predecessors`. A contract that passes is said at INFO1."""
+    predecessor by name from `predecessors`. A contract that passes is said at INFO1, by its label,
+    `<source>:<Name>`."""
     read: dict[str, tuple[_Tree, Node]] = {}
     for build_info in build_infos:
         tree = _Tree(build_info)
@@ -434,10 +411,10 @@ def check(build_infos: list[dict[str, Any]], predecessors: Mapping[str, str], sc
             if label.startswith(scope):
                 read.setdefault(label, (tree, node))
     roles: dict[str, list[_Role]] = {}
-    problems: list[str] = []
+    problems: list[Problem] = []
     for label, (tree, node) in sorted(read.items()):
-        roles[label], found = _read(tree, node, label)
-        found.extend(_bit_problems(label, roles[label]))
+        roles[label], found = _read(tree, node)
+        found.extend(Problem(tree.location(node), text) for text in _bit_problems(node["name"], roles[label]))
         if roles[label] and not found:
             named = sorted({(role.value, role.role) for role in roles[label]})
             LOGGER.log(
@@ -448,26 +425,21 @@ def check(build_infos: list[dict[str, Any]], predecessors: Mapping[str, str], sc
     labels: dict[str, list[str]] = {}
     for label in roles:
         labels.setdefault(label.rsplit(":", 1)[1], []).append(label)
-    for label in roles:
-        problems.extend(_version_problems(label, roles, labels, predecessors, scope))
+    for label, (tree, node) in sorted(read.items()):
+        problems.extend(
+            Problem(tree.location(node), text) for text in _version_problems(label, roles, labels, predecessors, scope)
+        )
     return Check(
         name=f"no two roles in a contract in {scope} share a bit, and each keeps its bit in later versions",
-        why=(
-            "a role is one bit of the roles an account holds, so two roles on one bit are one role, and a proxy keeps "
-            "each account's bits through an upgrade"
-        ),
-        cost=(
-            "granting one role grants another, or an upgrade gives the holders of a bit another role; give each "
-            "`*_ROLE` a bit of its own, and keep it in every later version"
-        ),
         problems=problems,
+        id=CheckId.ROLE_BITS,
     )
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
     """Run the check on a build-info folder, with the predecessors an upgrades-core report and the build's bao links
-    name, and report it."""
+    name, and report it with the directives of the folder it runs in read."""
     parser = argparse.ArgumentParser(
         prog="role-bits",
         description="Check that no two roles in a contract share a bit, and that each keeps its bit in later versions.",
@@ -478,7 +450,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     build_infos = storage_successor.compiled_build_infos(args.build_info_dir)
     bao_links = dict(storage_successor.links(build_infos))
-    report([check(build_infos, upgrade_references.predecessors(args.report, bao_links), args.scope)])
+    report(
+        exempt([check(build_infos, upgrade_references.predecessors(args.report, bao_links), args.scope)], Path.cwd())
+    )
     return 0
 
 

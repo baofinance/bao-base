@@ -17,6 +17,7 @@ import pytest
 
 from bao_base import log, storage_successor
 from bao_base import role_bits as mod
+from bao_base.checks import Location, Problem
 
 BAO_BASE = Path(__file__).resolve().parents[2]
 FIXTURES = "test/fixtures/role-bits"
@@ -57,10 +58,29 @@ def logged_at_info1(caplog):
     return caplog
 
 
+def said(problem: Problem | str) -> str:
+    """`problem` as its file and its text, `<file>:<text>`, the line left out: the tests of what a problem says read
+    it so, and the tests of where read its location."""
+    assert isinstance(problem, Problem), problem
+    return f"{problem.location.file}:{problem.text}"
+
+
 def problems_of(build_infos, scope, contract, predecessors=None):
-    """The problems the check, scoped to the fixture file `scope`, names for its contract `contract`."""
-    found = (str(problem) for problem in mod.check(build_infos, predecessors or {}, scope).problems)
+    """The problems the check, scoped to the fixture file `scope`, names for its contract `contract`, each as `said`
+    gives it."""
+    found = (said(problem) for problem in mod.check(build_infos, predecessors or {}, scope).problems)
     return [problem for problem in found if problem.startswith(f"{scope}:{contract}: ")]
+
+
+def located(build_infos, scope, contract):
+    """The location of each problem the check, scoped to the fixture file `scope`, names for its contract
+    `contract`."""
+    found = mod.check(build_infos, {}, scope).problems
+    return [
+        problem.location
+        for problem in found
+        if isinstance(problem, Problem) and problem.text.startswith(f"{contract}: ")
+    ]
 
 
 def line_of(fixture, text):
@@ -187,18 +207,24 @@ def test_a_role_declared_outside_the_contract_that_its_code_names_is_counted(bui
     ]
 
 
-def test_a_role_bit_without_a_name_is_named(build_infos):
-    # every bit the contract uses has a role name, so no bit it checks is outside the check
-    line = line_of(WITHIN, "return _ROLE_3;")
+def test_an_unnamed_bit_is_named_at_its_use(build_infos):
+    # every bit the contract uses has a role name, so no bit it checks is outside the check: one used without is named
+    # at the line it is used on
     assert problems_of(build_infos, WITHIN, "UnnamedBit") == [
-        f"{WITHIN}:UnnamedBit: _ROLE_3 is used without a role name, at {WITHIN}:{line}"
+        f"{WITHIN}:UnnamedBit: _ROLE_3 is used without a role name"
     ]
+    assert located(build_infos, WITHIN, "UnnamedBit") == [Location(WITHIN, line_of(WITHIN, "return _ROLE_3;"))]
+
+
+def test_a_shared_bit_is_named_at_the_contracts_line(build_infos):
+    # a problem of the contract's roles together is named at the contract's declaration
+    assert located(build_infos, WITHIN, "Shared") == [Location(WITHIN, line_of(WITHIN, "contract Shared "))]
 
 
 def test_an_abstract_contract_and_a_contract_outside_the_scope_are_not_checked(build_infos):
     # the check reads only concrete contracts in its scope: not the abstract contract beside the one it names, and not
     # the other fixture files' contracts
-    assert mod.check(build_infos, {}, SCOPE).problems == [
+    assert [said(problem) for problem in mod.check(build_infos, {}, SCOPE).problems] == [
         f"{SCOPE}:ConcreteOverlap: FIRST_ROLE and SECOND_ROLE share bit 0\n"
         "  FIRST_ROLE: bit 0, constant of ConcreteOverlap\n"
         "  SECOND_ROLE: bit 0, constant of ConcreteOverlap"
@@ -241,14 +267,15 @@ def test_predecessors_that_return_to_a_contract_are_named(build_infos):
     ]
 
 
-def test_the_command_reports_the_check_of_a_build_info_folder(build_info, tmp_path):
+def test_the_command_reports_the_check_of_a_build_info_folder(build_info, tmp_path, see):
     # the entry point reads the predecessors from an upgrades-core report and the build's bao links, runs the check on
     # the build-info folder, and fails naming each problem
     report = tmp_path / "oz-validate.txt"
-    report.write_text("\nSUCCESS (0 upgradeable contracts detected, 0 passed, 0 failed)\n")
+    report.write_text(NO_UPGRADEABLE_CONTRACTS)
 
     result = subprocess.run(
         [str(SCRIPT), str(build_info), str(report), "--scope", SCOPE],
+        cwd=BAO_BASE,
         env={**os.environ, "COLUMNS": "1000"},
         capture_output=True,
         text=True,
@@ -256,4 +283,49 @@ def test_the_command_reports_the_check_of_a_build_info_folder(build_info, tmp_pa
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert f"    * {SCOPE}:ConcreteOverlap: FIRST_ROLE and SECOND_ROLE share bit 0" in lines, result.stdout
+    assert (
+        f"    * {SCOPE}:{line_of(SCOPE, 'contract ConcreteOverlap')}: ConcreteOverlap: FIRST_ROLE and SECOND_ROLE "
+        "share bit 0" + see(BAO_BASE, "role-bits") in lines
+    ), result.stdout
+
+
+# What upgrades-core reports for a build with no upgradeable contracts.
+NO_UPGRADEABLE_CONTRACTS = "\nSUCCESS (0 upgradeable contracts detected, 0 passed, 0 failed)\n"
+
+
+def test_the_command_reads_directives(tmp_path):
+    # run alone, the check takes a line a directive exempts out of its problems, as validate does: here, a contract
+    # whose two roles share a bit, in a project of its own
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "foundry.toml").write_text("[profile.default]\n")
+    (project / "src" / "Shared.sol").write_text(
+        "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n"
+        "// bao-validate-disable-next-line role-bits the two roles are one role under two names\n"
+        "contract Shared {\n"
+        "    uint256 public constant FIRST_ROLE = 1 << 0;\n"
+        "    uint256 public constant SECOND_ROLE = 1 << 0;\n"
+        "}\n"
+    )
+    build = subprocess.run(
+        ["forge", "build", "src", "--build-info", "--build-info-path", "build-info"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
+    assert build.returncode == 0, build.stdout + build.stderr
+    (project / "oz-validate.txt").write_text(NO_UPGRADEABLE_CONTRACTS)
+
+    result = subprocess.run(
+        [str(SCRIPT), "build-info", "oz-validate.txt", "--scope", "src/"],
+        cwd=project,
+        env={**os.environ, "COLUMNS": "1000"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "✓ no two roles in a contract in src/ share a bit, and each keeps its bit in later versions"
+        in result.stdout.splitlines()
+    ), result.stdout

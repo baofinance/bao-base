@@ -25,16 +25,17 @@ linearization reaches. The test, the code, and forge's output and cache go in th
 folder. forge runs the test there, and reads the code under the project's `fs_permissions`. With nothing asked for, it
 runs no forge.
 
-A file exempted from the check (validate's `.validate-ignore`, `supports-interface <file>`) is passed over, and said
-so: the caller's file for 1 and 2, the contract's for 3 and 4. An exemption for a file with no problem is stale, and a
-problem.
+A problem of a caller, 1 and 2, is named at the line that asks: its `type(I).interfaceId`, or its use of
+`ERC165Checker`. A problem of a contract's answer, 3 and 4, is named at the contract's declaration. A `bao-validate`
+directive naming `supports-interface` exempts that line.
 
-`check` gives the check validate runs with its others, and `main` reports it alone.
+`check` gives the check validate runs with its others, and `main` reports it alone, with the directives read.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -43,17 +44,16 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from bao_base import log, storage_successor
-from bao_base.checks import Check, report, stale_ignore_entry
+from bao_base.checks import Check, Problem, report
+from bao_base.solidity_source import Node, SourceTree
+from bao_base.validate_directives import CheckId, exempt
 
 LOGGER = logging.getLogger(__name__)
-
-# The check's name in validate's `.validate-ignore`.
-IGNORE_KEY = "supports-interface"
 
 # The folder beside the build-info folder that holds the check's forge test, the code it runs, and forge's output.
 WORK = "supports-interface"
@@ -66,9 +66,6 @@ CHECKER = "ERC165Checker"
 
 # A library link's placeholder in a contract's code: 34 hex digits between `__$` and `$__`, an address's 40 characters.
 _LINK = re.compile(r"__\$[0-9a-fA-F]{34}\$__")
-
-# A syntax tree's node, as solc writes it in a build-info.
-Node = dict[str, Any]
 
 
 class Declared(NamedTuple):
@@ -244,21 +241,21 @@ def check(
     root: Path,
     work: Path,
     scope: str,
-    ignored: Collection[str] = (),
     checker_scope: tuple[str, ...] = (),
 ) -> Check:
     """The check of each caller and each concrete contract in `build_infos` whose source path starts with `scope`, its
     forge test written in `work` and run in `root`, the project's folder. A caller whose path starts with one of
-    `checker_scope` is checked too, for `ERC165Checker` alone. A caller or a contract in a file of `ignored` is passed
-    over, and said so; a file of `ignored` with no problem is a stale exemption. A contract that passes is said at
-    INFO1."""
+    `checker_scope` is checked too, for `ERC165Checker` alone. A caller's problem is named at the line that asks, and
+    a contract's at its declaration. A contract that passes is said at INFO1."""
     root, work = root.resolve(), work.resolve()
+    # a build-info's text is read only for a problem in it
+    trees = functools.cache(lambda at: SourceTree(build_infos[at]))
     # the callers asking for each interface, given as its file's path and its name
     askers: dict[str, set[str]] = {}
-    # each problem of a caller, with the caller's file
-    callers: dict[str, str] = {}
-    contracts: dict[str, tuple[dict[str, Any], dict[int, Declared], Declared]] = {}
-    for build_info in build_infos:
+    # each problem of a caller, once: a file compiled in two build-infos gives its callers in both
+    callers: dict[Problem, None] = {}
+    contracts: dict[str, tuple[int, dict[int, Declared], Declared]] = {}
+    for at, build_info in enumerate(build_infos):
         declared = {
             node["id"]: Declared(node, path)
             for path, source in build_info["output"]["sources"].items()
@@ -269,6 +266,7 @@ def check(
         for path, source in build_info["output"]["sources"].items():
             for node, function, contract in _within(source["ast"], None, None, path):
                 asker = contract.label if contract else path
+                said = contract.node["name"] if contract else path
                 interface = _asked(node)
                 if interface is not None and function != FUNCTION:
                     item = declared[interface]
@@ -279,33 +277,37 @@ def check(
                         if any(member["nodeType"] == "FunctionDefinition" for member in declared[base].node["nodes"])
                     ]
                     if inherited and path.startswith(scope):
-                        callers[
-                            f"{asker}: asks for {item.node['name']} by its id, which leaves out the functions it "
+                        text = (
+                            f"{said}: asks for {item.node['name']} by its id, which leaves out the functions it "
                             f"inherits from {', '.join(inherited)}"
-                        ] = path
+                        )
+                        callers[Problem(trees(at).location(node), text)] = None
                 if node.get("referencedDeclaration") in checkers and path.startswith((scope, *checker_scope)):
-                    callers[f"{asker}: asks through {CHECKER}, which answers false for a call that fails"] = path
+                    text = f"{said}: asks through {CHECKER}, which answers false for a call that fails"
+                    callers[Problem(trees(at).location(node), text)] = None
         for item in declared.values():
             if item.node["contractKind"] == "contract" and not item.node["abstract"] and item.path.startswith(scope):
-                contracts.setdefault(item.label, (build_info, declared, item))
-    found: list[tuple[str, str]] = sorted((problem, file) for problem, file in callers.items())
+                contracts.setdefault(item.label, (at, declared, item))
+    problems = sorted(callers)
     tests: dict[str, list[Test]] = {}
     codes: dict[str, str] = {}
-    for label, (build_info, declared, item) in sorted(contracts.items()):
+    for label, (at, declared, item) in sorted(contracts.items()):
         inherits = {declared[base].label for base in item.node["linearizedBaseContracts"]}
         answers = _answers(declared, item.node)
         for interface in sorted(askers):
             asked = f"asked for by its id in {', '.join(sorted(askers[interface]))}"
             if interface in inherits and not answers:
-                found.append((f"{label}: has no {FUNCTION}, and inherits {_name(interface)}, {asked}", item.path))
+                text = f"{item.node['name']}: has no {FUNCTION}, and inherits {_name(interface)}, {asked}"
+                problems.append(Problem(trees(at).location(item.node), text))
             elif interface in inherits or answers:
                 tests.setdefault(label, []).append(Test(label, interface, interface in inherits))
         if label in tests:
-            code = build_info["output"]["contracts"][item.path][item.node["name"]]["evm"]["deployedBytecode"]["object"]
-            codes[label] = _LINK.sub("0" * 40, code)
+            compiled = build_infos[at]["output"]["contracts"][item.path][item.node["name"]]
+            codes[label] = _LINK.sub("0" * 40, compiled["evm"]["deployedBytecode"]["object"])
     failed = _run(root, work, tests, askers, codes) if tests else {}
     for label, asked_of in sorted(tests.items()):
-        path = contracts[label][2].path
+        at, _declared, item = contracts[label]
+        contract = item.node["name"]
         for test in asked_of:
             if (label, test.interface) not in failed:
                 continue
@@ -313,44 +315,25 @@ def check(
             name = _name(test.interface)
             asked = f"asked for by its id in {', '.join(sorted(askers[test.interface]))}"
             if test.inherits and reason == "false":
-                found.append((f"{label}: answers false for {name}, which it inherits, {asked}", path))
+                text = f"{contract}: answers false for {name}, which it inherits, {asked}"
             elif not test.inherits and reason == "true":
-                found.append((f"{label}: answers true for {name}, which it does not inherit, {asked}", path))
+                text = f"{contract}: answers true for {name}, which it does not inherit, {asked}"
             else:
-                found.append((f"{label}: its {FUNCTION} reverts for {name}, {asked}: {reason}", path))
+                text = f"{contract}: its {FUNCTION} reverts for {name}, {asked}: {reason}"
+            problems.append(Problem(trees(at).location(item.node), text))
         if not any((label, test.interface) in failed for test in asked_of):
             LOGGER.log(log.INFO1, f"{label}: answers truly for each interface asked for by its id")
-    problems = []
-    exempted = set()
-    for problem, file in found:
-        if file in ignored:
-            exempted.add(file)
-            LOGGER.info(f"{problem.split(': ', 1)[0]}: {IGNORE_KEY} check ignored via .validate-ignore")
-        else:
-            problems.append(problem)
-    problems.extend(
-        stale_ignore_entry(IGNORE_KEY, file, "check passes") for file in sorted(ignored) if file not in exempted
-    )
     return Check(
         name=f"each contract in {scope} answers {FUNCTION} truly for each interface a caller asks for by its id",
-        why=(
-            "a caller, such as harbor's configurator, asks a contract for an interface by its id, then calls it "
-            "through that interface: the id covers only the functions the interface declares itself, and a call that "
-            "fails is no answer"
-        ),
-        cost=(
-            "the caller refuses a contract it could read, or calls one through functions it lacks; answer "
-            f"`interfaceId == type(I).interfaceId` in the {FUNCTION} of each contract that inherits I, and in no other, "
-            "declare in I every function a caller calls through it, and ask with a call to supportsInterface itself, "
-            f"not through {CHECKER}"
-        ),
         problems=problems,
+        id=CheckId.SUPPORTS_INTERFACE,
     )
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    """Run the check on a build-info folder, in the project typed in, and report it."""
+    """Run the check on a build-info folder, in the project typed in, and report it with the project's directives
+    read."""
     parser = argparse.ArgumentParser(
         prog="supports-interface",
         description="Check that each contract answers ERC-165 truly for each interface a caller asks for by its id.",
@@ -365,16 +348,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     build_info_dir = Path(args.build_info_dir).resolve()
-    report(
-        [
-            check(
-                storage_successor.compiled_build_infos(str(build_info_dir)),
-                Path.cwd(),
-                build_info_dir.parent / WORK,
-                args.scope,
-            )
-        ]
+    found = check(
+        storage_successor.compiled_build_infos(str(build_info_dir)),
+        Path.cwd(),
+        build_info_dir.parent / WORK,
+        args.scope,
     )
+    report(exempt([found], Path.cwd()))
     return 0
 
 

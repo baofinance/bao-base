@@ -16,6 +16,7 @@ import subprocess
 import pytest
 
 from bao_base import log, storage_successor
+from bao_base.solidity_source import SourceTree
 
 FIXTURES = "test/fixtures/BaoUpgradeFixtures.sol"
 GOOD = "test/fixtures/BaoUpgradeGood.sol"
@@ -54,7 +55,7 @@ def mixed(forge_project):
     mod = storage_successor
     build_infos = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
     checked, failures = mod.check_builds(build_infos, str(forge_project))
-    return checked, {succ: errs for succ, pred, ns, errs in failures}
+    return checked, {succ: errs for _location, succ, _pred, _ns, errs in failures}
 
 
 @pytest.fixture(scope="module")
@@ -229,7 +230,18 @@ def slot_errors(forge_project):
         pytest.skip("forge not available")
     mod = storage_successor
     [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
-    return {where: msg for where, msg in mod.slot_getter_errors(build_info)}
+    return {where: msg for where, msg, _getter in mod.slot_getter_errors(build_info)}
+
+
+def test_a_wrong_slot_is_found_at_its_getter(mixed_build):
+    # the node a wrong slot is reported with, whose line names the problem, is the getter's declaration
+    mod, build_info = mixed_build
+    tree = SourceTree(build_info)
+    found = mod.slot_getter_errors(build_info)
+
+    assert found
+    for where, _message, getter in found:
+        assert tree.text(getter).startswith(f"function {where.split('.')[1]}("), (where, tree.text(getter))
 
 
 def test_partial_migrators_hardcode_the_slots_of_the_namespaces_they_reach(slot_errors):
@@ -256,7 +268,7 @@ def test_misspelled_bao_tag_is_rejected(forge_project):
         pytest.skip("forge not available")
     mod = storage_successor
     [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
-    tags = {tag for _where, tag in mod.unrecognized_bao_tags(build_info)}
+    tags = {tag for _where, tag, _node in mod.unrecognized_bao_tags(build_info)}
     assert "bao-renamd-from" in tags, "a misspelled @custom:bao-* tag was not caught"
     assert not (
         tags
@@ -279,7 +291,7 @@ def test_tags_that_are_not_read_as_they_stand_are_rejected(forge_project):
         pytest.skip("forge not available")
     mod = storage_successor
     [build_info] = mod.compiled_build_infos(str(build_info_dir(forge_project, "_bao_test_mixed", FIXTURES)))
-    reported = sorted(where for where, _message in mod.malformed_bao_tags(build_info))
+    reported = sorted(where for where, _message, _node in mod.malformed_bao_tags(build_info))
     assert reported == [
         "MalformedRekeyedTag.S",
         "MalformedUpgradeReference",
@@ -311,7 +323,7 @@ def test_links_compiled_by_two_compiler_versions_are_each_checked(forge_project)
         "NewerCompilerSucc <- NewerCompilerPred [test.newercompiler]",
         "OlderCompilerSucc <- OlderCompilerPred [test.oldercompiler]",
     ]
-    assert [(succ, errs) for succ, _pred, _ns, errs in failures] == [
+    assert [(succ, errs) for _location, succ, _pred, _ns, errs in failures] == [
         ("OlderCompilerSucc", ["s.amount: integer narrowed (uint104 -> uint64)"])
     ]
 

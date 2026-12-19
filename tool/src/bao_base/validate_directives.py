@@ -6,15 +6,16 @@ A directive is a `//` comment, as slither's `// slither-disable-next-line <detec
     // bao-validate-disable-next-line <check>[,<check>...] <reason>
     // bao-validate-disable-line <check>[,<check>...] <reason>
 
-The first exempts the line after it, the second its own line, from each check it names by its id, a `CheckId`. The
-reason is required: it is the one record of why the line is exempt. The checks of storage take no directive: their
-remedy is the code, or the tag that documents its change. A `///` comment is NatSpec, and a directive's text inside a
-string or a `/* */` comment begins no `//` comment: neither is read. The `.sol` files under `FOLDERS` are read.
+The first exempts the line after it, the second its own line, from each check it names by its id, one of `EXEMPTABLE`.
+The reason is required: it is the one record of why the line is exempt. The checks of storage take no directive: their
+remedy is the code, or the tag that documents its change. Nor does the directives' own check. A `///` comment is
+NatSpec, and a directive's text inside a string or a `/* */` comment begins no `//` comment: neither is read. The `.sol`
+files under `FOLDERS` are read.
 
 `exempt` takes the checks a run made and returns them, each problem a directive exempts removed and the exemption
 logged with its reason, followed by a check of the directives themselves. A comment that begins as a directive and is
-not one, a directive that names no check, one with no reason, and one that names an id that is not a `CheckId` are each
-a problem, and exempt nothing. So is a directive that exempts no problem of a check it names, where that check ran. A
+not one, a directive that names no check, one with no reason, and one that names an id not in `EXEMPTABLE` are each a
+problem, and exempt nothing. So is a directive that exempts no problem of a check it names, where that check ran. A
 directive for a check that did not run is not judged, so a check run alone judges only its own.
 """
 
@@ -42,10 +43,13 @@ FOLDERS = ("src", "script", "test")
 
 
 class CheckId(StrEnum):
-    """The id by which a directive names a check. Each check that takes a directive has one, as its
-    `Check.directive_id`."""
+    """The id of each check validate runs, its `Check.id`: the name of the module that makes it, and of the file that
+    explains it."""
 
-    PRAGMA = "pragma"
+    PINNED_PRAGMA = "pinned-pragma"
+    UPGRADES_CORE = "upgrades-core"
+    STORAGE_SUCCESSOR = "storage-successor"
+    UPGRADE_REFERENCES = "upgrade-references"
     ROOT_STORAGE = "root-storage"
     CONSTRUCTOR_WRITES = "constructor-writes"
     NAMING = "naming"
@@ -57,6 +61,21 @@ class CheckId(StrEnum):
     REINITIALIZER_ACCESS = "reinitializer-access"
     ROLE_BITS = "role-bits"
     SUPPORTS_INTERFACE = "supports-interface"
+    VALIDATE_DIRECTIVES = "validate-directives"
+
+
+# The ids a directive may name: every check but those of storage and the directives' own.
+EXEMPTABLE = tuple(
+    check_id
+    for check_id in CheckId
+    if check_id
+    not in (
+        CheckId.UPGRADES_CORE,
+        CheckId.STORAGE_SUCCESSOR,
+        CheckId.UPGRADE_REFERENCES,
+        CheckId.VALIDATE_DIRECTIVES,
+    )
+)
 
 
 @dataclass(frozen=True)
@@ -103,9 +122,9 @@ def read(root: Path) -> tuple[list[Directive], list[Problem]]:
                     )
                     continue
                 names = parts[0]
-                unknown = [name for name in names.split(",") if name not in CheckId]
+                unknown = [name for name in names.split(",") if name not in EXEMPTABLE]
                 problems.extend(
-                    Problem(location, f"`{name}` is not a check a directive exempts: those are {', '.join(CheckId)}")
+                    Problem(location, f"`{name}` is not a check a directive exempts: those are {', '.join(EXEMPTABLE)}")
                     for name in unknown
                 )
                 if len(parts) < 2:
@@ -129,7 +148,7 @@ def exempt(checks: list[Check], root: Path) -> list[Check]:
     used: set[tuple[Directive, str]] = set()
     exempted = []
     for check in checks:
-        check_id = check.directive_id
+        check_id = check.id
         if check_id is None:
             exempted.append(check)
             continue
@@ -151,7 +170,7 @@ def exempt(checks: list[Check], root: Path) -> list[Check]:
                 kept.append(problem)
         exempted.append(check._replace(problems=kept))
 
-    ran = {check.directive_id for check in checks}
+    ran = {check.id for check in checks}
     problems.extend(
         Problem(directive.location, f"the directive exempts no problem of {name} on line {directive.target}")
         for directive in directives
@@ -162,11 +181,7 @@ def exempt(checks: list[Check], root: Path) -> list[Check]:
         *exempted,
         Check(
             name="each bao-validate directive can be read, and exempts a problem of each check it names",
-            why="a directive takes a line out of the checks it names, and its reason is the one record of why",
-            cost=(
-                "a directive that cannot be read exempts nothing, and one that exempts nothing would hide the next "
-                "problem written on its line; correct the directive, or delete it"
-            ),
             problems=sorted(problems),
+            id=CheckId.VALIDATE_DIRECTIVES,
         ),
     ]

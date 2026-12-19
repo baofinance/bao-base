@@ -58,11 +58,15 @@ Given a build env (the fresh build-info directory validate produced, plus the pr
 The comparison functions take plain storageLayout dicts + a declarations map, so the rule is unit-testable
 with synthetic inputs; `main` is exercised end-to-end by building `.sol` fixtures and running this script.
 
-`checks` gives three checks: the links, the hardcoded namespace slots, and the tags. validate runs them with its
-others, and `main` reports them alone. Exit 0 if every check passes; 1 otherwise.
+`checks` gives three checks: the links, the hardcoded namespace slots, and the tags. They share the module's id,
+`storage-successor`, whose explanation each problem links. A problem is named at the line of the declaration it is
+about: a link's successor contract, a slot's getter, a tag's declaration. No `bao-validate` directive exempts one: the
+remedy is the code, or the tag that documents its change. validate runs them with its others, and `main` reports them
+alone. Exit 0 if every check passes; 1 otherwise.
 """
 
 import argparse
+import functools
 import glob
 import json
 import logging
@@ -72,7 +76,9 @@ import subprocess
 import sys
 
 from bao_base import log
-from bao_base.checks import Check, report
+from bao_base.checks import Check, Problem, report
+from bao_base.solidity_source import SourceTree
+from bao_base.validate_directives import CheckId
 
 LOGGER = logging.getLogger(__name__)
 
@@ -579,43 +585,6 @@ def initializable_contracts(build_info):
     ]
 
 
-def root_storage(build_infos, known):
-    """'<source>:<Name> <variable> slot <slot> offset <offset>' for every root variable: a state variable solc
-    places in sequential slots.
-
-    validate asks this to enforce namespace-only storage. It reads solc's own storage layout, which never lists
-    an ERC-7201 namespaced field, rather than `forge inspect`, whose report can list them in the same array. forge
-    leaves the layout out when it would be empty, so a contract with no root variables has none at all. That makes
-    a build that read nothing, that never asked for layouts, or in which forge wrote none, look clean, so all three
-    are refused. `known` is '<source>:<Name>' of a contract built with the others that declares root variables
-    (validate builds bin/solidity/KnownRootVariablesCanary.sol): a build listing none for it is the third. Its own
-    variables are left out. Its source is compared as a resolved path, so `./x.sol` names the source forge records
-    as `x.sol`, and a contract of the same name in another file is listed like any other."""
-    known_source, known_name = known.rsplit(":", 1)
-    compiled = [build_info for build_info in build_infos if "output" in build_info]
-    if not compiled:
-        raise log.Failure("no build-info holds compiled output")
-    lines = []
-    known_layouts = []
-    for build_info in compiled:
-        if "storageLayout" not in build_info["input"]["settings"]["outputSelection"]["*"]["*"]:
-            raise log.Failure("a build-info did not ask solc for storageLayout")
-        for source, contracts in build_info["output"]["contracts"].items():
-            is_known_source = os.path.realpath(source) == os.path.realpath(known_source)
-            for name, contract in contracts.items():
-                storage = contract.get("storageLayout", {}).get("storage", [])
-                if is_known_source and name == known_name:
-                    known_layouts.append(storage)
-                    continue
-                for entry in storage:
-                    lines.append(f"{source}:{name} {entry['label']} slot {entry['slot']} offset {entry['offset']}")
-    if not known_layouts:
-        raise log.Failure(f"no build-info holds {known}")
-    if not any(known_layouts):
-        raise log.Failure(f"the build-info lists no root variables for {known}, given as a contract that declares them")
-    return lines
-
-
 def _structs_by_id(build_info):
     """Syntax-tree id -> (source_path, StructDefinition) for every struct in the build: declared in a contract, a
     library or an interface, or at file level."""
@@ -830,7 +799,8 @@ def _namespace_getters(build_info):
 
 def slot_getter_errors(build_info):
     """Verify every namespace slot getter's hardcoded slot equals its namespace's canonical ERC-7201 slot (a getter
-    that computes its slot has no literal to verify and is skipped). Return a list of (where, message)."""
+    that computes its slot has no literal to verify and is skipped). Return a list of (where, message, getter), the
+    getter being the function's syntax-tree node."""
     cache = {}
     errors = []
     for contract, fn, namespace, _struct_id, slot_const in _namespace_getters(build_info):
@@ -841,7 +811,7 @@ def slot_getter_errors(build_info):
         if actual != expected:
             where = f"{contract.get('name')}.{fn.get('name')}"
             errors.append(
-                (where, f"slot constant {slot_const.get('name')} = {actual} != erc7201({namespace}) = {expected}")
+                (where, f"slot constant {slot_const.get('name')} = {actual} != erc7201({namespace}) = {expected}", fn)
             )
     return errors
 
@@ -887,9 +857,9 @@ def _accessed_namespaces_by_contract(build_info):
 
 
 def _documented_nodes(build_info):
-    """Yield (where, node_type, doc_text) for every documented declaration — file-level nodes and contract members
-    — since a `@custom:bao-*` tag can sit on a contract, a struct, or a state-variable constant. `node_type` is
-    the declaration's kind as the syntax tree names it: `ContractDefinition`, `StructDefinition`, and so on."""
+    """Yield (where, node) for every documented declaration — file-level nodes and contract members — since a
+    `@custom:bao-*` tag can sit on a contract, a struct, or a state-variable constant. `where` names the node:
+    `Contract`, `Contract.member`, or for a file-level node with no name, its file's name."""
     for path, src in build_info.get("output", {}).get("sources", {}).items():
         ast = src.get("ast")
         if not isinstance(ast, dict):
@@ -899,22 +869,22 @@ def _documented_nodes(build_info):
                 continue
             name = node.get("name") or os.path.basename(path)
             if _doc(node):
-                yield name, node.get("nodeType"), _doc(node)
+                yield name, node
             for member in node.get("nodes", []):
                 if isinstance(member, dict) and _doc(member):
-                    yield f"{name}.{member.get('name')}", member.get("nodeType"), _doc(member)
+                    yield f"{name}.{member.get('name')}", member
 
 
 def unrecognized_bao_tags(build_info):
     """Every `@custom:bao-*` tag that the tool does not recognize (a typo, or a tag with no implementation).
-    Return list of (where, tag), deduplicated."""
+    Return list of (where, tag, node), deduplicated, the node being the declaration that carries the tag."""
     out = []
     seen = set()
-    for where, _node_type, text in _documented_nodes(build_info):
-        for tag in _BAO_TAG.findall(text):
+    for where, node in _documented_nodes(build_info):
+        for tag in _BAO_TAG.findall(_doc(node)):
             if tag not in _RECOGNIZED_BAO_TAGS and (where, tag) not in seen:
                 seen.add((where, tag))
-                out.append((where, tag))
+                out.append((where, tag, node))
     return out
 
 
@@ -927,12 +897,13 @@ def malformed_bao_tags(build_info):
     Read as nothing, a struct's tag would leave its change reported as undocumented with the line in plain sight,
     or pass unseen where nothing changed, and a `bao-upgrades-from` would leave its contract unchecked. Of two
     `bao-upgrades-from` only the first would be a link, and of two that give one field an old type or an old name
-    only the last would count. Return list of (where, message).
+    only the last would count. Return list of (where, message, node), the node being the declaration.
 
     Not seen here: solc keeps only the last NatSpec block before a declaration, so a tag in an earlier block is not
     in the syntax tree."""
     out = []
-    for where, node_type, text in _documented_nodes(build_info):
+    for where, node in _documented_nodes(build_info):
+        node_type, text = node.get("nodeType"), _doc(node)
         for tag, (declaration, form, read_on) in _BAO_DECLARATIONS.items():
             declarations = declaration.findall(text)
             uses = len(re.findall(rf"custom:{tag}(?![a-z-])", text))
@@ -942,19 +913,20 @@ def malformed_bao_tags(build_info):
                         where,
                         f"{uses - len(declarations)} use(s) of @custom:{tag} not of the form `{form}` alone to the "
                         f"end of the line",
+                        node,
                     )
                 )
             if uses and node_type != read_on:
                 kind = "contract" if read_on == _ON_A_CONTRACT else "struct"
-                out.append((where, f"@custom:{tag} is on a {node_type} and is read only on a {kind}"))
+                out.append((where, f"@custom:{tag} is on a {node_type} and is read only on a {kind}", node))
             if read_on == _ON_A_CONTRACT:
                 if len(declarations) > 1:
-                    out.append((where, f"@custom:{tag} is declared more than once"))
+                    out.append((where, f"@custom:{tag} is declared more than once", node))
                 continue
             # the field a struct's declaration is for is its first argument
             fields = [found if isinstance(found, str) else found[0] for found in declarations]
             for field in sorted({field for field in fields if fields.count(field) > 1}):
-                out.append((where, f"@custom:{tag} declares {field} more than once"))
+                out.append((where, f"@custom:{tag} declares {field} more than once", node))
     return out
 
 
@@ -1001,7 +973,8 @@ def _inject_layouts(jobs, root):
 
 
 def check_builds(build_infos, root):
-    """Check every bao-upgrade link in the build-infos. Return (checked_link_descriptions, failures).
+    """Check every bao-upgrade link in the build-infos. Return (checked_link_descriptions, failures), each failure
+    (location, successor, predecessor, namespace, errors), the location being the successor's declaration.
 
     A contract is found by its source path and name, which name one contract in one compilation: the successor is
     the contract that carries the reference, and the predecessor is the contract at the path the reference names,
@@ -1026,6 +999,7 @@ def check_builds(build_infos, root):
                 continue
             checked_once.add((succ_path, succ_contract))
             succ_node = contracts[succ_at][(succ_path, succ_contract)]
+            successor = (succ_at, succ_node)
             pred_at = next(
                 (
                     at
@@ -1035,9 +1009,8 @@ def check_builds(build_infos, root):
                 None,
             )
             if pred_at is None:
-                plan.append(
-                    (succ_contract, pred_contract, None, [f"predecessor {pred_contract} ({pred_path}) not in build"])
-                )
+                missing = [f"predecessor {pred_contract} ({pred_path}) not in build"]
+                plan.append((successor, succ_contract, pred_contract, None, missing))
                 continue
             pred_node = contracts[pred_at][(pred_path, pred_contract)]
             succ_ns = _namespaces(build_infos[succ_at], succ_node)
@@ -1059,7 +1032,7 @@ def check_builds(build_infos, root):
                 idx += 2
                 probe.append((pi, pred_path, pred_contract, pred_ns[ns]["name"]))
                 probe.append((si, succ_path, succ_contract, struct["name"]))
-                plan.append((succ_contract, pred_contract, ns, (pi, si, succ_at, struct["id"])))
+                plan.append((successor, succ_contract, pred_contract, ns, (pi, si, struct["id"])))
             # accessed namespaces (partial migrator): compare the reached foreign struct against the predecessor's.
             # The reached struct is the real successor's (the pool's own, for a pool's migrator) and carries its own
             # declarations.
@@ -1071,19 +1044,21 @@ def check_builds(build_infos, root):
                 idx += 2
                 probe.append((pi, pred_path, pred_contract, pred_ns[ns]["name"]))
                 probe.append((si, acc_path, acc_contract, acc_struct))
-                plan.append((succ_contract, pred_contract, ns, (pi, si, succ_at, struct_id)))
+                plan.append((successor, succ_contract, pred_contract, ns, (pi, si, struct_id)))
             for pre_err in errs:
-                plan.append((succ_contract, pred_contract, None, [pre_err]))
+                plan.append((successor, succ_contract, pred_contract, None, [pre_err]))
 
     layouts = {}
     for probe in jobs.values():
         if probe:
             layouts.update(_inject_layouts(probe, root))
 
+    # a build-info's text is read only for a link that fails
+    trees = functools.cache(lambda at: SourceTree(build_infos[at]))
     checked, failures = [], []
-    for succ_contract, pred_contract, ns, data in plan:
+    for (succ_at, succ_node), succ_contract, pred_contract, ns, data in plan:
         if isinstance(data, tuple):
-            pi, si, succ_at, succ_struct_id = data
+            pi, si, succ_struct_id = data
             declarations, errs = _link_declarations(succ_struct_id, structs_by_id[succ_at])
             if not errs:
                 errs = successor_errors(layouts[pi], layouts[si], *declarations)
@@ -1091,7 +1066,7 @@ def check_builds(build_infos, root):
             errs = data
         checked.append(f"{succ_contract} <- {pred_contract} [{ns or '-'}]")
         if errs:
-            failures.append((succ_contract, pred_contract, ns, errs))
+            failures.append((trees(succ_at).location(succ_node), succ_contract, pred_contract, ns, errs))
     return checked, failures
 
 
@@ -1137,55 +1112,64 @@ def initializable(build_infos):
 
 def checks(build_infos, root):
     """The three checks of the build-infos: each link's successor, each hardcoded namespace slot, and each bao tag.
-    The probe that lays the linked structs out is built in the project at `root`. A link that passes is said at
-    INFO1."""
+    Each problem is named at its declaration's line, and given once: a file compiled in two build-infos gives its
+    findings in both. The probe that lays the linked structs out is built in the project at `root`. A link that
+    passes is said at INFO1."""
     checked, failures = check_builds(build_infos, root)
-    failed = {f"{succ} <- {pred} [{ns or '-'}]": errs for succ, pred, ns, errs in failures}
+    failed = {f"{succ} <- {pred} [{ns or '-'}]" for _location, succ, pred, ns, _errs in failures}
     for link in checked:
         if link not in failed:
             LOGGER.log(log.INFO1, f"{link}: a documented byte-compatible successor")
-    slot_errors = _once(error for b in build_infos for error in slot_getter_errors(b))
-    bad_tags = _once(tag for b in build_infos for tag in unrecognized_bao_tags(b))
-    malformed = _once(found for b in build_infos for found in malformed_bao_tags(b))
+    # a build-info's text is read only for a finding in it
+    trees = functools.cache(lambda at: SourceTree(build_infos[at]))
+    slots = _once(
+        Problem(trees(at).location(getter), f"{where}: {message}")
+        for at, build_info in enumerate(build_infos)
+        for where, message, getter in slot_getter_errors(build_info)
+    )
+    tags = _once(
+        [
+            *(
+                Problem(
+                    trees(at).location(node),
+                    f"{where}: unrecognized tag @custom:{tag} (a misspelling, or a bao tag with no implementation)",
+                )
+                for at, build_info in enumerate(build_infos)
+                for where, tag, node in unrecognized_bao_tags(build_info)
+            ),
+            *(
+                Problem(trees(at).location(node), f"{where}: {message}")
+                for at, build_info in enumerate(build_infos)
+                for where, message, node in malformed_bao_tags(build_info)
+            ),
+        ]
+    )
     return [
         Check(
             name="each @custom:bao-upgrades-from link is a documented byte-compatible successor",
-            why=(
-                "OpenZeppelin cannot verify a field widened in place inside a namespaced struct, so a contract that "
-                "carries @custom:bao-upgrades-from has its storage compared with its predecessor's here"
-            ),
-            cost=(
-                "the upgrade moves or misreads bytes its predecessor wrote, under a proxy that holds users' state; "
-                "document each change with its @custom:bao-* tag, or undo it"
-            ),
             problems=[
-                "\n".join([f"{link}: not a documented byte-compatible successor", *(f"  {e}" for e in errs)])
-                for link, errs in failed.items()
+                Problem(
+                    location,
+                    "\n".join(
+                        [
+                            f"{succ} <- {pred} [{ns or '-'}]: not a documented byte-compatible successor",
+                            *(f"  {error}" for error in errs),
+                        ]
+                    ),
+                )
+                for location, succ, pred, ns, errs in failures
             ],
+            id=CheckId.STORAGE_SUCCESSOR,
         ),
         Check(
             name="each hardcoded namespace slot is its namespace's ERC-7201 slot",
-            why="a getter that sets a namespace's `.slot` from a constant must set the slot ERC-7201 gives its name",
-            cost=(
-                "a wrong slot reads and writes storage outside the namespace; set the constant to what "
-                "`cast index-erc7201 <namespace>` gives"
-            ),
-            problems=[f"{where}: {message}" for where, message in slot_errors],
+            problems=slots,
+            id=CheckId.STORAGE_SUCCESSOR,
         ),
         Check(
             name="each @custom:bao-* tag is one storage-successor reads, written as it reads it",
-            why="solc accepts any @custom: tag, and storage-successor passes over a tag it does not read",
-            cost=(
-                "the change the tag documents goes unchecked, or is reported as undocumented with the tag in plain "
-                "sight"
-            ),
-            problems=[
-                *(
-                    f"{where}: unrecognized tag @custom:{tag} (a misspelling, or a bao tag with no implementation)"
-                    for where, tag in bad_tags
-                ),
-                *(f"{where}: {message}" for where, message in malformed),
-            ],
+            problems=tags,
+            id=CheckId.STORAGE_SUCCESSOR,
         ),
     ]
 
@@ -1208,26 +1192,10 @@ def main(argv=None):
         action="store_true",
         help="print '<source>:<Name>' for each contract inheriting OpenZeppelin's Initializable (no probe build) and exit — for validate's constructor check",
     )
-    parser.add_argument(
-        "--list-root-storage",
-        action="store_true",
-        help="print '<source>:<Name> <variable> slot <slot> offset <offset>' for each root variable (no probe build) and exit — for validate's namespace-only storage check",
-    )
-    parser.add_argument(
-        "--known-root-variables",
-        metavar="SOURCE:NAME",
-        help="with --list-root-storage: a contract in the build that declares root variables; the listing refuses a build that lists none for it",
-    )
     args = parser.parse_args(argv)
-    if args.list_root_storage and not args.known_root_variables:
-        parser.error("--list-root-storage needs --known-root-variables")
 
     # every compiled build-info, not the latest: a repository using two solc versions has contracts in separate files
     build_infos = compiled_build_infos(args.build_info_dir)
-    if args.list_root_storage:
-        for line in root_storage(build_infos, args.known_root_variables):
-            print(line)
-        return 0
     if args.list:
         for succ, pred in links(build_infos):
             print(f"{succ} {pred}")

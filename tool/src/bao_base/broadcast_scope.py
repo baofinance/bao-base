@@ -14,22 +14,21 @@ The fix is always the same shape: create the configs BEFORE `vm.startBroadcast()
 values, and leave only the deployment calls inside the broadcast.
 
 `violations` is pure — source text in, (line number, line) pairs out — so the rule is unit-testable
-without a filesystem (tests/bin/test_broadcast_scope.py). `check` walks the roots and passes over the
-files exempted in `.validate-ignore`, which validate gives it; `main` reports the check.
+without a filesystem (tests/bin/test_broadcast_scope.py). `check` walks a repository's folders, and names
+each creation at its line; a `bao-validate` directive naming `broadcast-scope` exempts that line. `main`
+reports the check, with the directives read.
 
 Exit 0 if no config object is created inside a broadcast; 1 otherwise.
 """
 
 import argparse
-import logging
-import pathlib
 import re
 import sys
+from pathlib import Path
 
 from bao_base import log
-from bao_base.checks import Check, report
-
-LOGGER = logging.getLogger(__name__)
+from bao_base.checks import Check, Location, Problem, report
+from bao_base.validate_directives import FOLDERS, CheckId, exempt
 
 _START_BROADCAST = re.compile(r"vm\.startBroadcast\s*\(")
 _STOP_BROADCAST = re.compile(r"vm\.stopBroadcast\s*\(")
@@ -140,29 +139,18 @@ def violations(source):
     return found
 
 
-def check(roots: list[str], ignore: list[str]) -> Check:
-    """The check that no `.sol` file under `roots` creates a config object inside a broadcast, with each line that does
-    as a problem. A file in `ignore` is passed over, and said so."""
-    ignored = {str(pathlib.Path(path)) for path in ignore}
+def check(root: Path, folders: list[str]) -> Check:
+    """The check that no `.sol` file under `folders` of the repository at `root` creates a config object inside a
+    broadcast, with each line that does as a problem."""
     problems = []
-    for root in roots:
-        for path in sorted(pathlib.Path(root).rglob("*.sol")):
-            if str(path) in ignored:
-                LOGGER.info(f"{path}: broadcast-scope check ignored via .validate-ignore")
-                continue
+    for folder in folders:
+        for path in sorted((root / folder).rglob("*.sol")):
             for lineno, line in violations(path.read_text(encoding="utf-8")):
-                problems.append(f"{path}:{lineno}: {line.strip()}")
+                problems.append(Problem(Location(path.relative_to(root).as_posix(), lineno), line.strip()))
     return Check(
         name="no config object is created inside a vm.startBroadcast() region",
-        why=(
-            "a config object is an input the script reads, which nothing on chain refers to, and "
-            "vm.startBroadcast() records every contract the script creates until vm.stopBroadcast()"
-        ),
-        cost=(
-            "a --broadcast run deploys each such config as a real transaction, and spends gas on contracts only the "
-            "script reads; create the configs before vm.startBroadcast(), and leave only the deployment calls inside"
-        ),
         problems=problems,
+        id=CheckId.BROADCAST_SCOPE,
     )
 
 
@@ -171,10 +159,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="broadcast-scope", description="reject config objects created inside a forge broadcast"
     )
-    parser.add_argument("roots", nargs="*", default=["src", "script", "test"], help="directories to scan")
-    parser.add_argument("--ignore", action="append", default=[], help="a file exempted via .validate-ignore")
+    parser.add_argument("folders", nargs="*", default=list(FOLDERS), help="folders of the repository to scan")
     args = parser.parse_args(argv)
-    report([check(args.roots, args.ignore)])
+    report(exempt([check(Path.cwd(), args.folders)], Path.cwd()))
     return 0
 
 

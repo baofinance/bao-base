@@ -11,13 +11,14 @@
 // prettier-plugin-solidity are built on), never from a build: what a build produces depends on the compilers
 // installed, and this check's verdict must not. validate runs it before its build.
 //
-// Usage: node pinned-pragma.js [--ignore <file>]... [<root>...]      (roots default to src)
+// Usage: node pinned-pragma.js [<root>...]      (roots default to src)
 //
-// `--ignore` carries a `pragma` entry from .validate-ignore: that file is exempt and reported as such, and an
-// entry for a file that passes anyway is reported as stale and fails. A file that does not parse fails
-// whether or not it is ignored.
+// Each problem is printed `✗ <file>:<line>: <problem>`, at the line of the deployable declaration it is about, or
+// for a file that does not parse, at the line the parser names. validate reads those lines as the problems of its
+// check `pinned-pragma`, and a `// bao-validate-disable-next-line pinned-pragma <reason>` above the declaration
+// exempts it there.
 //
-// Exit 0 when every deployable declaration pins one version; 1 otherwise; 2 for a malformed command line.
+// Exit 0 when every deployable declaration pins one version; 1 otherwise.
 "use strict";
 
 const fs = require("fs");
@@ -28,7 +29,6 @@ const EXACT_VERSION = /^=?\s*\d+\.\d+\.\d+$/;
 
 const paint = (code) => (text) => (process.stdout.isTTY ? `\x1b[${code}m${text}\x1b[0m` : text);
 const red = paint("31");
-const dim = paint("2");
 const green = paint("32");
 
 function solidityFiles(root) {
@@ -53,16 +53,16 @@ function deployable(declaration) {
   );
 }
 
-// What is wrong with one source text: `unreadable` when it does not parse, otherwise one entry in `problems`
-// per deployable declaration and loose version pragma. Both empty means the file passes.
+// What is wrong with one source text, each problem with the number of the line it is at: one per deployable
+// declaration and loose version pragma, or one for a text that does not parse. None means the file passes.
 function examine(text) {
   let ast;
   try {
-    ast = parser.parse(text);
+    ast = parser.parse(text, { loc: true });
   } catch (error) {
     if (error instanceof parser.ParserError) {
       const [first] = error.errors;
-      return { unreadable: `${first.message} (line ${first.line}, column ${first.column})`, problems: [] };
+      return [{ line: first.line, text: `does not parse: ${first.message} (column ${first.column})` }];
     }
     throw error;
   }
@@ -75,58 +75,25 @@ function examine(text) {
     if (declaration.type !== "ContractDefinition" || !deployable(declaration)) {
       continue;
     }
+    const line = declaration.loc.start.line;
     const subject = `deployable ${declaration.kind} '${declaration.name}'`;
     if (versions.length === 0) {
-      problems.push(`${subject} has no solidity pragma`);
+      problems.push({ line, text: `${subject} has no solidity pragma` });
     }
     for (const value of loose) {
-      problems.push(`${subject} has pragma '${value}', which allows more than one compiler version`);
+      problems.push({ line, text: `${subject} has pragma '${value}', which allows more than one compiler version` });
     }
   }
-  return { unreadable: null, problems };
+  return problems;
 }
 
 function main(argv) {
-  const ignored = new Set();
-  const roots = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] !== "--ignore") {
-      roots.push(argv[index]);
-      continue;
-    }
-    if (index + 1 === argv.length) {
-      console.error("pinned-pragma: --ignore needs a file");
-      return 2;
-    }
-    index += 1;
-    ignored.add(path.normalize(argv[index]));
-  }
-  if (roots.length === 0) {
-    roots.push("src");
-  }
-
+  const roots = argv.length === 0 ? ["src"] : argv;
   const files = roots.flatMap(solidityFiles).sort();
   let failed = false;
   for (const file of files) {
-    const { unreadable, problems } = examine(fs.readFileSync(file, "utf8"));
-    if (unreadable) {
-      console.log(red(`✗ ${file}: does not parse: ${unreadable}`));
-      failed = true;
-      continue;
-    }
-    if (ignored.has(path.normalize(file))) {
-      if (problems.length === 0) {
-        console.log(
-          red(`✗ stale .validate-ignore entry: pragma "${file}" — check passes, remove from .validate-ignore`),
-        );
-        failed = true;
-      } else {
-        console.log(dim(`⚠ ${file}: pragma check ignored via .validate-ignore`));
-      }
-      continue;
-    }
-    for (const problem of problems) {
-      console.log(red(`✗ ${file}: ${problem}`));
+    for (const problem of examine(fs.readFileSync(file, "utf8"))) {
+      console.log(red(`✗ ${file}:${problem.line}: ${problem.text}`));
       failed = true;
     }
   }

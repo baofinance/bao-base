@@ -10,10 +10,14 @@ from this one the first time either was touched.
 
 `THEME` is the palette of `bao_base.log` as rich reads it. A check, and any other result a tool prints in
 colour, prints through a rich Console on it, with the palette's marks.
+
+A check with an id is explained in a file of `EXPLANATIONS`, which each of its problems links, as slither's
+"Reference:" links each finding to its detector's page: the terminal holds the problems, and the prose is a click away.
 """
 
 from __future__ import annotations
 
+import os
 import textwrap
 from collections.abc import Sequence
 from typing import NamedTuple
@@ -21,9 +25,12 @@ from typing import NamedTuple
 from rich.console import Console
 from rich.theme import Theme
 
-from bao_base import log
+from bao_base import BAO_BASE, log
 
 THEME = Theme(log.STYLES)
+
+# The folder of the files that explain the checks, one per check id: `<id>.md`.
+EXPLANATIONS = BAO_BASE / "doc" / "checks"
 
 
 class Location(NamedTuple):
@@ -48,29 +55,26 @@ class Problem(NamedTuple):
 
 
 class Check(NamedTuple):
-    """One check, ready to render. `why` states what it is for and `cost` what leaving it unfixed
-    costs; both are read on the failing path, and `--verbose` puts `why` back on every check.
+    """One check, ready to render.
 
-    Both are written as sentences that begin lowercase and are joined with a semicolon rather than a
-    full stop, because neither is a sentence a reader meets on its own - `why` opens the explanation
-    and `cost` continues it. Joining them with ". " read as "…is not a fault. so a disagreement
-    means…" for as long as there have been costs, which only a failing check ever showed.
+    A check with an `id` is explained in `EXPLANATIONS/<id>.md`, which each of its problems links, and `report` prints
+    no prose for it. The id is the name of the module that makes the check, and the one a `bao-validate` directive
+    names to exempt a line from the check (`validate_directives`).
 
-    Each of `problems` is a `Problem`, at the line of source it was found on, or text where there is no
-    such line. `directive_id` is the id a `bao-validate` directive names to exempt a line from the
-    check (`validate_directives`); None for a check no directive exempts."""
+    A check with no id carries its explanation. `why` states what it is for and `cost` what leaving it unfixed costs;
+    both are read on the failing path, and `--verbose` puts `why` back on every check. Both are written as sentences
+    that begin lowercase and are joined with a semicolon rather than a full stop, because neither is a sentence a
+    reader meets on its own - `why` opens the explanation and `cost` continues it. Joining them with ". " read as "…is
+    not a fault. so a disagreement means…" for as long as there have been costs, which only a failing check ever
+    showed.
+
+    Each of `problems` is a `Problem`, at the line of source it was found on, or text where there is no such line."""
 
     name: str
-    why: str
-    cost: str
-    problems: Sequence[str | Problem]
-    directive_id: str | None = None
-
-
-def stale_ignore_entry(check: str, file: str, reason: str) -> str:
-    """The problem of a `.validate-ignore` entry that exempts `file` from `check`, which it passes: `reason` says how it
-    passes."""
-    return f'stale .validate-ignore entry: {check} "{file}" — {reason}, remove from .validate-ignore'
+    why: str = ""
+    cost: str = ""
+    problems: Sequence[str | Problem] = ()
+    id: str | None = None
 
 
 def wrap(text: str, indent: str, width: int, marker: str = "") -> list[str]:
@@ -111,7 +115,9 @@ def report(checks: list[Check], verbose: bool = False) -> None:
     check before, and that reader exists on the first run; by the tenth it is eight paragraphs of
     prose to scroll past to reach the one thing that fired. `--verbose` is that reader's flag, and
     prints `why` for every check - which is what this did unconditionally until it was measured
-    against a real run beside `verify-audit`, whose whole advantage was having no passing half.
+    against a real run beside `verify-audit`, whose whole advantage was having no passing half. A check
+    with an id prints no rationale at all: each of its problems ends with the path of the file that
+    explains it, relative to the current folder, as the problem's own location is.
 
     Raising from here rather than returning a flag is deliberate: every caller is a command whose
     exit status IS its result, and a caller that forgot to re-raise would report a clean run while
@@ -122,20 +128,23 @@ def report(checks: list[Check], verbose: bool = False) -> None:
     for check in checks:
         mark, style = (log.FAILED_MARK, "failed") if check.problems else (log.PASSED_MARK, "passed")
         console.print(f"{mark} {check.name}", style=style, markup=False)
-        # Semicolon, not a full stop: `cost` continues `why`'s sentence and is written to.
-        prose = f"{check.why}; {check.cost}" if check.problems else check.why if verbose else ""
-        # Soft wrap: `wrap` has wrapped each line already, and rich would fold a word it let run past
-        # the edge, a location among them.
-        for line in wrap(prose, indent="    ", width=console.width) if prose else []:
-            console.print(line, style=f"{style}.detail", markup=False, soft_wrap=True)
+        if check.id is None:
+            # Semicolon, not a full stop: `cost` continues `why`'s sentence and is written to.
+            prose = f"{check.why}; {check.cost}" if check.problems else check.why if verbose else ""
+            # Soft wrap: `wrap` has wrapped each line already, and rich would fold a word it let run past
+            # the edge, a location among them.
+            for line in wrap(prose, indent="    ", width=console.width) if prose else []:
+                console.print(line, style=f"{style}.detail", markup=False, soft_wrap=True)
         if not check.problems:
             continue
         failed += 1
+        see = f", see {os.path.relpath(EXPLANATIONS / f'{check.id}.md')}" if check.id else ""
         # Bulleted rather than blank-line separated: each problem stays visibly distinct without the
         # vertical gaps, and a block's own indentation still carries its structure. `*` opens a
         # problem, `-` its details, so depth is readable at a glance rather than counted in spaces.
         for block in check.problems:
-            for line in str(block).splitlines():
+            first, *details = str(block).splitlines()
+            for line in [first + see, *details]:
                 marker = "* " if line == line.lstrip() else "- "
                 for wrapped in wrap(line, indent="    ", width=console.width, marker=marker):
                     console.print(wrapped, style="failed.detail", markup=False, soft_wrap=True)

@@ -7,8 +7,9 @@ a temporary folder. The directives' own check is the last of the checks `exempt`
 import logging
 from pathlib import Path
 
+from bao_base import BAO_BASE
 from bao_base.checks import Check, Location, Problem
-from bao_base.validate_directives import CheckId, exempt
+from bao_base.validate_directives import EXEMPTABLE, CheckId, exempt
 
 
 def source(*lines: str) -> str:
@@ -30,9 +31,9 @@ def at(line: int, text: str = "a problem") -> Problem:
     return Problem(Location("src/A.sol", line), text)
 
 
-def check(directive_id: CheckId, *problems: str | Problem) -> Check:
-    """A check whose problems are `problems`, which a directive exempts by naming `directive_id`."""
-    return Check(f"the check {directive_id}", "why it is here", "what ignoring it costs", list(problems), directive_id)
+def check(check_id: CheckId, *problems: str | Problem) -> Check:
+    """The check `check_id`, whose problems are `problems`."""
+    return Check(f"the check {check_id}", problems=list(problems), id=check_id)
 
 
 def run(root: Path, lines: list[str], *checks: Check) -> tuple[list[Check], Check]:
@@ -78,7 +79,9 @@ def test_a_directive_exempts_only_the_checks_it_names(tmp_path):
     # another check's problem on the line stays
     lines = ["// bao-validate-disable-next-line naming the file predates the convention", "contract B {}"]
 
-    (naming, pragma), directives = run(tmp_path, lines, check(CheckId.NAMING, at(6)), check(CheckId.PRAGMA, at(6)))
+    (naming, pragma), directives = run(
+        tmp_path, lines, check(CheckId.NAMING, at(6)), check(CheckId.PINNED_PRAGMA, at(6))
+    )
 
     assert naming.problems == []
     assert pragma.problems == [at(6)]
@@ -87,9 +90,11 @@ def test_a_directive_exempts_only_the_checks_it_names(tmp_path):
 
 def test_a_directive_names_several_checks_by_commas(tmp_path):
     # each check a directive names is exempted on its line
-    lines = ["// bao-validate-disable-next-line naming,pragma the file predates both", "contract B {}"]
+    lines = ["// bao-validate-disable-next-line naming,pinned-pragma the file predates both", "contract B {}"]
 
-    (naming, pragma), directives = run(tmp_path, lines, check(CheckId.NAMING, at(6)), check(CheckId.PRAGMA, at(6)))
+    (naming, pragma), directives = run(
+        tmp_path, lines, check(CheckId.NAMING, at(6)), check(CheckId.PINNED_PRAGMA, at(6))
+    )
 
     assert naming.problems == []
     assert pragma.problems == []
@@ -154,7 +159,8 @@ def test_a_directive_naming_an_unknown_check_is_a_problem(tmp_path):
     assert locations(directives) == [Location("src/A.sol", 5)], directives.problems
     text = str(directives.problems[0])
     assert "`nameing` is not a check a directive exempts" in text, text
-    assert all(check_id in text for check_id in CheckId), text
+    assert all(check_id in text for check_id in EXEMPTABLE), text
+    assert CheckId.STORAGE_SUCCESSOR not in text, text
 
 
 def test_a_directive_naming_a_check_that_takes_no_directive_is_a_problem(tmp_path):
@@ -183,7 +189,7 @@ def test_a_directive_that_exempts_nothing_is_a_problem(tmp_path):
 
 def test_a_directive_for_a_check_that_did_not_run_is_not_judged(tmp_path):
     # a check run alone judges only its own directives
-    lines = ["// bao-validate-disable-next-line pragma the file predates the convention", "contract B {}"]
+    lines = ["// bao-validate-disable-next-line pinned-pragma the file predates the convention", "contract B {}"]
 
     _, directives = run(tmp_path, lines, check(CheckId.NAMING))
 
@@ -224,3 +230,25 @@ def test_a_problem_with_no_location_is_never_exempted(tmp_path):
     (naming,), _ = run(tmp_path, lines, check(CheckId.NAMING, "src/A.sol:6: a problem written as text"))
 
     assert naming.problems == ["src/A.sol:6: a problem written as text"]
+
+
+# ── each check's id names its module and its explanation ────────────────────────────────────────────
+
+
+def test_each_check_id_names_its_module():
+    # a check is made by the module of its id's name, in bao_base's package, or by the script of that name in bin/
+    unmade = [
+        check_id
+        for check_id in CheckId
+        if not (BAO_BASE / "tool" / "src" / "bao_base" / f"{check_id.replace('-', '_')}.py").is_file()
+        and not (BAO_BASE / "bin" / f"{check_id}.js").is_file()
+    ]
+
+    assert unmade == []
+
+
+def test_each_check_id_has_its_explanation_and_no_file_is_left_over():
+    # a problem links the file of its check's id, and a file that no check links is never read
+    explanations = sorted(path.name for path in (BAO_BASE / "doc" / "checks").iterdir())
+
+    assert explanations == sorted(f"{check_id}.md" for check_id in CheckId)

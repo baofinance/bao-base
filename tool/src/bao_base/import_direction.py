@@ -14,8 +14,10 @@ resolves to, and the command fails. `deprecated/` is not read: forge builds noth
 Comments are removed before imports are read, so an import in a comment is not one. A remapping limited to a context
 (`context:prefix=target`) stops the run, naming it: none of bao-base's repositories has one.
 
+A `bao-validate` directive naming `import-direction` exempts an import's line.
+
 `parse_remappings` and `violations` decide without running anything; `check` runs `forge remappings`, and validate
-runs it with its other checks.
+runs it with its other checks. `main` reports it alone, with the directives read.
 """
 
 from __future__ import annotations
@@ -29,8 +31,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from bao_base import log
-from bao_base.checks import Check, report
+from bao_base.checks import Check, Location, Problem, report
 from bao_base.solidity_source import without_comments
+from bao_base.validate_directives import CheckId, exempt
 
 # The folders whose imports are read, in the order they are reported.
 IMPORTING_FOLDERS = ("src", "script")
@@ -115,27 +118,25 @@ def check(root: Path) -> Check:
         raise log.Failure("\n".join([f"forge remappings exited {done.returncode}", *done.stderr.splitlines()]))
     return Check(
         name=f"src/ and script/ import nothing from a {TEST_FOLDER}/ folder",
-        why=f"imports run one way: {TEST_FOLDER}/ imports script/ and src/, and script/ imports src/",
-        cost=(
-            f"deploy code that imports from a {TEST_FOLDER}/ folder depends on code tests are free to change, and "
-            "compiles test code into every repository that builds it"
-        ),
         problems=[
-            f'{violation.file}:{violation.line}: imports "{violation.imported}", which is {violation.resolved}, '
-            f"in a {TEST_FOLDER}/ folder"
+            Problem(
+                Location(violation.file, violation.line),
+                f'imports "{violation.imported}", which is {violation.resolved}, in a {TEST_FOLDER}/ folder',
+            )
             for violation in violations(root, parse_remappings(done.stdout))
         ],
+        id=CheckId.IMPORT_DIRECTION,
     )
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    """Report the check of the repository the command is run in. `argv` is by default the command line's
-    arguments."""
+    """Report the check of the repository the command is run in, with its directives read. `argv` is by default the
+    command line's arguments."""
     argparse.ArgumentParser(
         prog="import-direction", description="name each import from src/ or script/ into a test/ folder"
     ).parse_args(argv)
-    report([check(Path.cwd())])
+    report(exempt([check(Path.cwd())], Path.cwd()))
     return 0
 
 

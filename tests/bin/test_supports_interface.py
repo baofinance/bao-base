@@ -5,7 +5,7 @@ The fixtures in test/fixtures/supports-interface are built once for the module w
 a build-info with syntax trees, in a project of the run's own (conftest's `forge_project`). Callers.sol asks for IFlat
 and IInherits by their ids. Each test runs the check on that build, scoped to one fixture file, so that the check runs
 its generated forge test in the project, and reads the problems it names for one contract, or the line it logs for a
-contract that passes or a file it passes over.
+contract that passes.
 """
 
 import os
@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import log, storage_successor
+from bao_base import BAO_BASE, log, storage_successor
 from bao_base import supports_interface as mod
+from bao_base.checks import Location, Problem
 
 FIXTURES = "test/fixtures/supports-interface"
 CALLERS = f"{FIXTURES}/Callers.sol"
 CONTRACTS = f"{FIXTURES}/Contracts.sol"
 SCOPE = f"{FIXTURES}/Scope.sol"
-PASSES = f"{FIXTURES}/Passes.sol"
 # the callers that ask for IFlat by its id, as each problem about IFlat names them
 ASKERS_OF_FLAT = f"{CALLERS}:AsksFlat, {CALLERS}:AsksThroughChecker"
 SCRIPT = Path(sys.executable).parent / "bao-supports-interface"
@@ -52,17 +52,39 @@ def run(forge_project, build_info):
     test beside the build, and runs it in the project."""
     build_infos = storage_successor.compiled_build_infos(str(build_info))
 
-    def check(scope, ignored=(), checker_scope=()):
-        return mod.check(
-            build_infos, forge_project, build_info.parent / "supports-interface", scope, ignored, checker_scope
-        )
+    def check(scope, checker_scope=()):
+        return mod.check(build_infos, forge_project, build_info.parent / "supports-interface", scope, checker_scope)
 
     return check
 
 
+def said(problem: Problem | str) -> str:
+    """`problem` as its file and its text, `<file>:<text>`, the line left out: the tests of what a problem says read
+    it so, and the tests of where read its location."""
+    assert isinstance(problem, Problem), problem
+    return f"{problem.location.file}:{problem.text}"
+
+
 def problems_of(run, scope, contract):
-    """The problems the check, scoped to the fixture file `scope`, names for its contract `contract`."""
-    return [problem for problem in run(scope).problems if problem.startswith(f"{scope}:{contract}: ")]
+    """The problems the check, scoped to the fixture file `scope`, names for its contract `contract`, each as `said`
+    gives it."""
+    return [said(problem) for problem in run(scope).problems if said(problem).startswith(f"{scope}:{contract}: ")]
+
+
+def located(run, scope, contract):
+    """The location of each problem the check, scoped to the fixture file `scope`, names for its contract
+    `contract`."""
+    return [
+        problem.location
+        for problem in run(scope).problems
+        if isinstance(problem, Problem) and problem.text.startswith(f"{contract}: ")
+    ]
+
+
+def line_of(fixture, text):
+    """The number of the line of the fixture file `fixture` that holds `text`."""
+    lines = (BAO_BASE / fixture).read_text().splitlines()
+    return next(number for number, line in enumerate(lines, start=1) if text in line)
 
 
 def test_a_contract_that_answers_the_interface_asked_for_passes(run, caplog):
@@ -134,7 +156,7 @@ def test_a_caller_that_asks_through_erc165_checker_is_named(run):
 def test_a_caller_the_checker_scope_takes_is_refused_erc165_checker_alone(run):
     # the checker scope takes callers outside the scope for the ERC165Checker rule alone: there the caller that asks
     # through it is named, and the caller that asks for an interface that inherits functions is not
-    assert run(SCOPE, checker_scope=(CALLERS,)).problems == [
+    assert [said(problem) for problem in run(SCOPE, checker_scope=(CALLERS,)).problems] == [
         f"{CALLERS}:AsksThroughChecker: asks through ERC165Checker, which answers false for a call that fails",
         f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in "
         f"{ASKERS_OF_FLAT}",
@@ -144,28 +166,25 @@ def test_a_caller_the_checker_scope_takes_is_refused_erc165_checker_alone(run):
 def test_an_abstract_contract_and_one_outside_the_scope_are_not_checked(run):
     # of the scope file's two contracts that answer false for IFlat, the check names only the concrete one, and no
     # contract or caller of another fixture file
-    assert run(SCOPE).problems == [
+    assert [said(problem) for problem in run(SCOPE).problems] == [
         f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in "
         f"{ASKERS_OF_FLAT}"
     ]
 
 
-def test_a_file_exempted_is_passed_over(run, caplog):
-    # an ignore entry passes a file over, and the check says so
-    caplog.set_level("INFO", logger=mod.__name__)
-
-    assert run(SCOPE, [SCOPE]).problems == []
-    assert f"{SCOPE}:ConcreteSilentOnFlat: supports-interface check ignored via .validate-ignore" in caplog.messages
-
-
-def test_an_exemption_for_a_file_whose_contracts_pass_is_stale(run):
-    # an ignore entry that exempts nothing is a problem, so the ignore file holds no dead entry
-    assert run(PASSES, [PASSES]).problems == [
-        f'stale .validate-ignore entry: supports-interface "{PASSES}" — check passes, remove from .validate-ignore'
+def test_an_answer_is_named_at_the_contracts_line(run):
+    # a problem of a contract's answer is named at the contract's declaration
+    assert located(run, CONTRACTS, "SilentOnFlat") == [
+        Location(CONTRACTS, line_of(CONTRACTS, "contract SilentOnFlat "))
     ]
 
 
-def test_the_command_reports_the_check_of_a_build_info_folder(forge_project, build_info):
+def test_a_caller_is_named_at_its_interface_id(run):
+    # a problem of a caller is named at the line that asks: its `type(I).interfaceId`
+    assert located(run, CALLERS, "AsksInherits") == [Location(CALLERS, line_of(CALLERS, "type(IInherits).interfaceId"))]
+
+
+def test_the_command_reports_the_check_of_a_build_info_folder(forge_project, build_info, see):
     # the entry point, typed in the project, runs the check on the build-info folder, and fails naming each problem
     result = subprocess.run(
         [str(SCRIPT), str(build_info), "--scope", SCOPE],
@@ -178,6 +197,53 @@ def test_the_command_reports_the_check_of_a_build_info_folder(forge_project, bui
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert (
-        f"    * {SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in "
-        f"{ASKERS_OF_FLAT}"
+        f"    * {SCOPE}:{line_of(SCOPE, 'contract ConcreteSilentOnFlat ')}: ConcreteSilentOnFlat: answers false for "
+        f"IFlat, which it inherits, asked for by its id in {ASKERS_OF_FLAT}" + see(forge_project, "supports-interface")
     ) in lines, result.stdout
+
+
+def test_the_command_reads_directives(tmp_path):
+    # run alone, the check takes a line a directive exempts out of its problems, as validate does: here, a caller that
+    # asks through ERC165Checker, in a project of its own
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "foundry.toml").write_text("[profile.default]\n")
+    (project / "src" / "ERC165Checker.sol").write_text(
+        "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n"
+        "library ERC165Checker {\n"
+        "    function supportsInterface(address, bytes4) internal pure returns (bool) {\n"
+        "        return false;\n"
+        "    }\n"
+        "}\n"
+    )
+    (project / "src" / "Asker.sol").write_text(
+        "// SPDX-License-Identifier: MIT\npragma solidity 0.8.30;\n\n"
+        'import {ERC165Checker} from "./ERC165Checker.sol";\n\n'
+        "contract Asker {\n"
+        "    function asks(address target) external pure returns (bool) {\n"
+        "        // bao-validate-disable-next-line supports-interface the answer is advice, and decides nothing\n"
+        "        return ERC165Checker.supportsInterface(target, 0x01ffc9a7);\n"
+        "    }\n"
+        "}\n"
+    )
+    build = subprocess.run(
+        ["forge", "build", "src", "--build-info", "--build-info-path", "build-info"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
+    assert build.returncode == 0, build.stdout + build.stderr
+
+    result = subprocess.run(
+        [str(SCRIPT), "build-info", "--scope", "src/"],
+        cwd=project,
+        env={**os.environ, "COLUMNS": "1000"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "✓ each contract in src/ answers supportsInterface truly for each interface a caller asks for by its id"
+        in result.stdout.splitlines()
+    ), result.stdout

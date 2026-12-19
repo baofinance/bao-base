@@ -16,7 +16,7 @@ import pytest
 from rich.color import ColorSystem
 from rich.console import Console
 
-from bao_base import log
+from bao_base import BAO_BASE, log
 from bao_base.checks import THEME, Check, Location, Problem, report
 
 PASSING = Check("a passing check", "why it is here", "what ignoring it costs", [])
@@ -111,6 +111,23 @@ def test_a_problem_with_no_location_prints_as_its_text(monkeypatch, capsys):
     found = printed([FAILING], capsys)
 
     assert "    * something: is wrong" in found.splitlines(), found
+
+
+def test_a_problem_links_its_checks_explanation(monkeypatch, capsys):
+    # each problem's first line ends with the path to the file that explains its check, relative to the folder the
+    # command runs in, as a location is, so VS Code's terminal opens either: the check prints no prose of its own
+    monkeypatch.setenv("COLUMNS", "1000")
+    monkeypatch.chdir(BAO_BASE.parent)
+    see = f", see {BAO_BASE.name}/doc/checks/naming.md"
+    problems = [Problem(Location("src/A.sol", 6), "a problem"), "a problem with no line\n  its detail"]
+
+    found = printed([Check("a failing check", problems=problems, id="naming")], capsys).splitlines()
+
+    assert found[1:] == [
+        f"    * src/A.sol:6: a problem{see}",
+        f"    * a problem with no line{see}",
+        "      - its detail",
+    ]
 
 
 class Terminal(io.StringIO):

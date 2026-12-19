@@ -22,8 +22,9 @@ from typing import Any
 
 import pytest
 
-from bao_base import log
 from bao_base import storage_successor as mod
+from bao_base.solidity_source import walk
+from bao_base.validate_directives import CheckId
 
 
 def _int(bits, signed=False):
@@ -1272,7 +1273,7 @@ def _array_of(base):
     return {"nodeType": "ArrayTypeName", "baseType": base}
 
 
-def _build_info_with_struct_doc(text):
+def _build_info_with_struct_doc(text) -> tuple[dict[str, Any], dict[str, Any]]:
     """A build-info of one contract `C` holding a struct `S` with this NatSpec, and a struct with no tag."""
     contract = {
         "nodeType": "ContractDefinition",
@@ -1462,7 +1463,7 @@ def test_tag_that_is_not_a_whole_declaration_is_reported(text):
     # read as nothing, it would leave the change "undocumented" with the line in plain sight, or pass unseen
     # where nothing changed
     build_info, _contract = _build_info_with_struct_doc("@custom:storage-location erc7201:my.ns\n" + text)
-    assert [where for where, _message in mod.malformed_bao_tags(build_info)] == ["C.S"]
+    assert [where for where, _message, _node in mod.malformed_bao_tags(build_info)] == ["C.S"]
 
 
 def _build_info_with_contract_doc(text):
@@ -1483,7 +1484,7 @@ def _build_info_with_contract_doc(text):
 def test_upgrade_reference_that_is_not_whole_is_reported_and_is_no_link(text):
     build_info = _build_info_with_contract_doc(text)
     assert mod._pairs(build_info) == []
-    assert [where for where, _message in mod.malformed_bao_tags(build_info)] == ["C"]
+    assert [where for where, _message, _node in mod.malformed_bao_tags(build_info)] == ["C"]
 
 
 def test_two_upgrade_references_on_one_contract_are_reported():
@@ -1564,9 +1565,9 @@ def test_struct_tag_on_a_node_that_is_not_a_struct_is_reported(tag_line):
     file_level_function = {"nodeType": "FunctionDefinition", "name": "free", "documentation": documentation}
     build_info = {"output": {"sources": {"X.sol": {"ast": {"nodes": [contract, file_level_function]}}}}}
     reports = mod.malformed_bao_tags(build_info)
-    assert [where for where, _message in reports] == ["C", "C.Happened", "C.run", "C.SLOT", "free"], reports
+    assert [where for where, _message, _node in reports] == ["C", "C.Happened", "C.run", "C.SLOT", "free"], reports
     tag = tag_line.split()[0][1:]
-    assert all(tag in message and "only on a struct" in message for _where, message in reports), reports
+    assert all(tag in message and "only on a struct" in message for _where, message, _node in reports), reports
     assert "ContractDefinition" in reports[0][1] and "EventDefinition" in reports[1][1], reports
 
 
@@ -1582,9 +1583,26 @@ def test_upgrade_reference_on_a_node_that_is_not_a_contract_is_reported_and_is_n
     assert "StructDefinition" in reports[0][1], reports
 
 
+def _positioned(build_info):
+    """A copy of the build-info with what forge writes for a node's place that a test's build-info leaves out: each
+    source's id, each source's text, empty where none is given, and each node's `src`, at the start of its source where
+    none is given."""
+    build_info = copy.deepcopy(build_info)
+    if "output" not in build_info:
+        return build_info
+    texts = build_info.setdefault("input", {}).setdefault("sources", {})
+    for at, (path, source) in enumerate(build_info["output"]["sources"].items()):
+        source.setdefault("id", at)
+        texts.setdefault(path, {"content": ""})
+        for node in walk(source["ast"]):
+            if "nodeType" in node:
+                node.setdefault("src", f"0:0:{source['id']}")
+    return build_info
+
+
 def _written(tmp_path, build_info, name="build.json"):
     """The folder, with this build-info written in it as forge writes one."""
-    (tmp_path / name).write_text(json.dumps(build_info))
+    (tmp_path / name).write_text(json.dumps(_positioned(build_info)))
     return str(tmp_path)
 
 
@@ -1618,7 +1636,7 @@ def _linked(node_id, name, predecessor=None, namespace=None):
     return contract
 
 
-def _sources(by_path):
+def _sources(by_path) -> dict[str, Any]:
     """A compiled build-info of these sources: {path: [top-level nodes]}, in that order."""
     return {"output": {"sources": {path: {"ast": {"nodes": nodes}} for path, nodes in by_path.items()}}}
 
@@ -1627,9 +1645,13 @@ def _folder(tmp_path, *build_infos):
     """The folder holding these build-infos as forge writes them, the last one written the newest."""
     for at, build_info in enumerate(build_infos):
         path = tmp_path / f"{at}.json"
-        path.write_text(json.dumps(build_info))
+        path.write_text(json.dumps(_positioned(build_info)))
         os.utime(path, (at + 1, at + 1))
     return str(tmp_path)
+
+
+# forge writes one of these for a later `forge inspect`, beside the build-info holding the compiled output
+_NO_COMPILED_OUTPUT = {"id": "dd58ffd9af95c782", "language": "Solidity", "source_id_to_path": {}}
 
 
 @pytest.fixture
@@ -1722,6 +1744,41 @@ def test_each_side_is_laid_out_from_its_own_build_info(tmp_path, laid_out):
     assert [job[1:] for job in laid_out] == [("src/Pool_v2.sol", "Pool_v2", "S"), ("src/Pool_v3.sol", "Pool_v3", "S")]
 
 
+def test_a_link_is_named_at_the_successors_contract_line(tmp_path):
+    # a link that is not a documented byte-compatible successor is a problem at the line that declares the successor
+    older = _sources({"src/Pool_v2.sol": [_linked(1, "Pool_v2", None, "fx.a")]})
+    successor = _linked(1, "Pool_v3", "src/Pool_v2.sol:Pool_v2")
+    successor["src"] = "10:20:0"
+    newer = _sources({"src/Pool_v3.sol": [successor]})
+    newer["input"] = {"sources": {"src/Pool_v3.sol": {"content": "// a\n// b\ncontract Pool_v3 {}\n"}}}
+
+    found = mod.checks(mod.compiled_build_infos(_folder(tmp_path, older, newer)), ".")
+
+    assert [str(problem).split("\n")[0] for check in found for problem in check.problems] == [
+        "src/Pool_v3.sol:3: Pool_v3 <- Pool_v2 [-]: not a documented byte-compatible successor"
+    ]
+
+
+def test_a_tag_problem_is_named_at_the_declaration_that_carries_it(tmp_path):
+    # a tag not read as it stands is a problem at the line of the struct it is on
+    build_info, contract = _build_info_with_struct_doc("@custom:bao-added")
+    contract["nodes"][0]["src"] = "5:12:0"
+    build_info["input"] = {"sources": {"X.sol": {"content": "abcd\nstruct S {}\n"}}}
+
+    found = mod.checks(mod.compiled_build_infos(_folder(tmp_path, build_info)), ".")
+
+    assert [str(problem) for check in found for problem in check.problems] == [
+        "X.sol:2: C.S: 1 use(s) of @custom:bao-added not of the form `<field>` alone to the end of the line"
+    ]
+
+
+def test_each_check_is_storage_successors():
+    # the three checks share the module's id, and so its explanation
+    found = mod.checks([_sources({})], ".")
+
+    assert [check.id for check in found] == [CheckId.STORAGE_SUCCESSOR] * 3
+
+
 def test_build_infos_without_compiled_output_are_passed_over(tmp_path):
     # forge writes one with no compiled output after `forge inspect`, after the compiled one
     compiled, _contract = _build_info_with_struct_doc("@custom:bao-added")
@@ -1780,7 +1837,7 @@ def test_unrecognized_bao_tag_is_flagged_recognized_ones_ignored():
             }
         }
     }
-    assert mod.unrecognized_bao_tags(build_info) == [("C.S", "bao-renamd-from")]
+    assert [(where, tag) for where, tag, _node in mod.unrecognized_bao_tags(build_info)] == [("C.S", "bao-renamd-from")]
 
 
 # ── which contracts inherit OpenZeppelin's Initializable. bao-validate asks this to decide what a production
@@ -1847,162 +1904,3 @@ def test_another_namespace_does_not_count_as_initializable():
     # a contract with namespaced storage of its own must not be mistaken for an initializable one.
     minter = _contract(70, "Minter", [], [("MinterStorage", "@custom:storage-location erc7201:bao.storage.Minter")])
     assert mod.initializable_contracts(_tree(minter)) == []
-
-
-# ── which contracts have root variables: the state variables solc places in sequential slots. bao-validate fails a
-#    production implementation that has any. solc's storage layout lists them and never lists an ERC-7201 namespaced
-#    field. forge leaves the layout out of the build-info when it would be empty, so a contract with no root variables
-#    has no layout at all. So a build that never asked for layouts has to be an error, and so does one in which the
-#    known contract, built with the others and declaring root variables, has none listed. What the real forge writes
-#    is covered by test_root_storage_with_forge.py. ──
-
-
-def _compiled(layouts, requested=("abi", "storageLayout")):
-    """A build-info in the shape forge writes: `layouts` maps '<source>:<Name>' to that contract's storage entries."""
-    contracts = {}
-    for contract, storage in layouts.items():
-        source, name = contract.split(":")
-        entry: dict[str, object] = {"abi": []}
-        if storage:
-            entry["storageLayout"] = {"storage": storage, "types": {}}
-        contracts.setdefault(source, {})[name] = entry
-    return {
-        "input": {"settings": {"outputSelection": {"*": {"*": list(requested)}}}},
-        "output": {"contracts": contracts},
-    }
-
-
-def _variable(label, slot, offset=0):
-    return {"label": label, "slot": slot, "offset": offset, "type": "t_uint256", "contract": "X"}
-
-
-# forge writes one of these for a later `forge inspect`, beside the build-info holding the compiled output
-_NO_COMPILED_OUTPUT = {"id": "dd58ffd9af95c782", "language": "Solidity", "source_id_to_path": {}}
-
-# the contract built with the others that declares root variables, as bao-validate names it from a project's folder
-_KNOWN = "lib/bao-base/bin/solidity/KnownRootVariablesCanary.sol:KnownRootVariablesCanary"
-_KNOWN_LAYOUT = {_KNOWN: [_variable("first", "0"), _variable("second", "1")]}
-
-
-def test_contract_with_no_root_variables_is_not_listed():
-    assert mod.root_storage([_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": []})], _KNOWN) == []
-
-
-def test_contract_with_a_root_variable_is_listed():
-    assert mod.root_storage([_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": [_variable("first", "0")]})], _KNOWN) == [
-        "src/A.sol:A first slot 0 offset 0"
-    ]
-
-
-def test_every_root_variable_of_every_contract_is_listed():
-    # a contract with none between two with several: each line belongs to its own contract, in slot order
-    build_info = _compiled(
-        {
-            "src/A.sol:A": [_variable("first", "0"), _variable("second", "0", 20)],
-            "src/A.sol:Empty": [],
-            "src/B.sol:B": [_variable("third", "0"), _variable("fourth", "1")],
-            **_KNOWN_LAYOUT,
-        }
-    )
-    assert mod.root_storage([build_info], _KNOWN) == [
-        "src/A.sol:A first slot 0 offset 0",
-        "src/A.sol:A second slot 0 offset 20",
-        "src/B.sol:B third slot 0 offset 0",
-        "src/B.sol:B fourth slot 1 offset 0",
-    ]
-
-
-def test_root_variables_are_listed_from_every_build_info():
-    # a repository using two solc versions has contracts in separate files, and one left unread would look clean
-    assert mod.root_storage(
-        [
-            _compiled({"src/A.sol:A": [_variable("first", "0")]}),
-            _compiled({**_KNOWN_LAYOUT, "src/B.sol:B": [_variable("second", "0")]}),
-        ],
-        _KNOWN,
-    ) == ["src/A.sol:A first slot 0 offset 0", "src/B.sol:B second slot 0 offset 0"]
-
-
-def test_build_info_without_compiled_output_is_passed_over():
-    assert mod.root_storage(
-        [_NO_COMPILED_OUTPUT, _compiled({**_KNOWN_LAYOUT, "src/A.sol:A": [_variable("first", "0")]})], _KNOWN
-    ) == ["src/A.sol:A first slot 0 offset 0"]
-
-
-@pytest.mark.parametrize("build_infos", [[], [_NO_COMPILED_OUTPUT]])
-def test_no_compiled_output_anywhere_is_an_error(build_infos):
-    # nothing was read, which must not look like a build with no root variables
-    with pytest.raises(log.Failure) as refused:
-        mod.root_storage(build_infos, _KNOWN)
-    assert str(refused.value) == "no build-info holds compiled output"
-
-
-def test_build_that_did_not_ask_for_storage_layouts_is_an_error():
-    # every contract would have no layout, which must not look like a build with no root variables
-    with pytest.raises(log.Failure) as refused:
-        mod.root_storage([_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": []}, requested=("abi",))], _KNOWN)
-    assert str(refused.value) == "a build-info did not ask solc for storageLayout"
-
-
-def test_the_known_contract_is_left_out_of_the_listing():
-    # its root variables are there to be found, not reported as a finding
-    assert mod.root_storage([_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": [_variable("first", "0")]})], _KNOWN) == [
-        "src/A.sol:A first slot 0 offset 0"
-    ]
-
-
-def test_a_build_without_the_known_contract_is_an_error():
-    # without it, a build with no layouts at all could not be told from one with no root variables
-    with pytest.raises(log.Failure) as refused:
-        mod.root_storage([_compiled({"src/A.sol:A": []})], _KNOWN)
-    assert str(refused.value) == f"no build-info holds {_KNOWN}"
-
-
-def test_a_build_listing_no_root_variables_for_the_known_contract_is_an_error():
-    # forge asked solc for layouts and wrote none: every contract would look free of root variables
-    with pytest.raises(log.Failure) as refused:
-        mod.root_storage([_compiled({_KNOWN: [], "src/A.sol:A": []})], _KNOWN)
-    assert str(refused.value) == (
-        f"the build-info lists no root variables for {_KNOWN}, given as a contract that declares them"
-    )
-
-
-def test_a_contract_with_the_known_name_at_another_path_is_listed():
-    # a project's own contract of that name is checked like any other, and is not taken for the known contract
-    build_info = _compiled(
-        {**_KNOWN_LAYOUT, "src/KnownRootVariablesCanary.sol:KnownRootVariablesCanary": [_variable("x", "0")]}
-    )
-    assert mod.root_storage([build_info], _KNOWN) == [
-        "src/KnownRootVariablesCanary.sol:KnownRootVariablesCanary x slot 0 offset 0"
-    ]
-
-
-@pytest.mark.parametrize(
-    "written",
-    [
-        "./lib/bao-base/bin/solidity/KnownRootVariablesCanary.sol:KnownRootVariablesCanary",
-        f"{os.getcwd()}/lib/bao-base/bin/solidity/KnownRootVariablesCanary.sol:KnownRootVariablesCanary",
-    ],
-)
-def test_the_known_contract_is_found_however_its_path_is_written(written):
-    # forge drops a leading ./ from the source it records, and validate names bao-base's folder as run finds it
-    assert mod.root_storage([_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": []})], written) == []
-
-
-def test_list_root_storage_reads_every_build_info_in_the_folder(tmp_path, capsys):
-    (tmp_path / "a.json").write_text(json.dumps(_compiled({"src/A.sol:A": [_variable("first", "0")]})))
-    (tmp_path / "b.json").write_text(json.dumps(_NO_COMPILED_OUTPUT))
-    (tmp_path / "c.json").write_text(
-        json.dumps(_compiled({**_KNOWN_LAYOUT, "src/C.sol:C": [_variable("second", "1")]}))
-    )
-    assert mod.main([str(tmp_path), "--list-root-storage", "--known-root-variables", _KNOWN]) == 0
-    assert capsys.readouterr().out == "src/A.sol:A first slot 0 offset 0\nsrc/C.sol:C second slot 1 offset 0\n"
-
-
-def test_list_root_storage_needs_a_known_contract(tmp_path, capsys):
-    # the listing cannot be trusted without one, so it is not given
-    (tmp_path / "a.json").write_text(json.dumps(_compiled({**_KNOWN_LAYOUT, "src/A.sol:A": []})))
-    with pytest.raises(SystemExit) as refused:
-        mod.main([str(tmp_path), "--list-root-storage"])
-    assert refused.value.code == 2
-    assert "--list-root-storage needs --known-root-variables" in capsys.readouterr().err

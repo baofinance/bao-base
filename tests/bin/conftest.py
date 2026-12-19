@@ -38,6 +38,17 @@ def logged(capsys):
     return capsys
 
 
+@pytest.fixture
+def see():
+    """The end of each problem's line of a check: `see(folder, check_id)` is `, see <path>`, the path of the file in
+    bao-base that explains the check `check_id`, relative to `folder`, the one the command runs in."""
+
+    def end(folder: Path, check_id: str) -> str:
+        return f", see {os.path.relpath(BAO_BASE / 'doc' / 'checks' / f'{check_id}.md', folder)}"
+
+    return end
+
+
 # A stand-in for a command a tool runs. It runs under this interpreter by its absolute path, so it never finds itself
 # on PATH. It appends each call's arguments to its record as one JSON line, writes the text it was made with on each
 # stream, and exits with the status it was made with. A call of `--version` alone prints the version it was made with

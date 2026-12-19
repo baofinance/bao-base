@@ -16,7 +16,10 @@ with no body. Comments are removed before headers are read. A check made in the 
 the rule asks for the modifier, which a reader of the header sees. `script/`, `test/` and `deprecated/` are not read:
 nothing there is deployed behind a proxy that users call.
 
-`violations` decides; `check` gives the check that validate runs with its others, and `main` reports it alone.
+A `bao-validate` directive naming `reinitializer-access` exempts a function's line.
+
+`violations` decides; `check` gives the check that validate runs with its others, and `main` reports it alone, with
+the directives read.
 """
 
 from __future__ import annotations
@@ -28,8 +31,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bao_base import log
-from bao_base.checks import Check, report
+from bao_base.checks import Check, Location, Problem, report
 from bao_base.solidity_source import without_comments
+from bao_base.validate_directives import CheckId, exempt
 
 # The folder whose contracts are read.
 SOURCE_FOLDER = "src"
@@ -81,29 +85,25 @@ def check(root: Path) -> Check:
     problem."""
     return Check(
         name=f"every {REINITIALIZER} in {SOURCE_FOLDER}/ carries an access check",
-        why=(
-            f"a {REINITIALIZER} runs once, for whoever calls it first, and is open from the moment it is installed "
-            "unless its upgrade calls it in the same transaction"
-        ),
-        cost=(
-            "anyone can run it before the owner does, and set what it initializes; an access check is a modifier "
-            f"whose name starts with `only`, other than {', '.join(NOT_A_CALLER_CHECK)}, which do not check the caller"
-        ),
         problems=[
-            f"{violation.file}:{violation.line}: {violation.function} is a {REINITIALIZER} with no access check"
+            Problem(
+                Location(violation.file, violation.line),
+                f"{violation.function} is a {REINITIALIZER} with no access check",
+            )
             for violation in violations(root)
         ],
+        id=CheckId.REINITIALIZER_ACCESS,
     )
 
 
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    """Report the check of the repository the command is run in. `argv` is by default the command line's
-    arguments."""
+    """Report the check of the repository the command is run in, with its directives read. `argv` is by default the
+    command line's arguments."""
     argparse.ArgumentParser(
         prog="reinitializer-access", description="name each reinitializer in src/ that has no access check"
     ).parse_args(argv)
-    report([check(Path.cwd())])
+    report(exempt([check(Path.cwd())], Path.cwd()))
     return 0
 
 

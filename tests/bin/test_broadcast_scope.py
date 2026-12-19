@@ -14,6 +14,11 @@ Two properties decide whether the check is worth having, and both fail silently 
 So both directions are pinned here on synthetic sources rather than checked by eye.
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from bao_base import broadcast_scope as mod
 
 
@@ -203,17 +208,41 @@ def test_double_slash_inside_a_string_does_not_comment_out_the_rest_of_the_line(
 # ── the check, over the files of a repository ───────────────────────────────────────────────────
 
 
-def test_check_names_each_config_created_inside_a_broadcast_and_passes_over_an_ignored_file(tmp_path, monkeypatch):
-    # each creation in scope is a problem, named by file, line and the line's text; a file .validate-ignore exempts
-    # is not read
+def test_check_names_each_config_created_inside_a_broadcast(tmp_path):
+    # each creation in scope is a problem, at its file and line, with the line's text
     script = tmp_path / "script"
     script.mkdir()
-    deploy = "vm.startBroadcast();\nConfigPeg_ETH config = new ConfigPeg_ETH();\nvm.stopBroadcast();\n"
-    (script / "Deploy.s.sol").write_text(deploy)
-    (script / "Exempt.s.sol").write_text(deploy)
-    monkeypatch.chdir(tmp_path)
+    (script / "Deploy.s.sol").write_text(DEPLOY)
 
-    found = mod.check(["script"], ["script/Exempt.s.sol"])
+    found = mod.check(tmp_path, ["script"])
 
     assert found.name == "no config object is created inside a vm.startBroadcast() region"
-    assert found.problems == ["script/Deploy.s.sol:2: ConfigPeg_ETH config = new ConfigPeg_ETH();"]
+    assert [str(problem) for problem in found.problems] == [
+        "script/Deploy.s.sol:2: ConfigPeg_ETH config = new ConfigPeg_ETH();"
+    ]
+
+
+# ── the command ─────────────────────────────────────────────────────────────────────────────────────
+
+BROADCAST_SCOPE = Path(sys.executable).parent / "bao-broadcast-scope"
+
+# A script that creates a config inside its broadcast, at line 2.
+DEPLOY = "vm.startBroadcast();\nConfigPeg_ETH config = new ConfigPeg_ETH();\nvm.stopBroadcast();\n"
+
+
+def test_the_command_reads_directives(tmp_path):
+    # run alone, the check takes a line a directive exempts out of its problems, as validate does
+    script = tmp_path / "script"
+    script.mkdir()
+    (script / "Deploy.s.sol").write_text(
+        "vm.startBroadcast();\n"
+        "// bao-validate-disable-next-line broadcast-scope the config is read on chain by the deployed market\n"
+        "ConfigPeg_ETH config = new ConfigPeg_ETH();\nvm.stopBroadcast();\n"
+    )
+
+    result = subprocess.run(
+        [str(BROADCAST_SCOPE)], cwd=tmp_path, env={**os.environ, "COLUMNS": "1000"}, capture_output=True, text=True
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✓ no config object is created inside a vm.startBroadcast() region" in result.stdout.splitlines()

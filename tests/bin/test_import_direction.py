@@ -272,7 +272,7 @@ def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedPr
     )
 
 
-def test_the_command_fails_naming_each_import_into_a_test_folder(tmp_path):
+def test_the_command_fails_naming_each_import_into_a_test_folder(tmp_path, see):
     # the command reads the repository it is run in, with forge's remappings, names each import and fails
     result = run_command(
         tmp_path,
@@ -287,12 +287,13 @@ def test_the_command_fails_naming_each_import_into_a_test_folder(tmp_path):
     assert "✗ src/ and script/ import nothing from a test/ folder" in lines, result.stdout + result.stderr
     assert (
         '    * script/Deploy.s.sol:4: imports "@dependency-test/Mock.sol", which is lib/dependency/test/Mock.sol, in '
-        "a test/ folder" in lines
+        "a test/ folder" + see(tmp_path / "repository", "import-direction") in lines
     ), result.stdout + result.stderr
 
 
 def test_the_command_passes_a_repository_whose_imports_run_one_way(tmp_path):
-    # the command passes a repository whose src/ and script/ import nothing from a test/ folder
+    # the command passes a repository whose src/ and script/ import nothing from a test/ folder, and whose directives
+    # it judges
     result = run_command(
         tmp_path,
         {
@@ -302,4 +303,23 @@ def test_the_command_passes_a_repository_whose_imports_run_one_way(tmp_path):
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.splitlines() == ["✓ src/ and script/ import nothing from a test/ folder"], result.stdout
+    assert result.stdout.splitlines() == [
+        "✓ src/ and script/ import nothing from a test/ folder",
+        "✓ each bao-validate directive can be read, and exempts a problem of each check it names",
+    ], result.stdout
+
+
+def test_the_command_reads_directives(tmp_path):
+    # run alone, the check takes a line a directive exempts out of its problems, as validate does
+    result = run_command(
+        tmp_path,
+        {
+            "script/Deploy.s.sol": source(
+                "// bao-validate-disable-next-line import-direction the mock stands in for a contract not deployed",
+                'import {Mock} from "@dependency-test/Mock.sol";',
+            ),
+        },
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✓ src/ and script/ import nothing from a test/ folder" in result.stdout.splitlines(), result.stdout

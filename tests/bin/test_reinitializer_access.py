@@ -187,7 +187,7 @@ def run_command(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedPr
     )
 
 
-def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp_path):
+def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp_path, see):
     # the command reads the repository it is run in, names each reinitializer with no access check and fails
     result = run_command(
         tmp_path,
@@ -202,17 +202,38 @@ def test_the_command_fails_naming_each_reinitializer_without_an_access_check(tmp
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "✗ every reinitializer in src/ carries an access check" in lines, result.stdout + result.stderr
-    assert "    * src/Token.sol:6: initializeFees is a reinitializer with no access check" in lines, (
-        result.stdout + result.stderr
-    )
+    assert (
+        "    * src/Token.sol:6: initializeFees is a reinitializer with no access check"
+        + see(tmp_path / "repository", "reinitializer-access")
+        in lines
+    ), result.stdout + result.stderr
 
 
 def test_the_command_passes_a_repository_whose_reinitializers_are_all_checked(tmp_path):
-    # the command passes a repository whose every reinitializer has an access check
+    # the command passes a repository whose every reinitializer has an access check, and whose directives it judges
     result = run_command(
         tmp_path,
         {"src/Token.sol": source("    function initializeMarkets() external reinitializer(2) onlyOwner {}")},
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.splitlines() == ["✓ every reinitializer in src/ carries an access check"], result.stdout
+    assert result.stdout.splitlines() == [
+        "✓ every reinitializer in src/ carries an access check",
+        "✓ each bao-validate directive can be read, and exempts a problem of each check it names",
+    ], result.stdout
+
+
+def test_the_command_reads_directives(tmp_path):
+    # run alone, the check takes a line a directive exempts out of its problems, as validate does
+    result = run_command(
+        tmp_path,
+        {
+            "src/Token.sol": source(
+                "    // bao-validate-disable-next-line reinitializer-access the upgrade calls it in its own transaction",
+                "    function initializeFees() external reinitializer(3) {}",
+            ),
+        },
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✓ every reinitializer in src/ carries an access check" in result.stdout.splitlines(), result.stdout

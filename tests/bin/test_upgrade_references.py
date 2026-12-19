@@ -22,6 +22,7 @@ import pytest
 
 from bao_base import log
 from bao_base import upgrade_references as mod
+from bao_base.checks import Location, Problem
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]  # bao-base root
 FIXTURES = "test/fixtures/upgrade-references"
@@ -80,11 +81,16 @@ def inputs(forge_project):
     return out / "oz-validate.txt", out / "bao-upgrade-links.txt"
 
 
-def audit(inputs, scope):
-    """The problems the check finds in the family `scope` names."""
+def found(inputs, scope):
+    """The problems the check finds in the family `scope` names, reading the fixtures' text in bao-base."""
     report, bao_links = inputs
     links = dict(line.split() for line in bao_links.read_text().splitlines() if line.strip())
-    return mod.check(report, links, scope).problems
+    return mod.check(ROOT, report, links, scope).problems
+
+
+def audit(inputs, scope):
+    """The problems the check finds in the family `scope` names, as printed."""
+    return [str(problem) for problem in found(inputs, scope)]
 
 
 def test_middle_version_without_annotation_passes(inputs):
@@ -97,6 +103,17 @@ def test_latest_version_without_annotation_fails(inputs):
     failures = audit(inputs, f"{FIXTURES}/LatestUnannotated.sol")
     assert len(failures) == 1
     assert "LatestUnannotated_v3: no @custom:oz-upgrades-from" in failures[0]
+
+
+def test_a_missing_reference_is_named_at_the_contracts_line(inputs):
+    # the problem is named at the declaration of the contract that names no predecessor
+    fixture = f"{FIXTURES}/LatestUnannotated.sol"
+    lines = (ROOT / fixture).read_text().splitlines()
+    line = next(number for number, text in enumerate(lines, start=1) if "contract LatestUnannotated_v3 " in text)
+
+    assert [problem.location if isinstance(problem, Problem) else None for problem in found(inputs, fixture)] == [
+        Location(fixture, line)
+    ]
 
 
 def test_older_version_may_keep_its_annotation(inputs):
@@ -133,7 +150,7 @@ def test_report_whose_count_disagrees_with_its_lines_is_refused(tmp_path):
     report = tmp_path / "oz-validate.txt"
     report.write_text(" ✔  src/Foo_v2.sol:Foo_v2\n\nSUCCESS (2 upgradeable contracts detected, 2 passed, 0 failed)\n")
     with pytest.raises(log.Failure, match="reports 2 upgradeable contracts but 1 contract lines"):
-        mod.check(report, {}, "src/")
+        mod.check(tmp_path, report, {}, "src/")
 
 
 def test_predecessors_joins_the_report_links_and_the_bao_links(tmp_path):

@@ -1,58 +1,40 @@
 """validate: the checks a repository's Solidity passes before it is pushed.
 
-`yarn validate`, run in a repository's root, reads `.validate-ignore` (below) and builds the repository. An ignore file
-it cannot read, a build that fails, or a build-info it cannot reconcile stops it. Every check then runs, and validate
-reports them all, in this order, and fails if one does:
+`yarn validate`, run in a repository's root, builds the repository. A build that fails, or a build-info it cannot
+reconcile, stops it. Every check then runs, and validate reports them all, in this order, and fails if one does. Each
+check is named after its module, and explained in bao-base's `doc/checks/<check>.md`, which each of its problems links:
 
-1. Each deployable contract and library in `src/` pins one compiler version (`pinned-pragma.js`). It reads the
-   source, not the build: what a build produces depends on the compilers installed, and a pragma that allows
-   more than one version is what makes it so.
-2. OpenZeppelin's upgrades-core validates the build. The arguments given to validate are passed on to it. Its
-   report is shown as it comes, and kept in `out/_validate/oz-validate.txt`, for checks 6 and 7.
-3. `storage-successor`: each `@custom:bao-upgrades-from` link is a documented byte-compatible successor. OpenZeppelin
-   cannot verify a field widened in place inside a namespaced struct: solc does not expose a struct member's NatSpec,
-   so `@custom:oz-retyped-from` cannot reach it (ethereum/solidity#12295, OpenZeppelin/openzeppelin-upgrades#802).
-   A contract that widens one carries `@custom:bao-upgrades-from`, which OpenZeppelin ignores, and the struct
-   carries `@custom:bao-retyped-from`.
-4. `storage-successor`: each hardcoded namespace slot is its namespace's ERC-7201 slot.
-5. `storage-successor`: each `@custom:bao-*` tag is one it reads, written as it reads it.
-6. `upgrade-references`: the latest version of each versioned family in `src/` names its predecessor. A contract in
-   `script/` whose name ends in `_v<n>` is descriptive, not a version chain.
-7. Each contract in `src/` that the report lists keeps its storage in namespaces, and writes in its constructor only
-   what the constructor rule allows (below). These are rules for a production implementation: `lib/`, and a
-   one-shot migrator or a verification helper in `script/`, are not checked.
-8. Each file in `src/` that declares a contract or a library is named after the first it declares.
-9. No import names a path under `src/`, `test/` or `script/` bare: a bare path gives a type a second identity when
-   another repository compiles the file.
-10. No import is relative.
-11. `import-direction`: `src/` and `script/` import nothing from a `test/` folder.
-12. No test calls `vm.setEnv`, which changes the variable for every test running at the time.
-13. `broadcast-scope`: no config object is created inside a `vm.startBroadcast()` region.
-14. `reinitializer-access`: every reinitializer in `src/` carries an access check.
-15. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions. A base's
-    role takes the bit the contract gives it, and the predecessors are those checks 2, 3 and 6 read.
-16. `supports-interface`: each interface a caller asks for by its id (`type(I).interfaceId` outside a
-    `supportsInterface`) declares every function it has, and no caller in `src/` or `script/` asks through
-    OpenZeppelin's `ERC165Checker`. Each contract in `src/` answers ERC-165 true for each interface asked for that it
-    inherits, and false for each it does not. The answers are read by running each contract's code in a forge test the
-    check writes in `out/_validate/supports-interface`.
+1. `pinned-pragma`: each deployable contract and library in `src/` pins one compiler version (`bin/pinned-pragma.js`).
+   It reads the source, not the build: what a build produces depends on the compilers installed.
+2. `upgrades-core`: OpenZeppelin's upgrades-core validates the build. The arguments given to validate are passed on to
+   it. Its report is shown as it comes, and kept in `out/_validate/oz-validate.txt`, for the checks that read it.
+3. `storage-successor`: each `@custom:bao-upgrades-from` link is a documented byte-compatible successor, each hardcoded
+   namespace slot is its namespace's ERC-7201 slot, and each `@custom:bao-*` tag is one it reads, written as it reads it.
+4. `upgrade-references`: the latest version of each versioned family in `src/` names its predecessor.
+5. `root-storage`: each contract in `src/` that upgrades-core lists keeps its storage in namespaces.
+6. `constructor-writes`: each contract in `src/` that upgrades-core lists writes in its constructor only what the
+   constructor rule allows.
+7. `naming`: each file in `src/` is named after the first contract or library it declares.
+8. `bare-imports`: no import names a path under `src/`, `test/` or `script/` bare.
+9. `relative-imports`: no import is relative.
+10. `import-direction`: `src/` and `script/` import nothing from a `test/` folder.
+11. `test-setenv`: no test calls `vm.setEnv`.
+12. `broadcast-scope`: no config object is created inside a `vm.startBroadcast()` region.
+13. `reinitializer-access`: every reinitializer in `src/` carries an access check.
+14. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions.
+15. `supports-interface`: each contract in `src/` answers ERC-165 truly for each interface a caller asks for by its id,
+    and no caller in `src/` or `script/` asks through OpenZeppelin's `ERC165Checker`.
+16. `validate-directives`: each `bao-validate` directive can be read, and exempts a problem of each check it names.
+
+Each problem is named at its file and line. A `// bao-validate-disable-next-line <check> <reason>` comment above the
+line, or a `// bao-validate-disable-line <check> <reason>` comment on it, exempts the problem from the check it names
+(`validate_directives`). A `.validate-ignore` left in the repository stops validate before the build, naming the file:
+its entries are each written as a directive.
 
 The build: `src/` and `script/` are built afresh into `out/_validate`, with build-info and storage layouts, together
 with `KnownRootVariablesCanary`, a contract known to declare root variables. Every forge that validate runs uses a
-cache of its own: `cache/_validate` for the build, and the folder of check 16 for its forge test. The build-info is
-then reconciled for upgrades-core (`reconcile`, which says why).
-
-The constructor rule. A proxy never runs its implementation's constructor, so storage written there is absent from
-the proxy's state. A constructor writes in one of three shapes:
-- a beacon, whose runtime holds Solady's implementation slot, writes its implementation slot, once;
-- a contract that inherits OpenZeppelin's `Initializable` writes once, to the `Initializable` slot: its
-  `_disableInitializers()`. Inheritance is read from the build, not from the bytecode: a contract that forgets the
-  call writes nothing, as a contract with no initializer does, and only its inheritance tells the two apart;
-- any other contract writes nothing.
-
-`.validate-ignore`, in the repository's root, exempts a file from one check. Each line is `<check> <file>`, and `#`
-starts a comment. The checks are `VALID_CHECKS`. An entry for a file that passes its check is stale, and is a problem
-of that check.
+cache of its own: `cache/_validate` for the build, and the folder of supports-interface for its forge test. The
+build-info is then reconciled for upgrades-core (`reconcile`, which says why).
 
 `reconcile` changes a build-info without running anything; `main` builds, runs the checks and reports them.
 """
@@ -71,72 +53,50 @@ from pathlib import Path
 
 from bao_base import (
     BAO_BASE,
+    bare_imports,
     broadcast_scope,
+    constructor_writes,
     import_direction,
     log,
+    naming,
     reinitializer_access,
+    relative_imports,
     role_bits,
+    root_storage,
     storage_successor,
     supports_interface,
+    test_setenv,
     upgrade_references,
+    upgrades_core,
 )
-from bao_base.checks import Check, report, stale_ignore_entry
+from bao_base.checks import EXPLANATIONS, Check, Location, Problem, report
+from bao_base.validate_directives import FOLDERS, CheckId, exempt
 
 LOGGER = logging.getLogger(__name__)
 
 # bao-base's bin folder, which holds the files of other languages validate runs: pinned-pragma.js and the canary.
 BIN = BAO_BASE / "bin"
 
-# The checks a `.validate-ignore` entry can name.
-VALID_CHECKS = (
-    "naming",
-    "pragma",
-    "storage",
-    "upgrades",
-    "bare-imports",
-    "relative-imports",
-    "test-setenv",
-    "broadcast-scope",
-    supports_interface.IGNORE_KEY,
-)
-
 # validate's own build and cache, apart from the project's.
 OUT = "out/_validate"
 BUILD_INFO = f"{OUT}/build-info"
 CACHE = "cache/_validate"
 
-# upgrades-core's report, which upgrade-references and the namespace storage check read.
+# upgrades-core's report, which the checks after it read.
 REPORT = f"{OUT}/oz-validate.txt"
+
+# The source of the contracts deployed, which the checks of a production contract read.
+SCOPE = "src/"
 
 # A contract known to declare root variables, built with the project: the listing of root variables refuses a build
 # that lists none for it (its source says why).
 CANARY = BIN / "solidity" / "KnownRootVariablesCanary.sol"
 
-# OpenZeppelin's Initializable slot (ERC-7201): `cast index-erc7201 openzeppelin.storage.Initializable`.
-INITIALIZABLE_SLOT = "f0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00"
-
-# Solady UpgradeableBeacon's implementation slot. It is written in assembly, so no storage layout lists it.
-BEACON_IMPLEMENTATION_SLOT = "911c5a209f08d5ec5e"
-
-# A line of upgrades-core's report names a contract in its second field, after the pass mark. An "(upgrades from
-# ...)" suffix names a predecessor, which has a line of its own.
-_REPORTED_CONTRACT = re.compile(r"\.sol:[A-Za-z_][A-Za-z0-9_]*$")
-
-# A line that declares a contract or a library, with the name declared.
-_DECLARATION = re.compile(r"\s*(?:abstract\s+)?(?:contract|library)\s+(\w+)")
-
-_BARE_IMPORT = re.compile(r'import\s.*"(?:src|test|script)/[^"]*"')
-_RELATIVE_IMPORT = re.compile(r'import\s.*"(?:\.\.|\.)/[^"]*"')
-_SET_ENV = re.compile(r"vm\.setEnv\s*\(")
-
-# A line of `cast disassemble` that writes storage.
-_SSTORE = re.compile(r"\bSSTORE\b", re.IGNORECASE)
+# A problem pinned-pragma.js prints: its mark, then `<file>:<line>: <text>`.
+_PINNED_PRAGMA_PROBLEM = re.compile(rf"^{re.escape(log.FAILED_MARK)} (?P<file>[^:\s]+):(?P<line>\d+): (?P<text>.*)$")
 
 # An upgrade annotation's line in a contract's documentation.
 _UPGRADE_ANNOTATION = re.compile(r"^[ \t]*@custom:(?:oz|bao)-upgrades-from\b.*$\n?", re.MULTILINE)
-
-# The mark pinned-pragma.js gives a file it exempts.
-_PRAGMA_IGNORED_MARK = "⚠"
 
 
 class ReconcileError(log.Failure):
@@ -213,106 +173,43 @@ def reconcile(build_info: dict, root: Path) -> bool:
     return changed
 
 
-def _ignored(subject: str, check: str, detail: str = "") -> None:
-    LOGGER.info(f"{subject}: {check} check ignored via .validate-ignore{detail}")
-
-
-def _output(command: list[str], description: str) -> str:
-    """What `command` prints. A failing status stops the run, naming the command by `description`."""
-    finished = subprocess.run(command, stdout=subprocess.PIPE, text=True, encoding="utf-8")
-    if finished.returncode != 0:
-        raise log.Failure(f"{description} exited with status {finished.returncode}")
-    return finished.stdout
-
-
-def _solidity_files(root: Path, folder: str, pattern: str = "*.sol") -> list[str]:
-    """The files under `root/folder` that match `pattern`, as `root`-relative paths, sorted. None for a folder that
-    is not there."""
-    base = root / folder
-    if not base.is_dir():
-        return []
-    return sorted(path.relative_to(root).as_posix() for path in base.rglob(pattern) if path.is_file())
-
-
-def _lines_found(
-    root: Path, files: list[str], pattern: re.Pattern[str], check: str, ignores: set[tuple[str, str]]
-) -> list[str]:
-    """`<file>:<number>: <line>` for each line of `files` in which `pattern` is found. A file `.validate-ignore`
-    exempts from `check` is passed over, and said so."""
-    found = []
-    for file in files:
-        if (check, file) in ignores:
-            _ignored(file, check)
-            continue
-        lines = (root / file).read_text(encoding="utf-8").split("\n")
-        found.extend(
-            f"{file}:{number}: {line.strip()}" for number, line in enumerate(lines, start=1) if pattern.search(line)
-        )
-    return found
-
-
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
-    """Build the repository the command is run in, run validate's checks on it, and report them all. `argv`, by
-    default the command line's arguments, is passed on to upgrades-core."""
+    """Build the repository the command is run in, run validate's checks on it, and report them all, with its
+    directives read. `argv`, by default the command line's arguments, is passed on to upgrades-core."""
     argv = sys.argv[1:] if argv is None else argv
     root = Path.cwd()
     os.environ["FOUNDRY_CACHE_PATH"] = CACHE
 
-    ignores: set[tuple[str, str]] = set()
-    ignore_file = root / ".validate-ignore"
-    if ignore_file.exists():
-        unreadable = []
-        for number, line in enumerate(ignore_file.read_text(encoding="utf-8").split("\n"), start=1):
-            fields = line.split("#", 1)[0].split(maxsplit=1)
-            if not fields:
-                continue
-            check = fields[0]
-            file = fields[1].strip() if len(fields) > 1 else ""
-            if check not in VALID_CHECKS:
-                unreadable.append(
-                    f".validate-ignore:{number}: unknown check '{check}' (valid: {' '.join(VALID_CHECKS)})"
-                )
-            if not file or not (root / file).exists():
-                unreadable.append(f".validate-ignore:{number}: file does not exist: '{file}'")
-            ignores.add((check, file))
-        if unreadable:
-            raise log.Failure("\n".join([".validate-ignore has errors: fix them before continuing", *unreadable]))
+    if (root / ".validate-ignore").exists():
+        explained = os.path.relpath(EXPLANATIONS / f"{CheckId.VALIDATE_DIRECTIVES}.md")
+        raise log.Failure(
+            ".validate-ignore is not read: write each of its entries as a directive above the line it exempts, then "
+            f"delete it; {explained} explains the directive"
+        )
 
     found: list[Check] = []
 
-    # pinned-pragma.js marks each problem it finds, which becomes a problem of the check; its other lines are said
+    # pinned-pragma.js prints each problem it finds with its mark, and says its other lines
     pinned = subprocess.run(
-        [
-            "node",
-            str(BIN / "pinned-pragma.js"),
-            *(argument for entry, file in sorted(ignores) if entry == "pragma" for argument in ("--ignore", file)),
-            "src",
-        ],
-        stdout=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
+        ["node", str(BIN / "pinned-pragma.js"), "src"], stdout=subprocess.PIPE, text=True, encoding="utf-8"
     )
-    pragma_problems = []
+    pragma_problems: list[str | Problem] = []
     for line in pinned.stdout.splitlines():
         if line.startswith(f"{log.FAILED_MARK} "):
-            pragma_problems.append(line.removeprefix(f"{log.FAILED_MARK} "))
+            located = _PINNED_PRAGMA_PROBLEM.match(line)
+            if located is None:
+                raise log.Failure(f"pinned-pragma.js printed a problem with no file and line: {line}")
+            pragma_problems.append(Problem(Location(located["file"], int(located["line"])), located["text"]))
         elif line:
-            LOGGER.info(line.removeprefix(f"{_PRAGMA_IGNORED_MARK} ").removeprefix(f"{log.PASSED_MARK} "))
+            LOGGER.info(line.removeprefix(f"{log.PASSED_MARK} "))
     if pinned.returncode != 0 and not pragma_problems:
         pragma_problems.append(f"pinned-pragma.js exited {pinned.returncode}")
     found.append(
         Check(
             name="each deployable contract and library in src/ pins one compiler version",
-            why=(
-                "what a build produces depends on the compilers installed, and a pragma that allows more than one "
-                "version lets it vary"
-            ),
-            cost=(
-                "the bytecode deployed can differ from the bytecode tested; pin one exact version, for example "
-                "`pragma solidity 0.8.30;`"
-            ),
             problems=pragma_problems,
+            id=CheckId.PINNED_PRAGMA,
         )
     )
 
@@ -351,235 +248,24 @@ def main(argv: list[str] | None = None) -> int:
         if reconcile(build_info, root):
             path.write_text(json.dumps(build_info, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
-    upgrades_core = [
-        "npx",
-        "@openzeppelin/upgrades-core",
-        "validate",
-        BUILD_INFO,
-        "--exclude",
-        "lib/**",
-        "--exclude",
-        "test/**",
-        *argv,
-    ]
-    LOGGER.info("+ " + shlex.join(upgrades_core))
-    # the report is printed as it comes and kept, as `tee` would
-    with (
-        open(root / REPORT, "w", encoding="utf-8") as kept,
-        subprocess.Popen(upgrades_core, stdout=subprocess.PIPE, text=True, encoding="utf-8") as process,
-    ):
-        assert process.stdout is not None, "Popen was given stdout=PIPE"
-        for line in process.stdout:
-            sys.stdout.write(line)
-            kept.write(line)
-    found.append(
-        Check(
-            name="OpenZeppelin upgrades-core validates each upgradeable contract",
-            why=(
-                "OpenZeppelin's check that a contract is safe behind a proxy, and that its storage stays compatible "
-                "with the predecessor it names"
-            ),
-            cost="an unsafe implementation, or one whose storage moves, goes behind a proxy that holds users' state",
-            problems=[f"upgrades-core exited {process.returncode}; its report is {REPORT}"]
-            if process.returncode
-            else [],
-        )
-    )
-
+    found.append(upgrades_core.check(root, BUILD_INFO, REPORT, argv))
     build_infos = storage_successor.compiled_build_infos(str(root / BUILD_INFO))
     found.extend(storage_successor.checks(build_infos, str(root)))
     bao_links = dict(storage_successor.links(build_infos))
-    found.append(upgrade_references.check(root / REPORT, bao_links, "src/"))
-
-    contracts = [
-        fields[1]
-        for fields in (line.split() for line in (root / REPORT).read_text(encoding="utf-8").split("\n"))
-        if len(fields) > 1 and _REPORTED_CONTRACT.search(fields[1])
-    ]
+    found.append(upgrade_references.check(root, root / REPORT, bao_links, SCOPE))
+    reported = [f"{line['path']}:{line['name']}" for line in upgrade_references.contract_lines(root / REPORT)]
+    found.append(root_storage.check(build_infos, reported, f"{CANARY}:KnownRootVariablesCanary", SCOPE))
     initializable = set(storage_successor.initializable(build_infos))
-    # each line is `<source>:<Name> <variable> slot <slot> offset <offset>`
-    root_variables: dict[str, list[str]] = {}
-    for line in storage_successor.root_storage(build_infos, f"{CANARY}:KnownRootVariablesCanary"):
-        contract, variable = line.split(maxsplit=1)
-        root_variables.setdefault(contract, []).append(variable)
-    storage_problems = []
-    for contract in contracts:
-        if not contract.startswith("src/"):
-            continue
-        file = contract.split(":", 1)[0]
-        problems = []
-
-        variables = root_variables.get(contract, [])
-        if ("storage", file) in ignores:
-            if not variables:
-                problems.append(stale_ignore_entry("storage", file, "check passes"))
-            else:
-                _ignored(contract, "storage")
-        elif variables:
-            problems.append("\n".join([f"Root storage in {contract}:", *(f"  {variable}" for variable in variables)]))
-
-        inspect = ["forge", "inspect", "--out", OUT, contract]
-        creation = _output([*inspect, "bytecode"], f"forge inspect {contract} bytecode").replace("\n", "")
-        runtime = _output([*inspect, "deployedBytecode"], f"forge inspect {contract} deployedBytecode")
-        runtime = runtime.replace("\n", "")
-        is_beacon = BEACON_IMPLEMENTATION_SLOT in runtime
-        if ("upgrades", file) in ignores:
-            if is_beacon:
-                problems.append(stale_ignore_entry("upgrades", file, "beacon auto-detected"))
-            else:
-                _ignored(contract, "upgrades")
-        elif creation == "0x" or runtime == "0x":
-            problems.append(
-                f"Constructor does not call _disableInitializers(); (no creation/runtime bytecode) in {contract}"
-            )
-        else:
-            # the whole creation code, because the slot can sit in the immutable data appended after the runtime
-            references_slot = not is_beacon and INITIALIZABLE_SLOT in creation
-            position = creation.lower().rfind(runtime.removeprefix("0x").lower())
-            if position >= 0:
-                constructor = creation[:position]
-            else:
-                LOGGER.warning(f"Couldn't locate runtime inside creation for {contract}; scanning full creation code")
-                constructor = creation
-            disassembly = _output(["cast", "disassemble", constructor], f"cast disassemble of {contract}'s constructor")
-            writes = sum(1 for line in disassembly.split("\n") if _SSTORE.search(line))
-            if is_beacon:
-                if writes == 0:
-                    problems.append(f"Beacon constructor does not write implementation slot (no SSTORE) in {contract}")
-                elif writes > 1:
-                    problems.append(f"Beacon constructor performs multiple SSTOREs in {contract}")
-            elif contract in initializable:
-                if writes == 0:
-                    problems.append(f"Constructor does not call _disableInitializers() (no SSTORE) in {contract}")
-                elif writes > 1:
-                    problems.append(
-                        f"Constructor performs multiple SSTOREs in {contract} (only Initializable write allowed)"
-                    )
-                if not references_slot:
-                    problems.append(f"Constructor does not reference Initializable slot (erc7201) in {contract}")
-            else:
-                if writes > 0:
-                    problems.append(
-                        f"Constructor performs {writes} SSTORE(s) in {contract}"
-                        " (does not inherit Initializable, so must write no storage)"
-                    )
-                if references_slot:
-                    problems.append(
-                        f"Constructor references the Initializable slot (erc7201) in {contract},"
-                        " which does not inherit Initializable"
-                    )
-        if not problems:
-            LOGGER.log(log.INFO1, f"{contract}: storage in namespaces, and a constructor the rule allows")
-        storage_problems.extend(problems)
-    found.append(
-        Check(
-            name=(
-                "each contract in src/ keeps its storage in namespaces, and its constructor writes only what the "
-                "constructor rule allows"
-            ),
-            why=(
-                "a proxy never runs its implementation's constructor, so what the constructor writes is absent from "
-                "the proxy's state, and a variable at the root takes a slot every later version must keep"
-            ),
-            cost=(
-                "the proxy runs without state its implementation assumes, or an upgrade overwrites a root variable; "
-                "keep state in an ERC-7201 namespace, and let a constructor write only a beacon's implementation "
-                "slot or `_disableInitializers()`"
-            ),
-            problems=storage_problems,
-        )
-    )
-
-    naming_problems = []
-    for file in _solidity_files(root, "src"):
-        declarations = (_DECLARATION.match(line) for line in (root / file).read_text(encoding="utf-8").split("\n"))
-        declared = next((match.group(1) for match in declarations if match), None)
-        if declared is None:
-            continue  # an interface-only file
-        name = Path(file).stem
-        if ("naming", file) in ignores:
-            if name == declared:
-                naming_problems.append(stale_ignore_entry("naming", file, "check passes"))
-            else:
-                _ignored(file, "naming", f" (filename '{name}', contract '{declared}')")
-        elif name != declared:
-            naming_problems.append(f"{file}: filename '{name}' does not match '{declared}'")
-    found.append(
-        Check(
-            name="each file in src/ is named after the first contract or library it declares",
-            why=(
-                "a contract is found by its file's name: by a reader, and by a command that takes a path, such as "
-                "`forge inspect src/X.sol:X`"
-            ),
-            cost="a contract is looked for in the wrong file; rename the file after the contract, or the contract",
-            problems=naming_problems,
-        )
-    )
-
-    importing = [*_solidity_files(root, "src"), *_solidity_files(root, "script"), *_solidity_files(root, "test")]
-    found.append(
-        Check(
-            name="no import names a path under src/, test/ or script/ bare",
-            why="a bare path gives a type a second identity when another repository compiles the file",
-            cost=(
-                "the other repository's build fails; import through the remapped prefix (@bao/, @bao-test/, "
-                "@bao-script/, etc.)"
-            ),
-            problems=_lines_found(root, importing, _BARE_IMPORT, "bare-imports", ignores),
-        )
-    )
-    found.append(
-        Check(
-            name="no import is relative",
-            why=(
-                "each import names its file one way, through the remapped prefix, so a search for a file's imports "
-                "finds them all"
-            ),
-            cost=(
-                "an import a search misses is missed when its file moves or is renamed; import through the remapped "
-                "prefix (@bao/, @bao-test/, @bao-script/, etc.)"
-            ),
-            problems=_lines_found(root, importing, _RELATIVE_IMPORT, "relative-imports", ignores),
-        )
-    )
+    found.append(constructor_writes.check(OUT, build_infos, reported, initializable, SCOPE))
+    found.append(naming.check(root))
+    found.append(bare_imports.check(root))
+    found.append(relative_imports.check(root))
     found.append(import_direction.check(root))
-    found.append(
-        Check(
-            name="no test calls vm.setEnv",
-            why=(
-                "forge runs tests in parallel in one process, so vm.setEnv changes the variable for every test "
-                "running at the time"
-            ),
-            cost=(
-                "a test reads another's value, and passes or fails by the order the tests run in; read the variable "
-                "through a virtual function, and override it in the test"
-            ),
-            problems=_lines_found(
-                root,
-                [*_solidity_files(root, "test"), *_solidity_files(root, "script", "*.t.sol")],
-                _SET_ENV,
-                "test-setenv",
-                ignores,
-            ),
-        )
-    )
-    found.append(
-        broadcast_scope.check(
-            ["src", "script", "test"], [file for entry, file in sorted(ignores) if entry == "broadcast-scope"]
-        )
-    )
+    found.append(test_setenv.check(root))
+    found.append(broadcast_scope.check(root, list(FOLDERS)))
     found.append(reinitializer_access.check(root))
-    found.append(role_bits.check(build_infos, upgrade_references.predecessors(root / REPORT, bao_links), "src/"))
-    found.append(
-        supports_interface.check(
-            build_infos,
-            root,
-            root / OUT / supports_interface.WORK,
-            "src/",
-            {file for entry, file in ignores if entry == supports_interface.IGNORE_KEY},
-            ("script/",),
-        )
-    )
+    found.append(role_bits.check(build_infos, upgrade_references.predecessors(root / REPORT, bao_links), SCOPE))
+    found.append(supports_interface.check(build_infos, root, root / OUT / supports_interface.WORK, SCOPE, ("script/",)))
 
-    report(found)
+    report(exempt(found, root))
     return 0

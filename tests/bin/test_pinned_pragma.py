@@ -6,7 +6,8 @@ pinned pragma names a single exact version, `0.8.30` or `=0.8.30`. A pragma that
 leaves the choice to whichever compilers a machine has installed, which is what the check exists to prevent.
 
 The check reads source text with @solidity-parser/parser and never builds, so its verdict cannot depend on the
-compilers installed either. These tests run the real script on small source trees in a temporary directory.
+compilers installed either. Each problem is printed at the line of the declaration it is about,
+`<file>:<line>: <problem>`. These tests run the real script on small source trees in a temporary directory.
 """
 
 import shutil
@@ -49,7 +50,7 @@ def test_a_caret_pragma_on_a_contract_fails(tmp_path):
     write(tmp_path, "src/Caret.sol", contract("Caret", "^0.8.30"))
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Caret.sol: deployable contract 'Caret' has pragma '^0.8.30'" in result.stdout
+    assert "src/Caret.sol:2: deployable contract 'Caret' has pragma '^0.8.30'" in result.stdout
 
 
 def test_a_range_pragma_on_a_contract_fails(tmp_path):
@@ -57,7 +58,23 @@ def test_a_range_pragma_on_a_contract_fails(tmp_path):
     write(tmp_path, "src/Ranged.sol", contract("Ranged", ">=0.8.28 <0.9.0"))
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Ranged.sol: deployable contract 'Ranged'" in result.stdout
+    assert "src/Ranged.sol:2: deployable contract 'Ranged'" in result.stdout
+
+
+def test_a_problem_names_the_declarations_line(tmp_path):
+    # each deployable declaration is named at its own line, so a directive above it exempts it alone
+    write(
+        tmp_path,
+        "src/Two.sol",
+        "pragma solidity ^0.8.30;\n\ncontract First {\n    function f() external {}\n}\n\n"
+        "contract Second {\n    function f() external {}\n}\n",
+    )
+    result = check(tmp_path, "src")
+    assert result.returncode == 1
+    assert [line for line in result.stdout.splitlines() if line.startswith("✗ src/Two.sol:")] == [
+        "✗ src/Two.sol:3: deployable contract 'First' has pragma '^0.8.30', which allows more than one compiler version",
+        "✗ src/Two.sol:7: deployable contract 'Second' has pragma '^0.8.30', which allows more than one compiler version",
+    ]
 
 
 def test_a_contract_beside_an_abstract_base_is_still_checked(tmp_path):
@@ -71,7 +88,7 @@ def test_a_contract_beside_an_abstract_base_is_still_checked(tmp_path):
     )
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/WithBase.sol: deployable contract 'WithBase'" in result.stdout
+    assert "src/WithBase.sol:5: deployable contract 'WithBase'" in result.stdout
     assert "'Base'" not in result.stdout
 
 
@@ -85,7 +102,7 @@ def test_an_abstract_contract_inside_a_comment_does_not_exempt_the_file(tmp_path
     )
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Commented.sol: deployable contract 'Commented'" in result.stdout
+    assert "src/Commented.sol:5: deployable contract 'Commented'" in result.stdout
 
 
 def test_a_library_with_an_external_function_is_deployable_even_when_the_signature_spans_lines(tmp_path):
@@ -103,7 +120,7 @@ def test_a_library_with_an_external_function_is_deployable_even_when_the_signatu
     )
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Checks.sol: deployable library 'Checks'" in result.stdout
+    assert "src/Checks.sol:2: deployable library 'Checks'" in result.stdout
 
 
 def test_a_library_with_a_public_function_is_deployable(tmp_path):
@@ -116,7 +133,7 @@ def test_a_library_with_a_public_function_is_deployable(tmp_path):
     )
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Shared.sol: deployable library 'Shared'" in result.stdout
+    assert "src/Shared.sol:2: deployable library 'Shared'" in result.stdout
 
 
 def test_a_library_of_internal_functions_may_keep_a_range(tmp_path):
@@ -149,7 +166,7 @@ def test_a_deployable_contract_without_a_pragma_fails(tmp_path):
     write(tmp_path, "src/Unpragmad.sol", "contract Unpragmad {\n    function f() external {}\n}\n")
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Unpragmad.sol: deployable contract 'Unpragmad' has no solidity pragma" in result.stdout
+    assert "src/Unpragmad.sol:1: deployable contract 'Unpragmad' has no solidity pragma" in result.stdout
 
 
 def test_every_solidity_pragma_in_the_file_must_be_exact(tmp_path):
@@ -161,7 +178,7 @@ def test_every_solidity_pragma_in_the_file_must_be_exact(tmp_path):
     )
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Twice.sol: deployable contract 'Twice' has pragma '>=0.8.0'" in result.stdout
+    assert "src/Twice.sol:3: deployable contract 'Twice' has pragma '>=0.8.0'" in result.stdout
 
 
 def test_other_pragmas_are_not_version_pragmas(tmp_path):
@@ -175,28 +192,12 @@ def test_other_pragmas_are_not_version_pragmas(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_source_that_does_not_parse_fails(tmp_path):
-    # an unreadable file is a failure, never a silent pass
+def test_a_file_that_does_not_parse_is_named_at_the_parsers_line(tmp_path):
+    # an unreadable file is a failure, never a silent pass, named at the line the parser stopped on
     write(tmp_path, "src/Broken.sol", "pragma solidity 0.8.30;\ncontract Broken { function f( }\n")
     result = check(tmp_path, "src")
     assert result.returncode == 1
-    assert "src/Broken.sol: does not parse" in result.stdout
-
-
-def test_an_ignored_file_is_reported_and_not_failed(tmp_path):
-    # a .validate-ignore `pragma` entry exempts its file, visibly
-    write(tmp_path, "src/Legacy.sol", contract("Legacy", "^0.8.20"))
-    result = check(tmp_path, "--ignore", "src/Legacy.sol", "src")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "src/Legacy.sol: pragma check ignored via .validate-ignore" in result.stdout
-
-
-def test_an_ignore_entry_for_a_file_that_passes_is_reported_as_stale(tmp_path):
-    # an exemption for a file that passes is reported, so it cannot hide a range added later
-    write(tmp_path, "src/Fixed.sol", contract("Fixed", "0.8.30"))
-    result = check(tmp_path, "--ignore", "src/Fixed.sol", "src")
-    assert result.returncode == 1
-    assert 'stale .validate-ignore entry: pragma "src/Fixed.sol"' in result.stdout
+    assert "✗ src/Broken.sol:2: does not parse: " in result.stdout
 
 
 def test_a_tree_with_no_sources_passes(tmp_path):
@@ -230,5 +231,5 @@ def test_the_check_needs_no_compiler(tmp_path):
     only_node = {"PATH": str(Path(node).parent), "HOME": str(tmp_path / "home")}
     result = check(tmp_path, "src", environment=only_node)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "src/Caret.sol: deployable contract 'Caret'" in result.stdout
+    assert "src/Caret.sol:2: deployable contract 'Caret'" in result.stdout
     assert "'Exact'" not in result.stdout
