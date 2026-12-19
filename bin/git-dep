@@ -27,7 +27,8 @@ and with git's own status when a git command failed.
 
 uv starts it on the Python that bao-base requires, which its first lines ask for. uv downloads that Python
 where this computer lacks it. The script runs before bao-base's environment exists, so it uses the standard library
-only. It takes bao-base's folder from bao-base's package, found by that package's folder.
+only, and its first lines name no package: uv needs no lock for it. It takes bao-base's folder from bao-base's
+package, found by that package's folder.
 """
 
 from __future__ import annotations

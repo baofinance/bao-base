@@ -3,9 +3,10 @@
 
 A tool is an entry point of bao-base's pyproject.toml, `bao-<name>`, in bao-base's environment. `uv sync` first brings
 the environment up to date with its lock, building it when it is missing; like `uv run`, it keeps what the lock does
-not name. `run` then starts the tool itself, with what `uv run` gives a program: the environment in VIRTUAL_ENV, its
-commands first on the PATH, and uv's path in UV. `uv run` would wait for the tool in its place, and turn an end by a
-signal into exit status 128 + the signal's number, so the signal would not reach `run`'s caller.
+not name. It fails, and writes nothing, when the lock does not match pyproject.toml (`--locked`): `uv lock` writes the
+lock. `run` then starts the tool itself, with what `uv run` gives a program (bao_base.uv_environment), and uv's path in
+UV. `uv run` would wait for the tool in its place, and turn an end by a signal into exit status 128 + the signal's
+number, so the signal would not reach `run`'s caller.
 
 `run` writes a line before the tool and a line after it, to standard error, and ends as the tool ended: with its exit
 code, or by the signal that ended it (bao_base.program). A tool that failed is reported, and one that a signal other
@@ -16,7 +17,7 @@ uv says, and which of bao-base's messages show (bao_base.log). The tool's Python
 so a log that joins its output and its messages holds them in the order written.
 
 The system's python3 runs this file, before bao-base's environment exists, so it uses only the standard library and
-bao_base.log and bao_base.program, which do too.
+bao_base.log, bao_base.program and bao_base.uv_environment, which do too.
 """
 
 import logging
@@ -31,7 +32,7 @@ from pathlib import Path
 BAO_BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
 
-from bao_base import log, program  # noqa: E402 (found through the folder the line above adds)
+from bao_base import log, program, uv_environment  # noqa: E402 (found through the folder the line above adds)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -67,15 +68,12 @@ def main(arguments: list[str]) -> int:
         quiet = []
     else:
         quiet = ["--verbose"]
-    # uv's environment, which UV_PROJECT_ENVIRONMENT names when it is not .venv; uv takes a relative path from bao-base
-    folder = BAO_BASE / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv")
+    folder = uv_environment.folder(BAO_BASE)
     installed = folder / "bin" / entry_point
     environment = {
-        **os.environ,
+        **uv_environment.given_to_a_program(folder),
         "BAO_BASE_DIR": os.path.relpath(BAO_BASE),
         "PYTHONUNBUFFERED": "1",
-        "VIRTUAL_ENV": str(folder),
-        "PATH": f"{folder / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
         "UV": uv,
     }
 
@@ -83,7 +81,7 @@ def main(arguments: list[str]) -> int:
     started = time.time()
     try:
         try:
-            synced = program.run([uv, *quiet, "sync", "--project", str(BAO_BASE), "--inexact"])
+            synced = program.run([uv, *quiet, "sync", "--project", str(BAO_BASE), "--locked", "--inexact"])
             if synced != 0:
                 status = synced
                 failure = f"{name} did not start: uv exited {synced} bringing the environment of {BAO_BASE} up to date"

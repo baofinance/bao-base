@@ -48,17 +48,27 @@ def test_the_script_runs_by_its_path_before_any_alias_exists(world):
     assert from_a_subfolder.stdout == from_the_top.stdout
 
 
+def inline_metadata() -> dict:
+    """What the script's inline metadata asks uv for."""
+    block = re.search(r"^# /// script\n(.*?)^# ///$", SCRIPT.read_text(), re.MULTILINE | re.DOTALL)
+    assert block is not None, "the script has no inline metadata for uv"
+    return tomllib.loads("\n".join(line.removeprefix("#").strip() for line in block.group(1).splitlines()))
+
+
 def test_uv_starts_the_script_on_the_python_bao_base_requires():
     # The script's first line has uv start it, on the Python its inline metadata asks for, which uv downloads where
     # this computer lacks it. That range is bao-base's own, which the tests run the script on.
-    script = SCRIPT.read_text()
-    block = re.search(r"^# /// script\n(.*?)^# ///$", script, re.MULTILINE | re.DOTALL)
-    assert block is not None, "the script has no inline metadata for uv"
-    asked = tomllib.loads("\n".join(line.removeprefix("#").strip() for line in block.group(1).splitlines()))
     required = tomllib.loads((BAO_BASE / "pyproject.toml").read_text())["project"]["requires-python"]
 
-    assert script.splitlines()[0] == "#!/usr/bin/env -S uv run --script"
-    assert asked["requires-python"] == required
+    assert SCRIPT.read_text().splitlines()[0] == "#!/usr/bin/env -S uv run --script"
+    assert inline_metadata()["requires-python"] == required
+
+
+def test_the_scripts_first_lines_name_no_package():
+    # uv runs the script with no lock, so its inline metadata names no package: one named there would be installed at
+    # whatever version uv found, which differs between computers and between runs. The script needs only the standard
+    # library.
+    assert "dependencies" not in inline_metadata()
 
 
 def test_setup_writes_the_alias_and_git_then_runs_git_dep(ready):

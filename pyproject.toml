@@ -1,3 +1,6 @@
+# After any edit of this file, run `uv lock`, which writes uv.lock to match it. Every uv command bao-base starts runs
+# with --locked, and fails while uv.lock does not match this file.
+
 [project]
 name = "bao-base"
 version = "0.1.0"
@@ -101,6 +104,7 @@ bao-validate = "bao_base.validation:main"
 bao-verify-audit = "bao_base.verify_audit:main"
 bao-verify-batch = "bao_base.forge_test_runs:run_verify_batch"
 bao-verify-script = "bao_base.forge_test_runs:run_verify_script"
+bao-wake = "bao_base.wake:main"
 bao-workflow_copy = "bao_base.workflow_copy:main"
 
 [build-system]

@@ -102,7 +102,7 @@ runs:
       run: |
         # install python project dependencies
         cd ${{ inputs.cwd }}
-        [[ -f pyproject.toml ]] && uv sync || echo "No pyproject.toml found, skipping python dependencies installation"
+        [[ -f pyproject.toml ]] && uv sync --locked || echo "No pyproject.toml found, skipping python dependencies installation"
 
     - name: Install node
       uses: actions/setup-node@v6

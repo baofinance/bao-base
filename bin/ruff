@@ -2,13 +2,15 @@
 """ruff from bao-base's environment: the `ruff.path` each repository's `.vscode/settings.json` names.
 
 bao-base's pyproject.toml holds ruff's version and its `[tool.ruff]` settings, and `uv run` runs ruff in that
-environment, building it first when it is missing or behind its lock. `-qq` because the editor speaks to ruff
-over its standard input and output, which no line of uv's may enter. The standard library only: the editor
-starts this with the system's python3, outside any environment.
+environment, building it first when it is missing or behind its lock, and failing, without writing the lock, when
+the lock does not match pyproject.toml (`--locked`). `-qq` because the editor speaks to ruff over its standard input
+and output, which no line of uv's may enter. The standard library only: the editor starts this with the system's
+python3, outside any environment.
 """
 
 import os
 import sys
 from pathlib import Path
 
-os.execvp("uv", ["uv", "-qq", "run", "--project", str(Path(__file__).resolve().parent.parent), "ruff", *sys.argv[1:]])
+bao_base = str(Path(__file__).resolve().parent.parent)
+os.execvp("uv", ["uv", "-qq", "run", "--locked", "--project", bao_base, "ruff", *sys.argv[1:]])

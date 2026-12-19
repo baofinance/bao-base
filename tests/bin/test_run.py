@@ -7,17 +7,16 @@ conflated: the status has to reach the caller intact so a wrapper can tell "the 
 regression" from "the tooling broke".
 """
 
-import json
 import os
 import re
 import shutil
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
+from environment_commands import environment_calls, environment_command
 
 RUN = Path(__file__).resolve().parents[2] / "run"
 BAO_BASE = RUN.parent
@@ -59,35 +58,12 @@ def uv_flags(uv) -> list[list[str]]:
     return [arguments[: arguments.index("sync")] for arguments in uv.calls()]
 
 
-# The entry point of a test's environment: it records its arguments and the variables `run` gave it, then runs the
-# test's Python.
-_ENTRY_POINT = """#!{python}
-import json, os, sys
-seen = {{name: os.environ.get(name) for name in ("VIRTUAL_ENV", "PATH", "UV", "PYTHONUNBUFFERED")}}
-with open({record!r}, "a") as record:
-    record.write(json.dumps({{"arguments": sys.argv[1:], "environment": seen}}) + "\\n")
-{body}
-"""
-
-
 def bao_base_environment(folder: Path, tool: str = "validate", body: str = "") -> Path:
     """`folder`/environment, an environment of the test's own for `UV_PROJECT_ENVIRONMENT` to name: its bin/ holds the
-    entry point `bao-<tool>`, which records each call (`tool_calls`), then runs the Python `body`. Returns it."""
+    entry point `bao-<tool>`, which records each call (`environment_calls`), then runs the Python `body`. Returns it."""
     environment = folder / "environment"
-    (environment / "bin").mkdir(parents=True)
-    entry_point = environment / "bin" / f"bao-{tool}"
-    record = environment / "calls.jsonl"
-    entry_point.write_text(_ENTRY_POINT.format(python=sys.executable, record=str(record), body=body))
-    entry_point.chmod(0o755)
+    environment_command(environment, f"bao-{tool}", body)
     return environment
-
-
-def tool_calls(environment: Path) -> list[dict]:
-    """Each call of the entry point in `environment`: its arguments, and the variables it saw."""
-    record = environment / "calls.jsonl"
-    if not record.exists():
-        return []
-    return [json.loads(line) for line in record.read_text().splitlines()]
 
 
 def copy_of_run(tmp_path: Path, pyproject: str | None = None) -> Path:
@@ -101,17 +77,14 @@ def copy_of_run(tmp_path: Path, pyproject: str | None = None) -> Path:
     return root.resolve()
 
 
-MISSING_PACKAGE = "no-such-package-for-bao-base-tests"
-
-
 def run_where_uv_cannot_build(tmp_path: Path) -> tuple[Path, subprocess.CompletedProcess]:
-    """`run tool` at the default verbosity, from a copy whose pyproject.toml declares `bao-tool` and depends on a
-    package that does not exist. uv runs offline, so it reads only its cache, and cannot build the environment.
-    Returns the copy's folder, and what the run did."""
+    """`run tool` at the default verbosity, from a copy whose pyproject.toml declares `bao-tool` and that has no
+    uv.lock: uv builds no environment without the lock it is told to keep to (--locked). It runs offline, so it reads
+    only its cache. Returns the copy's folder, and what the run did."""
     root = copy_of_run(
         tmp_path,
         '[project]\nname = "scratch"\nversion = "0"\nrequires-python = ">=3.11"\n'
-        f'dependencies = ["{MISSING_PACKAGE}"]\n\n[project.scripts]\nbao-tool = "scratch:main"\n',
+        'dependencies = []\n\n[project.scripts]\nbao-tool = "scratch:main"\n',
     )
     result = run_script(
         "tool",
@@ -124,14 +97,15 @@ def run_where_uv_cannot_build(tmp_path: Path) -> tuple[Path, subprocess.Complete
 
 def test_run_brings_the_environment_up_to_date_with_the_uv_found_on_the_path(tmp_path, recording_stub):
     # `run` has the uv that uv's installer put on the PATH bring bao-base's environment up to date with its lock, and
-    # installs no uv of its own. Like `uv run`, the sync keeps what the lock does not name (--inexact).
+    # installs no uv of its own. The sync fails on a lock that does not match pyproject.toml (--locked), and, like
+    # `uv run`, keeps what the lock does not name (--inexact).
     uv = recording_stub("uv")
     environment = bao_base_environment(tmp_path)
 
     result = run_script("validate", path=uv.environ["PATH"], env={"UV_PROJECT_ENVIRONMENT": str(environment)})
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uv_syncs(uv) == [["sync", "--project", str(BAO_BASE), "--inexact"]]
+    assert uv_syncs(uv) == [["sync", "--project", str(BAO_BASE), "--locked", "--inexact"]]
 
 
 def test_a_tool_runs_in_bao_bases_root_environment(tmp_path, recording_stub):
@@ -144,7 +118,7 @@ def test_a_tool_runs_in_bao_bases_root_environment(tmp_path, recording_stub):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert [call[call.index("--project") + 1] for call in uv_syncs(uv)] == [str(BAO_BASE)]
-    assert len(tool_calls(environment)) == 1
+    assert len(environment_calls(environment)) == 1
 
 
 def test_the_tool_is_given_what_uv_run_gives_a_program(tmp_path, recording_stub):
@@ -156,7 +130,7 @@ def test_the_tool_is_given_what_uv_run_gives_a_program(tmp_path, recording_stub)
     result = run_script("validate", path=uv.environ["PATH"], env={"UV_PROJECT_ENVIRONMENT": str(environment)})
 
     assert result.returncode == 0, result.stdout + result.stderr
-    seen = tool_calls(environment)[0]["environment"]
+    seen = environment_calls(environment)[0]["environment"]
     assert seen["VIRTUAL_ENV"] == str(environment)
     assert seen["PATH"] == f"{environment / 'bin'}{os.pathsep}{uv.environ['PATH']}"
     assert seen["UV"] == str(uv.folder / "uv")
@@ -181,7 +155,9 @@ def test_a_name_runs_its_entry_point_with_the_arguments_unchanged(tmp_path, reco
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [call["arguments"] for call in tool_calls(environment)] == [["--flag", "-v", "-vv", "-q", "--quiet", "a b"]]
+    assert [call["arguments"] for call in environment_calls(environment)] == [
+        ["--flag", "-v", "-vv", "-q", "--quiet", "a b"]
+    ]
 
 
 @pytest.mark.parametrize(
@@ -204,11 +180,12 @@ def test_uv_is_as_quiet_as_the_verbosity_asks(tmp_path, recording_stub, verbosit
 
 
 def test_uvs_error_is_shown_at_the_default_verbosity(tmp_path):
-    # When uv cannot build the environment, the tool never starts, and uv's error says why.
+    # When uv cannot build the environment, the tool never starts, and uv's error says why: here, that there is no
+    # lock.
     _, result = run_where_uv_cannot_build(tmp_path)
 
     assert result.returncode != 0, result.stdout + result.stderr
-    assert MISSING_PACKAGE in result.stderr, result.stderr
+    assert "Unable to find lockfile" in result.stderr, result.stderr
 
 
 def test_a_sync_uv_could_not_do_is_reported_by_what_was_observed(tmp_path):
@@ -222,6 +199,32 @@ def test_a_sync_uv_could_not_do_is_reported_by_what_was_observed(tmp_path):
     assert report in result.stderr, result.stderr
 
 
+def test_a_lock_out_of_step_with_pyproject_stops_run_and_is_not_written(tmp_path):
+    # Every uv command bao-base starts runs --locked: a uv.lock that does not match pyproject.toml stops `run` before
+    # its tool starts, with uv's status, and the lock stays as it was. `uv lock`, typed after the edit, writes it. The
+    # starter is a copy, with a project that has no dependencies, so the real uv needs nothing but its own, offline.
+    project = (
+        '[project]\nname = "scratch"\nversion = "{version}"\nrequires-python = ">=3.11"\ndependencies = []\n\n'
+        "[tool.uv]\npackage = false\n"
+    )
+    root = copy_of_run(tmp_path, project.format(version="0"))
+    subprocess.run(["uv", "lock", "--offline", "--project", str(root)], check=True, capture_output=True)
+    (root / "pyproject.toml").write_text(project.format(version="1"))
+    lock = (root / "uv.lock").read_bytes()
+
+    result = run_script(
+        "tool",
+        cwd=tmp_path,
+        run=root / "run",
+        env={"BAO_BASE_VERBOSITY": "0", "UV_OFFLINE": "1", "UV_PROJECT_ENVIRONMENT": str(root / ".venv")},
+    )
+
+    report = f"tool did not start: uv exited {result.returncode} bringing the environment of {root} up to date\n"
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert report in result.stderr, result.stderr
+    assert (root / "uv.lock").read_bytes() == lock
+
+
 def test_a_sync_that_fails_ends_run_with_uvs_status_and_starts_no_tool(tmp_path, recording_stub):
     uv = recording_stub("uv", exit_code=3)
     environment = bao_base_environment(tmp_path)
@@ -229,7 +232,7 @@ def test_a_sync_that_fails_ends_run_with_uvs_status_and_starts_no_tool(tmp_path,
     result = run_script("validate", path=uv.environ["PATH"], env={"UV_PROJECT_ENVIRONMENT": str(environment)})
 
     assert result.returncode == 3, result.stdout + result.stderr
-    assert tool_calls(environment) == []
+    assert environment_calls(environment) == []
     line = f"      validate did not start: uv exited 3 bringing the environment of {BAO_BASE} up to date"
     assert line in result.stderr.splitlines(), result.stderr
 
@@ -247,7 +250,7 @@ def test_run_starts_the_tool_unbuffered(tmp_path, recording_stub):
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert tool_calls(environment)[0]["environment"]["PYTHONUNBUFFERED"] == "1"
+    assert environment_calls(environment)[0]["environment"]["PYTHONUNBUFFERED"] == "1"
 
 
 def test_run_slither_runs_its_runner_in_bao_bases_root_environment(tmp_path, recording_stub):
@@ -262,8 +265,8 @@ def test_run_slither_runs_its_runner_in_bao_bases_root_environment(tmp_path, rec
     result = run_script("slither", path=uv.environ["PATH"], cwd=work, env={"UV_PROJECT_ENVIRONMENT": str(environment)})
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uv_syncs(uv) == [["sync", "--project", str(BAO_BASE), "--inexact"]]
-    assert [call["arguments"] for call in tool_calls(environment)] == [[]]
+    assert uv_syncs(uv) == [["sync", "--project", str(BAO_BASE), "--locked", "--inexact"]]
+    assert [call["arguments"] for call in environment_calls(environment)] == [[]]
 
 
 def test_a_relative_project_environment_is_found_in_bao_base(tmp_path, recording_stub):
@@ -282,7 +285,7 @@ def test_a_relative_project_environment_is_found_in_bao_base(tmp_path, recording
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert len(tool_calls(environment)) == 1
+    assert len(environment_calls(environment)) == 1
 
 
 def test_bin_ruff_runs_the_ruff_of_bao_bases_environment(tmp_path, recording_stub):
@@ -304,7 +307,8 @@ def test_bin_ruff_runs_the_ruff_of_bao_bases_environment(tmp_path, recording_stu
     assert result.returncode == 0, result.stdout + result.stderr
     # the flags before `run` set only how much uv says
     calls = uv.calls()
-    assert [call[call.index("run") :] for call in calls] == [["run", "--project", str(BAO_BASE), "ruff", "--version"]]
+    expected = ["run", "--locked", "--project", str(BAO_BASE), "ruff", "--version"]
+    assert [call[call.index("run") :] for call in calls] == [expected]
 
 
 def test_run_without_uv_on_the_path_stops_and_names_uv():
@@ -413,8 +417,8 @@ def test_a_name_runs_its_entry_point_though_bin_holds_a_bash_file_of_that_name(t
     )
 
     assert not ran.exists(), result.stdout + result.stderr
-    assert uv_syncs(uv) == [["sync", "--project", str(root), "--inexact"]], result.stdout + result.stderr
-    assert len(tool_calls(environment)) == 1, result.stdout + result.stderr
+    assert uv_syncs(uv) == [["sync", "--project", str(root), "--locked", "--inexact"]], result.stdout + result.stderr
+    assert len(environment_calls(environment)) == 1, result.stdout + result.stderr
     assert result.returncode == 0, result.stdout + result.stderr
 
 
