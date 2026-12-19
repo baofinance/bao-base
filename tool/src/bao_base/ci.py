@@ -12,17 +12,19 @@ of an action may share a name.
 A run stops at its first failing step, as GitHub does. With `--keep-going` it carries on past each failing step, and
 fails at the end: a run left going while no one watches ends with every failure in it. Ctrl-C stops a run either way.
 
-A run that stops part-way, at a failing step or at Ctrl-C, carries on with `--retry` from the step that stopped, or
-with `--skip` from the step after it; `--keep-going` combines with either. `tmp/.ci-state` records where it stopped,
-from before each step starts until every step of the run has passed. Once a step fails the record stays at it, so a
-run that kept going carries on from its first failure.
+`tmp/.ci-state` records a run: the action argument it was given, the actions it covers, and each step that passed, by
+its action, its name and its command. A run writes the record before its first step and adds each step as it passes.
+It removes the record once every step has passed. `--rerun` runs each step the record does not list as passed, in run
+order: the steps that failed, the step Ctrl-C stopped and the steps not reached. A step counts as passed only while
+its action, name and command match a line of the record, so a step added or changed since the run runs again. With no
+run recorded, `--rerun` runs every step. `--keep-going` combines with it.
 
 Each step opens with a rule across the screen: a dash and the step's name, then dashes to the screen's edge. The
 command follows on a line of its own. The step ends with a line saying whether it passed, failed or was interrupted,
 and how long it took. These print as a check's result does, at every verbosity.
 
 A run ends with a report. Its first line says how the run ended, and lists the ids of the steps that failed. Then come
-each step that failed or was interrupted, in run order, the step `--retry` carries on from, and a summary line
+each step that failed or was interrupted, in run order, the count of steps `--rerun` would run, and a summary line
 counting the steps that failed, passed, were interrupted and were not run.
 """
 
@@ -44,10 +46,7 @@ LOGGER = logging.getLogger(__name__)
 
 MARKER = "# ci-execute-next-line"
 
-RESUME = (
-    "Run 'yarn CI --retry' (or -r) to carry on from {step}, or 'yarn CI --skip' (or -s) to carry on from the step "
-    "after it."
-)
+RERUN = "Run 'yarn CI --rerun' (or -r) to run the {steps} that did not pass."
 
 # A workflow reaches an action through a `uses:` naming a folder in the repository. The other kind of `uses:` names a
 # published action (actions/checkout@v6), which has no local path.
@@ -71,6 +70,16 @@ def name_of_step(action: str, index: int, steps: list[tuple[str, str]]) -> str:
     return f"{action} [{index + 1}/{len(steps)}] {steps[index][0]}"
 
 
+def key_of(action: str, step: tuple[str, str]) -> str:
+    """How the record names a step of `action` that passed, `step` being its name and command: the action and the name,
+    then the command, as `test-foundry/coverage yarn coverage`. A step whose name or command changed is another step."""
+    return f"{action}/{step[0]} {step[1]}"
+
+
+def steps_counted(count: int) -> str:
+    return f"{count} step{'' if count == 1 else 's'}"
+
+
 @log.entry_point
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="CI", description=summary(__doc__))
@@ -78,11 +87,12 @@ def main(argv: list[str] | None = None) -> int:
         "action", nargs="?", help="one folder of bao-base's .github/actions; without it, each one the workflows use"
     )
     parser.add_argument("-d", "--debug", action="store_true", help="list the steps a run would run, and run none")
-    resume = parser.add_mutually_exclusive_group()
-    resume.add_argument(
-        "-r", "--retry", action="store_true", help="carry on the stopped run from the step that stopped"
+    parser.add_argument(
+        "-r",
+        "--rerun",
+        action="store_true",
+        help="run only the steps the recorded run did not pass; with no run recorded, every step",
     )
-    resume.add_argument("-s", "--skip", action="store_true", help="carry on the stopped run from the step after it")
     parser.add_argument(
         "-k", "--keep-going", action="store_true", help="carry on past each failing step; the run fails at the end"
     )
@@ -92,42 +102,52 @@ def main(argv: list[str] | None = None) -> int:
     workflows_dir = Path.cwd() / ".github" / "workflows"
     state_file = Path.cwd() / "tmp" / ".ci-state"
     action_argument = arguments.action
-    resuming = arguments.retry or arguments.skip
 
-    # What a stopped run left: the action argument it was given, where it stopped, and the actions it finished. A new
-    # run leaves the file alone until it records its own first step, so a run stopped by a mistyped action name or a
-    # broken action.yml leaves the stopped run resumable.
-    stopped_action = ""
-    stopped_step = 0
-    completed: list[str] = []
-    if resuming:
-        if not state_file.is_file():
-            invocation = f"yarn CI {action_argument}" if action_argument else "yarn CI"
-            LOGGER.error(f"no .ci-state file found — run '{invocation}' first")
-            return 1
+    # What the recorded run left: the actions it covers, and the key of each step that passed. A new run starts with
+    # no step passed. A new run leaves the file alone until it starts its first step, so a run stopped by a mistyped
+    # action name or a broken action.yml leaves the recorded run to rerun.
+    recorded_actions: list[str] = []
+    passed_keys: set[str] = set()
+    rerunning = arguments.rerun and state_file.is_file()
+    if arguments.rerun and not rerunning:
+        LOGGER.info(f"no run is recorded in {state_file}, so every step runs")
+    if rerunning:
         text = state_file.read_text()
-        record = {words[0]: words[1:] for words in (line.split() for line in text.splitlines()) if words}
-        stopped = record.get("stopped", [])
-        if len(stopped) != 2 or not stopped[1].isdigit():
-            LOGGER.error(f"{state_file} does not record where a run stopped; it holds:\n{text}")
-            return 1
-        stopped_action, stopped_step = stopped[0], int(stopped[1])
-        completed = record.get("completed", [])
-        stopped_run = " ".join(record.get("action", []))
-        # An action argument says which action to run; --retry and --skip carry on the run that stopped. Naming
-        # another run than the one recorded asks for both, and either reading does something nobody asked for.
-        if action_argument is not None and action_argument != stopped_run:
-            if stopped_run:
+        recorded: dict[str, str] = {}
+        # A line this version does not read is refused, not passed over: a guess at its meaning could leave out a
+        # step that did not pass.
+        for line in text.splitlines():
+            keyword, _, rest = line.partition(" ")
+            if keyword == "passed":
+                passed_keys.add(rest)
+            elif keyword not in ("action", "actions"):
+                LOGGER.error(f"{state_file} holds a line this version of bao-CI does not read: {line}")
+                return 1
+            elif keyword in recorded:
+                LOGGER.error(f"{state_file} holds more than one '{keyword}' line")
+                return 1
+            else:
+                recorded[keyword] = rest
+        for keyword in ("action", "actions"):
+            if keyword not in recorded:
+                LOGGER.error(f"{state_file} has no '{keyword}' line; it holds:\n{text}")
+                return 1
+        recorded_run = recorded["action"]
+        # An action argument says which action to run; --rerun reruns the run recorded. Naming another run than the
+        # one recorded asks for both, and either reading does something nobody asked for.
+        if action_argument is not None and action_argument != recorded_run:
+            if recorded_run:
                 LOGGER.error(
-                    f"the run to resume was started as '{stopped_run}', so it cannot be resumed as '{action_argument}'"
+                    f"the run recorded was started as '{recorded_run}', so it cannot be rerun as '{action_argument}'"
                 )
             else:
                 LOGGER.error(
-                    f"the run to resume was started with no action, so it cannot be resumed as '{action_argument}'"
+                    f"the run recorded was started with no action, so it cannot be rerun as '{action_argument}'"
                 )
             return 1
-        # carrying on covers what the stopped run covered, so a bare --retry needs no argument back
-        action_argument = stopped_run or None
+        # a rerun covers what the recorded run covered, so a bare --rerun needs no argument back
+        action_argument = recorded_run or None
+        recorded_actions = recorded["actions"].split()
 
     # Each action the run covers, with the workflows that use it, for the run to announce.
     actions: dict[str, str] = {}
@@ -153,20 +173,21 @@ def main(argv: list[str] | None = None) -> int:
             "(workflows whose name ends 'latest.yml' are not among those looked at)"
         )
         return 1
-    if resuming and stopped_action not in actions:
+    # The steps of a recorded action that did not pass cannot be run when the run no longer covers it, and a rerun
+    # without them would read as the run finished.
+    uncovered = [f"'{action}'" for action in recorded_actions if action not in actions]
+    if uncovered:
         LOGGER.error(
-            f"the run to resume stopped in '{stopped_action}', which this run does not cover\n"
+            f"the run recorded covers {', '.join(uncovered)}, which this run does not cover\n"
             f"this run covers: {' '.join(actions)}"
         )
         return 1
 
     # Every action is read before any step runs, so a malformed action.yml stops the run before it has run anything.
-    # Each action the run reaches: its name, the workflows that use it, its steps, and the step it starts at.
-    reached: list[tuple[str, str, list[tuple[str, str]], int]] = []
+    # Each action the run covers: its name, the workflows that use it, its steps, and the places of the steps to run.
+    reached: list[tuple[str, str, list[tuple[str, str]], list[int]]] = []
     skipped: list[str] = []
     for action, workflows in actions.items():
-        if resuming and action in completed:
-            continue
         action_yml = actions_dir / action / "action.yml"
         if not action_yml.is_file():
             # The valid names are written down nowhere else: they are the folders that hold an action.yml.
@@ -211,44 +232,49 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             names = [step["id"]] if len(replayed) == 1 else [f"{step['id']}_{n}" for n in range(1, len(replayed) + 1)]
             steps.extend(zip(names, replayed))
-        # One name stands for one command: in every message, and in the record a resume reads.
+        # One name stands for one command: in every message, and in the record a rerun reads.
         names = [name for name, _ in steps]
         shared = sorted({name for name in names if names.count(name) > 1})
         if shared:
             LOGGER.error(f"{action_yml} names more than one replayed command {', '.join(shared)}")
             return 1
+        reached.append(
+            (action, workflows, steps, [i for i, step in enumerate(steps) if key_of(action, step) not in passed_keys])
+        )
 
-        # Only the action the run stopped in starts part-way; the ones after it have not been reached.
-        start = 0
-        if resuming and action == stopped_action:
-            if stopped_step >= len(steps):
-                LOGGER.error(
-                    f"the run to resume stopped at step {stopped_step + 1} of {action}, which has {len(steps)}"
-                )
-                return 1
-            start = stopped_step
-            if arguments.skip:
-                LOGGER.info(f"Skipping {name_of_step(action, start, steps)}: {steps[start][1]}")
-                start += 1
-            else:
-                LOGGER.info(f"Retrying from {name_of_step(action, start, steps)}: {steps[start][1]}")
-        reached.append((action, workflows, steps, start))
+    # the steps the run is to pass: for a rerun, those the recorded run did not pass; otherwise every step
+    to_pass = sum(len(to_run) for _, _, _, to_run in reached)
+    if rerunning:
+        total = sum(len(steps) for _, _, steps, _ in reached)
+        LOGGER.info(f"Rerunning each step that did not pass in the run recorded in {state_file}: {to_pass} of {total}")
 
-    # The file is removed at the end only when it records this run: the stopped run this one carries on, or a run
-    # that recorded a step of its own.
-    records_this_run = resuming
+    def write_record() -> None:
+        """The record of this run, in place of any before it: the run, and each of its steps that has passed."""
+        keys = (key_of(action, step) for action, _, steps, _ in reached for step in steps)
+        lines = [
+            f"action {action_argument}" if action_argument else "action",
+            f"actions {' '.join(actions)}",
+            *(f"passed {key}" for key in keys if key in passed_keys),
+        ]
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text("\n".join(lines) + "\n")
+
+    # The file is removed at the end only when it records this run: the run this one reruns, or a run that recorded a
+    # step of its own.
+    records_this_run = rerunning
     # What the steps came to: for each step that failed or was interrupted, in run order, its id and its line in the
     # report; and the count passed.
     failures: list[tuple[str, str]] = []
     passed = 0
     interrupted = False
-    # the step the file records for a resume to carry on from, which the report names
-    resume_from = ""
     # the rule and the closing line of each step, beside the run's other messages
     console = Console(stderr=True, theme=THEME, markup=False, highlight=False, soft_wrap=True)
-    for action, workflows, steps, start in reached:
+    for action, workflows, steps, to_run in reached:
+        # an action whose steps have all passed is not announced: a rerun runs nothing of it
+        if not to_run:
+            continue
         LOGGER.info(f"=== {workflows} -> {action} ===" if workflows else f"=== {action} ===")
-        for index in range(start, len(steps)):
+        for index in to_run:
             step_id, command = steps[index]
             step_name = name_of_step(action, index, steps)
             # A rule cuts a title wider than the screen, so the command follows whole, on a line of its own.
@@ -257,18 +283,11 @@ def main(argv: list[str] | None = None) -> int:
             if arguments.debug:
                 LOGGER.debug("skipping execution")
                 continue
-            # The step to resume at is recorded before the step runs. A run stops in three ways, and only a failing
-            # step returns here: Ctrl-C stops this process along with the step, and a machine that goes away runs
-            # nothing more. With it goes the run it belongs to: the action argument (empty when the workflows chose
-            # the actions), so carrying on resumes that run, and the actions finished, so a resume skips them by name.
-            # Once a step has failed the record stays at it, the first failure: every step before it passed.
-            if not failures:
-                state_file.parent.mkdir(parents=True, exist_ok=True)
-                state_file.write_text(
-                    f"action {action_argument or ''}\nstopped {action} {index}\ncompleted {' '.join(completed)}\n"
-                )
-                records_this_run = True
-                resume_from = step_name
+            # The record is on disk before a step starts, and a step joins it only once it has passed. A run stops in
+            # three ways, and only a failing step returns here: Ctrl-C stops this process along with the step, and a
+            # machine that goes away runs nothing more. Either way the record lists no step that did not pass.
+            write_record()
+            records_this_run = True
             # The shell GitHub gives a step, in a process of its own: a failing command ends the step, and a cd or an
             # environment change stays in it. BASH_ENV is dropped: --noprofile and --norc do not cover the one
             # startup file a script shell reads.
@@ -291,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
             if status == 0:
                 console.print(f"{log.PASSED_MARK} {step_name} passed in {took:.1f} s", style="passed")
                 passed += 1
+                passed_keys.add(key_of(action, steps[index]))
+                write_record()
             else:
                 console.print(
                     f"{log.FAILED_MARK} {step_name} failed with exit status {status} in {took:.1f} s", style="failed"
@@ -300,10 +321,9 @@ def main(argv: list[str] | None = None) -> int:
                     break
         if interrupted or (failures and not arguments.keep_going):
             break
-        completed.append(action)
 
-    # A --debug run runs no step, so it finishes no run and leaves the file as it found it. A run with a step that
-    # failed or was interrupted leaves the file for --retry and --skip.
+    # A --debug run runs no step, so it passes none and leaves the file as it found it. A run with a step that failed
+    # or was interrupted leaves the file for --rerun.
     if not arguments.debug and records_this_run and not failures:
         state_file.unlink(missing_ok=True)
 
@@ -312,12 +332,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # the ids of the steps that failed, in run order: an interrupted step is the last of the failures, and did not fail
     failed = [step_id for step_id, _ in failures[: len(failures) - int(interrupted)]]
-    # Each step the run reached, counted by what it came to: passed shows at zero, the others only when they happened.
+    # Each step the run was to pass, counted by what it came to: passed shows at zero, the others only when they
+    # happened.
     counts = {
         "failed": len(failed),
         "passed": passed,
         "interrupted": int(interrupted),
-        "not run": sum(len(steps) - start for _, _, steps, start in reached) - passed - len(failures),
+        "not run": to_pass - passed - len(failures),
     }
     summary_line = "CI: " + ", ".join(
         f"{count} {outcome}" for outcome, count in counts.items() if count > 0 or outcome == "passed"
@@ -327,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # The report opens by saying how the run ended, and which steps failed.
-    listed = f"{len(failed)} step{'' if len(failed) == 1 else 's'} failed"
+    listed = f"{steps_counted(len(failed))} failed"
     ids = ", ".join(failed)
     if interrupted:
         opening = f"Ctrl-C stopped the run at {failures[-1][0]}."
@@ -337,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         opening = f"The run kept going past each failing step (--keep-going). {listed}: {ids}"
     else:
         opening = f"The run stopped at its first failing step; --keep-going (or -k) runs past it. {listed}: {ids}"
-    LOGGER.error("\n".join([opening, *(line for _, line in failures), RESUME.format(step=resume_from), summary_line]))
+    rerun = RERUN.format(steps=steps_counted(to_pass - passed))
+    LOGGER.error("\n".join([opening, *(line for _, line in failures), rerun, summary_line]))
     # 130 is the shell's status for a run Ctrl-C stopped
     return 130 if interrupted else 1
