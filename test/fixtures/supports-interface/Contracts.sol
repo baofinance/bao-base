@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {ERC165} from "@openzeppelin/contracts/utils/introspection/ERC165.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
-import {IFlat, INotAsked} from "./Interfaces.sol";
+import {IFlat, INotAsked} from "@bao-test/fixtures/supports-interface/Interfaces.sol";
 
 // The contracts of validate's supports-interface check. Callers.sol asks for IFlat by its id, and ERC165Checker, which
 // Callers.sol imports, asks for IERC165; no caller asks for INotAsked.

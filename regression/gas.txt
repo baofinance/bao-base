@@ -3,8 +3,9 @@
 src/HarborPauser_v1.sol:HarborPauser_v1
 | function name     |   max |   display |
 |-------------------|-------|-----------|
-| fallback          |   315 | 3.150e+02 |
-| owner             |   368 | 3.680e+02 |
+| fallback          |   337 | 3.370e+02 |
+| owner             |   390 | 3.900e+02 |
+| paused            |   230 | 2.300e+02 |
 | proxiableUUID     |   325 | 3.250e+02 |
 | supportsInterface |   505 | 5.050e+02 |
 | upgradeToAndCall  |  8841 | 8.841e+03 |
@@ -36,15 +37,6 @@ src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | transferFrom      |  35767 | 3.577e+04 |
 | transferOwnership |   7964 | 7.964e+03 |
 | upgradeToAndCall  |  41694 | 4.169e+04 |
-
-src/Stem_v1.sol:Stem_v1
-| function name             |   max |   display |
-|---------------------------|-------|-----------|
-| UPGRADE_INTERFACE_VERSION |   457 | 4.570e+02 |
-| fallback                  |   315 | 3.150e+02 |
-| owner                     |   334 | 3.340e+02 |
-| proxiableUUID             |   325 | 3.250e+02 |
-| upgradeToAndCall          |  8896 | 8.896e+03 |
 
 test/mocks/ERC1967ProxyLeftUninitialized.sol:ERC1967ProxyLeftUninitialized
 | function name   |    max |   display |

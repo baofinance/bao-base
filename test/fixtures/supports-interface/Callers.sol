@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {ERC165Checker} from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 
-import {IFlat, IInherits} from "./Interfaces.sol";
+import {IFlat, IInherits} from "@bao-test/fixtures/supports-interface/Interfaces.sol";
 
 // The callers of validate's supports-interface check: each asks a contract for an interface by its id.
 
