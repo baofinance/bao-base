@@ -477,4 +477,19 @@ contract DeploymentCheckLibTest is Test {
 
         assertEq(CheckPool(pool).count(), 7, "the point checked's count");
     }
+
+    function test_checkAt_aProxyCreatedAfterTheReferenceIsReadOnlyAtThePointChecked() public {
+        // A deploy creates a pool after the reference: it holds no code there, so it has no readings there, which the
+        // runner shows as absent; at the point checked it is read as any other.
+        uint256 referencePoint = vm.snapshotState();
+        address created = address(new ERC1967ProxyLeftUninitialized(poolImplementation));
+        CheckPool(created).setCount(9);
+        uint256 checked = vm.snapshotState();
+        string memory listing = string.concat(_listing(), _line("proxy\tGOLD::created", vm.toString(created)));
+
+        _check(_pointCheck(listing, "created"), referencePoint, checked);
+
+        assertFalse(vm.contains(_file("created", "before.tsv"), "GOLD::created"), "no reading before");
+        assertTrue(_holds(_file("created", "after.tsv"), "GOLD::created", "count()", "9"), "the view after");
+    }
 }

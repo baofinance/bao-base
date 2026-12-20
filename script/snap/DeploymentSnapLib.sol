@@ -262,6 +262,25 @@ library DeploymentSnapLib {
 
     /// Every proxy under `prefix`, in the listing's order, with the implementation its slot holds.
     function targets(Listing memory parsed, string memory prefix) internal view returns (Target[] memory found) {
+        found = _targets(parsed, prefix, false);
+        if (found.length == 0) {
+            revert NoProxyUnderThePrefix(prefix);
+        }
+    }
+
+    /// Every proxy under `prefix` that holds code at the point read, in the listing's order, with the implementation its
+    /// slot holds: at a point before a deploy created a proxy, the proxy is not there to read. None is an answer.
+    function targetsPresent(Listing memory parsed, string memory prefix) internal view returns (Target[] memory found) {
+        return _targets(parsed, prefix, true);
+    }
+
+    /// Every proxy under `prefix`, in the listing's order, with the implementation its slot holds; one that holds no
+    /// code at the point read is left out where `presentOnly`.
+    function _targets(
+        Listing memory parsed,
+        string memory prefix,
+        bool presentOnly
+    ) private view returns (Target[] memory found) {
         found = new Target[](parsed.proxies.length);
         uint256 count;
         for (uint256 i = 0; i < parsed.proxies.length; ++i) {
@@ -269,11 +288,11 @@ library DeploymentSnapLib {
             if (!startsWith(proxy.key, prefix)) {
                 continue;
             }
+            if (presentOnly && proxy.proxy.code.length == 0) {
+                continue;
+            }
             address implementation = address(uint160(uint256(vm.load(proxy.proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
             found[count++] = Target(proxy, implementation, _typeOf(parsed, proxy.key, implementation));
-        }
-        if (count == 0) {
-            revert NoProxyUnderThePrefix(prefix);
         }
         assembly ("memory-safe") {
             mstore(found, count)

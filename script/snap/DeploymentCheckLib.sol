@@ -44,8 +44,9 @@ library DeploymentCheckLib {
     string internal constant FOLDER = "BAO_CHECK_FOLDER";
 
     /// Reads the state at the point `checked` and at `referencePoint`, each moved to by `select`: the proxies under the
-    /// prefix, views and storage, at the check's addresses, those the proxies' views return at either point and the
-    /// parties of `execution`; and each slot `execution` wrote on one of them that no layout names. Writes the readings,
+    /// prefix, views and storage, at the check's addresses, the proxies', those the proxies' views return at either
+    /// point and the parties of `execution`; and each slot `execution` wrote on one of them that no layout names. A proxy
+    /// that holds no code at `referencePoint`, one a deploy created, is read at `checked` alone. Writes the readings,
     /// `before.tsv` and `after.tsv`, a reading a line, the block checked, `after-block.tsv` (its number and time), and
     /// the check's names, `names.tsv`, a name and an address a line, for the runner to propose, to the check's folder.
     /// Ends at the point checked.
@@ -58,12 +59,13 @@ library DeploymentCheckLib {
     ) internal {
         DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(check.listing);
         select(referencePoint);
-        DeploymentSnapLib.Target[] memory atReference = DeploymentSnapLib.targets(parsed, check.prefix);
+        DeploymentSnapLib.Target[] memory atReference = DeploymentSnapLib.targetsPresent(parsed, check.prefix);
         address[] memory known = DeploymentSnapLib.union(DeploymentSnapLib.proxiesOf(atReference), check.known);
         known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atReference));
         known = DeploymentSnapLib.union(known, execution.parties);
         select(checked);
         DeploymentSnapLib.Target[] memory atChecked = DeploymentSnapLib.targets(parsed, check.prefix);
+        known = DeploymentSnapLib.union(known, DeploymentSnapLib.proxiesOf(atChecked));
         known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atChecked));
         vm.createDir(check.folder, true);
         vm.writeFile(

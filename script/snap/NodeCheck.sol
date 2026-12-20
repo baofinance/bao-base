@@ -77,6 +77,11 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return vm.readFile(vm.envString(BATCH_FILE));
     }
 
+    /// Whether verify-script names a batch file: false for a deploy whose run saved none.
+    function _batchSaved() internal view virtual returns (bool) {
+        return vm.envExists(BATCH_FILE);
+    }
+
     /// The block the batch ran in.
     function _batchBlock() internal view virtual returns (uint256) {
         return vm.envUint(BLOCK);
@@ -265,9 +270,11 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     // ── the checks ────────────────────────────────────────────────────────────────────────────────
 
     /// Checks the deploy at the block it is checked at (`selectTheDeployBlock`) against `comparedWith` of mainnet, the
-    /// state the deploy found: each implementation the batch file installs is the build's code of the type the listing
-    /// names it by, read on the node, unless each proxy it goes into ran it at `restoredFrom` of mainnet; then `check`
-    /// reads that block and `comparedWith`. The code is checked first, and a failure of it stops the check.
+    /// state the deploy found: each implementation the batch file installs, where the deploy saved one, is the build's
+    /// code of the type the listing names it by, read on the node, unless each proxy it goes into ran it at
+    /// `restoredFrom` of mainnet; so is the implementation of each proxy under the check's prefix that holds no code at
+    /// `comparedWith`, one the deploy created; then `check` reads that block and `comparedWith`, where a proxy the
+    /// deploy created has no readings. The code is checked first, and a failure of it stops the check.
     function checkTheDeploy(
         DeploymentCheckLib.PointCheck memory check,
         uint256 restoredFrom,
@@ -276,6 +283,15 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         uint256 checked = selectTheDeployBlock();
         _requireTheBuildsCode(check.listing, restoredFrom);
         uint256 referencePoint = _reference(comparedWith);
+        vm.selectFork(referencePoint);
+        address[] memory existed = DeploymentSnapLib.proxiesOf(
+            DeploymentSnapLib.targetsPresent(DeploymentSnapLib.parse(check.listing), check.prefix)
+        );
+        vm.selectFork(checked);
+        string memory failures = createdCodeFailures(check.listing, check.prefix, existed, _codeOnTheNode);
+        if (bytes(failures).length != 0) {
+            revert CodeNotTheBuilds(failures);
+        }
         DeploymentCheckLib.Execution memory none = DeploymentCheckLib.Execution(
             new address[](0),
             new DeploymentSnapLib.Slot[](0)
@@ -417,6 +433,30 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return failures.s();
     }
 
+    /// What is wrong with the implementation of each proxy `listing` names under `prefix` that `existed` does not hold,
+    /// one the deploy created, as the build's code of the type `listing` names it by: the implementation its ERC-1967
+    /// slot holds at the point selected, each code read by `codeOf`, a line each in the listing's order; "" when nothing
+    /// is.
+    function createdCodeFailures(
+        string memory listing,
+        string memory prefix,
+        address[] memory existed,
+        function(address) returns (bytes memory) codeOf
+    ) internal returns (string memory) {
+        DeploymentSnapLib.Target[] memory found = DeploymentSnapLib.targets(DeploymentSnapLib.parse(listing), prefix);
+        DynamicBufferLib.DynamicBuffer memory failures;
+        for (uint256 i = 0; i < found.length; ++i) {
+            if (DeploymentSnapLib.includes(existed, found[i].proxy.proxy)) {
+                continue;
+            }
+            string memory failure = DeployedCodeLib.failure(found[i].implementation, found[i].contractType, codeOf);
+            if (bytes(failure).length != 0) {
+                failures.p(bytes(failures.length() == 0 ? "" : "\n"), bytes(failure));
+            }
+        }
+        return failures.s();
+    }
+
     /// The code at `account` on the node, at the block selected, asked of the node itself: the fork holds forge's own
     /// copy of each library of the build at its deterministic address, whatever the node holds there.
     function _codeOnTheNode(address account) internal returns (bytes memory) {
@@ -424,8 +464,12 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     }
 
     /// Stop the check unless each implementation the batch file installs is the build's code, read on the node, or one
-    /// each proxy it goes into ran at `restoredFrom` of mainnet. Ends on the fork it started on.
-    function _requireTheBuildsCode(string memory listing, uint256 restoredFrom) private {
+    /// each proxy it goes into ran at `restoredFrom` of mainnet. A deploy that saved no batch installs nothing through
+    /// one. Ends on the fork it started on.
+    function _requireTheBuildsCode(string memory listing, uint256 restoredFrom) internal {
+        if (!_batchSaved()) {
+            return;
+        }
         string memory batch = _batch();
         DeployedCodeLib.Upgrade[] memory made = DeployedCodeLib.upgrades(batch);
         uint256 checked = vm.activeFork();

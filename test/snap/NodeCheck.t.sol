@@ -8,6 +8,7 @@ import {Deployer} from "@bao-script/deployment/Deployer.sol";
 import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 import {NodeCheck} from "@bao-script/snap/NodeCheck.sol";
+import {ERC1967ProxyLeftUninitialized} from "@bao-test/mocks/ERC1967ProxyLeftUninitialized.sol";
 import {CoverageSkipLib} from "@bao-test/snap/fixtures/CoverageSkipLib.sol";
 import {DeployedCodeFixture} from "@bao-test/snap/fixtures/DeployedCodeFixture.sol";
 import {
@@ -136,6 +137,11 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
             return (false, bytes32(0));
         }
         return (true, FOLLOWING_TRANSACTION);
+    }
+
+    /// No batch saved: the deploy a test checks saved none, as the configurator's deploy saves none.
+    function _batchSaved() internal pure override returns (bool) {
+        return false;
     }
 
     /// An `implementation` line of a listing.
@@ -293,6 +299,93 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 "; the artifact nearest it is DeployedCodeLinkingFixture.sol/DeployedCodeLinkingFixture.json"
             )
         );
+    }
+
+    /// A deploy that saved no batch installs nothing through one: the code check reads no batch file, and compares
+    /// nothing. No batch file is named here, so a read of one would stop the test.
+    function test_requireTheBuildsCode_readsNoBatchWhereTheDeploySavedNone() public {
+        assertFalse(vm.envExists(BATCH_FILE), "fixture: no batch file is named");
+        _requireTheBuildsCode("", SAFE_EXECUTION_BLOCK);
+    }
+
+    // ── createdCodeFailures ───────────────────────────────────────────────────────────────────────
+
+    /// A `proxy` line of a listing.
+    function _proxyLine(string memory key, address proxy) private pure returns (string memory) {
+        return string.concat("proxy\t", key, "\t", vm.toString(proxy), "\n");
+    }
+
+    /// A proxy whose ERC-1967 slot holds `implementation`.
+    function _proxyOf(address implementation) private returns (address) {
+        return address(new ERC1967ProxyLeftUninitialized(implementation));
+    }
+
+    /// A deploy that created no proxy under the prefix has no code to check: each proxy under it existed before,
+    /// though its implementation is not the build's code of the type the listing names it by.
+    function test_createdCodeFailures_noneWhenTheDeployCreatedNone() public {
+        CoverageSkipLib.skipUnderCoverage();
+        address mistyped = address(new DeployedCodeLinkingFixture());
+        address[] memory existed = new address[](2);
+        existed[0] = _proxyOf(mistyped);
+        existed[1] = _proxyOf(mistyped);
+        string memory listing = string.concat(
+            _proxyLine("GOLD::pool", existed[0]),
+            _proxyLine("GOLD::token", existed[1]),
+            _implementationLine(mistyped, "DeployedCodeFixture")
+        );
+        assertEq(createdCodeFailures(listing, "GOLD::", existed, _codeHere), "");
+    }
+
+    /// A proxy the deploy created, behind the build's code of the type the listing names its implementation by, fails
+    /// nothing.
+    function test_createdCodeFailures_noneWhenACreatedProxyRunsTheBuilds() public {
+        CoverageSkipLib.skipUnderCoverage();
+        address fixture = address(new DeployedCodeFixture(7));
+        string memory listing = string.concat(
+            _proxyLine("GOLD::pool", _proxyOf(fixture)),
+            _implementationLine(fixture, "DeployedCodeFixture")
+        );
+        assertEq(createdCodeFailures(listing, "GOLD::", new address[](0), _codeHere), "");
+    }
+
+    /// Each proxy the deploy created behind code that is not the build's of the type the listing names it by is a
+    /// line, in the listing's order.
+    function test_createdCodeFailures_eachFailureALine() public {
+        CoverageSkipLib.skipUnderCoverage();
+        address fixture = address(new DeployedCodeFixture(7));
+        address mistyped = address(new DeployedCodeLinkingFixture());
+        string memory listing = string.concat(
+            _proxyLine("GOLD::pool", _proxyOf(mistyped)),
+            _proxyLine("GOLD::token", _proxyOf(mistyped)),
+            _implementationLine(mistyped, "DeployedCodeFixture")
+        );
+        string memory failure = string.concat(
+            "the code at ",
+            vm.toString(mistyped),
+            " is ",
+            vm.toString(mistyped.code.length),
+            " bytes, and DeployedCodeFixture's in the build ",
+            vm.toString(fixture.code.length),
+            "; the artifact nearest it is DeployedCodeLinkingFixture.sol/DeployedCodeLinkingFixture.json"
+        );
+        assertEq(
+            createdCodeFailures(listing, "GOLD::", new address[](0), _codeHere),
+            string.concat(failure, "\n", failure)
+        );
+    }
+
+    /// A proxy the deploy created outside the prefix is not the check's: its code is not compared.
+    function test_createdCodeFailures_skipsAProxyOutsideThePrefix() public {
+        CoverageSkipLib.skipUnderCoverage();
+        address fixture = address(new DeployedCodeFixture(7));
+        address mistyped = address(new DeployedCodeLinkingFixture());
+        string memory listing = string.concat(
+            _proxyLine("GOLD::pool", _proxyOf(fixture)),
+            _proxyLine("SILVER::pool", _proxyOf(mistyped)),
+            _implementationLine(fixture, "DeployedCodeFixture"),
+            _implementationLine(mistyped, "DeployedCodeFixture")
+        );
+        assertEq(createdCodeFailures(listing, "GOLD::", new address[](0), _codeHere), "");
     }
 
     // ── the replay ────────────────────────────────────────────────────────────────────────────────
