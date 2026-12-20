@@ -262,7 +262,7 @@ pinned in bao-base. yarn runs the release the `yarnPath` of `.yarnrc.yml` names,
 that uses bao-base links `.nvmrc`, `.python-version`, `uv.toml`, `.yarnrc.yml` and `.yarn/releases` to bao-base's,
 and `yarn doctor` checks the links. A version moves in bao-base, by an edit of its file, then `yarn lock`: it installs
 the yarn release `packageManager` names, writes the locks, and runs `yarn setup`, which installs the rest. `git dep
-update <name>` and `git dep push` carry the move to each repository, ending with `yarn lock` there.
+update <name>` and `git dep push` carry the move to each repository, ending with `lib/bao-base/run lock` there.
 - **uv** is installed by bao-base's starters (`run`, `bin/`) in bao-base's folder, at `.uv/<version>/`, which git
   ignores. `yarn uv <argument ...>` runs it. No uv of the computer's own is needed.
 - **Node** is installed by `bin/install-node`, which `yarn setup` runs, with nvm, as nvm's default.
@@ -296,9 +296,11 @@ the cookbook `doc/dependencies.md` gives them, never with forge's `install`, `up
 - Work on a dependency in its folder under `lib/`, on a branch.
 - `submodule.recurse` is set to no value, `false` included: `true` loses edits on a branch switch, and
   `false` can switch off the push check.
-- `git dep help` lists the cookbook's procedures; `yarn setup` installs what the locks name, and `git dep
-  update` ends with it; `git dep update <name>` and `git dep push` end with `yarn lock`; `yarn doctor` reports a
-  folder that differs from what the repository points to.
+- `git dep help` lists the cookbook's procedures; `yarn setup` installs what the locks name. The first time in a
+  clone it is typed by its path, `lib/bao-base/run setup` (in bao-base `./run setup`): yarn runs no script in a
+  clone it has not installed. `git dep update` ends with `lib/bao-base/run setup`; `git dep update <name>` and
+  `git dep push` end with `lib/bao-base/run lock`; `yarn doctor` reports a folder that differs from what the
+  repository points to.
 - **Propose the `git dep` procedure, never plain git with a commit hash**: `git dep update <name>
   [<version>]` moves a dependency back or forward and stages it, `git dep update` moves every folder to the
   commit recorded for it, `git dep push <folder>` typed in another clone sends its commit to that folder and

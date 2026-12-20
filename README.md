@@ -208,8 +208,12 @@ bao-base's scripts run Python through [uv](https://docs.astral.sh/uv/), the vers
 `uv.toml` names, which they install in bao-base's folder, at `.uv/<version>/`. `yarn uv` runs it: the computer
 needs no uv of its own. The scripts start under the `python3` on the PATH, which must be 3.11 or later.
 `bin/install-node` installs the Node `.nvmrc` names, with [nvm](https://github.com/nvm-sh/nvm#installing-and-updating),
-and yarn's launcher in it. On a computer without them, type it once by its path, then `yarn setup` in a new
-terminal; `yarn setup` runs it after that. yarn's version is `packageManager` in `package.json`.
+and yarn's launcher in it. On a computer without them, type it once by its path, then setup in a new terminal;
+setup runs it after that. yarn's version is `packageManager` in `package.json`.
+
+The first time in a clone, type setup by the path of bao-base's `run`: `./run setup` in bao-base, and
+`lib/bao-base/run setup` in a repository that uses it. yarn runs no script in a clone it has not installed. After
+that, `yarn setup` does the same.
 
 A version file is `package.json`, `pyproject.toml`, `.nvmrc`, `.python-version` or `uv.toml`. After an edit of
 one, `yarn lock` writes each lock for it, and in bao-base installs the yarn release `packageManager` names; then

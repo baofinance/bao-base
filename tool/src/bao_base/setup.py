@@ -2,6 +2,9 @@
 It is safe at any time, and a second run changes nothing. It writes no lock, and runs the same on CI: after an edit of a
 version file, `yarn lock` writes the locks (bao_base.lock), then runs it.
 
+yarn runs no script in a clone it has not installed. So the first time in a clone, as on CI, setup is typed by the path
+of bao-base's `run`: `lib/bao-base/run setup`, and in bao-base `./run setup`. git dep starts it by that path too.
+
 `run` installs bao-base's uv where it is missing, at the version bao-base's uv.toml pins, and builds bao-base's
 environment where it is missing, then starts this script in it, with that uv in UV. The script brings the environment
 to its lock with the rest.

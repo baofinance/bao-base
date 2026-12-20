@@ -8,11 +8,13 @@ makes it anyway. It ends by writing the settings, because a folder it checked ou
 from __future__ import annotations
 
 import pytest
+from environment_commands import called
 from git_dep_world import (
     BY_PATH,
     FOLDERS,
     THE_THREE,
     a_commit_in,
+    a_run_stood_in_for,
     at,
     branch,
     commit,
@@ -337,36 +339,51 @@ def test_update_stops_at_a_folder_that_gits_update_leaves_not_checked_out(ready)
     assert not (project / "lib" / "shared" / ".git").exists()
 
 
-@pytest.mark.parametrize(("typed_in", "yarn_typed"), [(".", ["setup"]), ("src", ["--cwd", "..", "setup"])])
-def test_update_ends_with_yarn_setup_where_the_repository_has_a_package_json(
-    ready, recording_stub, monkeypatch, typed_in, yarn_typed
-):
+@pytest.mark.parametrize(
+    ("typed_in", "shown"), [(".", "lib/bao-base/run setup"), ("src", "(cd .. && lib/bao-base/run setup)")]
+)
+def test_update_ends_with_bao_bases_run_setup_where_the_repository_has_a_package_json(ready, typed_in, shown):
     # The folders update moves can hold other locks than before, bao-base's among them. Where the top folder has a
-    # package.json, update ends with `yarn setup`, which writes the settings and installs what the locks name, in place
-    # of writing the settings itself. Typed in a folder below the top, yarn is told the top folder by `--cwd`, read from
-    # the folder typed in.
+    # package.json, update ends with setup, which writes the settings and installs what the locks name, in place of
+    # writing the settings itself. setup is started by the path of the repository's lib/bao-base/run, as yarn runs no
+    # script in a clone it has not installed. It runs in the top folder: typed in a folder below it, the line printed
+    # goes there first.
     project = ready.project
     (project / "package.json").write_text("{}\n")
-    yarn = recording_stub("yarn")
-    monkeypatch.setenv("PATH", yarn.environ["PATH"])
+    stand_ins = ready.root / "stand-ins"
+    a_run_stood_in_for(project / "lib" / "bao-base", stand_ins)
 
     done = typed(project / typed_in, "git dep update")
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert yarn.calls() == [yarn_typed]
-    assert printed(done)[-1] == f"$ yarn {' '.join(yarn_typed)}"
+    assert called(stand_ins) == [("run", ["setup"], str(project))]
+    assert printed(done)[-1] == f"$ {shown}"
     assert not [line for line in printed(done) if line.startswith("$ git config")]
 
 
-def test_update_ends_with_yarn_setups_status(ready, recording_stub, monkeypatch):
-    # A `yarn setup` that fails ends update with its status: the folders are moved, and what they need is not
-    # installed.
+def test_update_in_bao_base_ends_with_its_own_run_setup(world):
+    # bao-base holds no lib/bao-base: its package.json scripts name its own `run`, which update starts by its path.
+    alone = world.root / "base-alone"
+    git(world.root, "clone", "-q", str(world.remote("base")), str(alone))
+    (alone / "package.json").write_text("{}\n")
+    stand_ins = world.root / "stand-ins"
+    a_run_stood_in_for(alone, stand_ins)
+
+    done = typed(alone, "bin/git-dep update")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert called(stand_ins) == [("run", ["setup"], str(alone))]
+    assert printed(done)[-1] == "$ ./run setup"
+
+
+def test_update_ends_with_setups_status(ready):
+    # A setup that fails ends update with its status: the folders are moved, and what they need is not installed.
     project = ready.project
     (project / "package.json").write_text("{}\n")
-    yarn = recording_stub("yarn", exit_code=3)
-    monkeypatch.setenv("PATH", yarn.environ["PATH"])
+    stand_ins = ready.root / "stand-ins"
+    a_run_stood_in_for(project / "lib" / "bao-base", stand_ins, "sys.exit(3)")
 
     done = typed(project, "git dep update")
 
     assert done.returncode == 3, done.stdout + done.stderr
-    assert yarn.calls() == [["setup"]]
+    assert called(stand_ins) == [("run", ["setup"], str(project))]

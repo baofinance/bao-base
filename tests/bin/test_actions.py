@@ -1,5 +1,5 @@
 """Tests for bao-base's GitHub actions: how CI gets the tools and the packages it runs with, which must be what a
-developer's `yarn setup` installs, from the versions each repository pins."""
+developer's first setup in a clone installs, from the versions each repository pins."""
 
 import re
 from pathlib import Path
@@ -37,17 +37,24 @@ def installs_node(step: dict) -> bool:
     return any(re.search(r"(^|\s)(lib/bao-base/)?bin/install-node\b", line) for line in typed_lines(step))
 
 
-@pytest.mark.parametrize("action", ACTIONS, ids=lambda action: action.parent.name)
-def test_each_action_installs_with_yarn_setup_alone(action):
-    # The packages CI runs with are installed as a developer's are: by `yarn setup`, from the locks, after Node and
-    # yarn's launcher are installed. No step installs packages itself, and none uses Corepack: the yarn release each
-    # repository commits is what runs.
-    lines = [line for step in steps(action) for line in typed_lines(step)]
-    setting_up = first_step(action, lambda step: "yarn setup" in typed_lines(step))
+def sets_up_by_path(step: dict) -> bool:
+    """Whether the step runs setup by bao-base's `run`, typed by its path: lib/bao-base/run in a repository that uses
+    bao-base, ./run in bao-base."""
+    return any(re.search(r"(^|\s)(lib/bao-base|\.)/run setup\b", line) for line in typed_lines(step))
 
+
+@pytest.mark.parametrize("action", ACTIONS, ids=lambda action: action.parent.name)
+def test_each_action_installs_with_setup_typed_by_its_path(action):
+    # The packages CI runs with are installed as a developer's are in a new clone: by setup, typed by the path of
+    # bao-base's `run`, after Node. yarn runs no script in a clone it has not installed, so no step types
+    # `yarn setup`. No step installs packages itself, and none uses Corepack: the yarn release each repository commits
+    # is what runs.
+    lines = [line for step in steps(action) for line in typed_lines(step)]
+    setting_up = first_step(action, sets_up_by_path)
+
+    assert [line for line in lines if re.search(r"\byarn\s+setup\b", line)] == []
     assert [line for line in lines if re.search(r"\buv\s+sync\b|\bcorepack\b|^yarn(\s+install)?$", line)] == []
     assert setting_up > first_step(action, lambda step: str(step.get("uses", "")).startswith("actions/setup-node@"))
-    assert setting_up > first_step(action, installs_node)
 
 
 @pytest.mark.parametrize("action", ACTIONS, ids=lambda action: action.parent.name)
@@ -64,10 +71,10 @@ def test_each_action_takes_node_from_the_repositorys_pin_and_installs_no_uv(acti
 
 
 @pytest.mark.parametrize("action", ACTIONS, ids=lambda action: action.parent.name)
-def test_each_action_installs_yarns_launcher_as_a_developer_does(action):
-    # bao-base's bin/install-node finds the Node setup-node installed at the pin, and installs yarn's launcher in it, as
-    # it does on a developer's computer. No step installs the launcher itself.
+def test_no_action_installs_yarns_launcher_itself(action):
+    # setup runs bao-base's bin/install-node, which finds the Node setup-node installed at the pin, and installs yarn's
+    # launcher in it, as it does on a developer's computer. No step runs install-node or installs the launcher itself.
     lines = [line for step in steps(action) for line in typed_lines(step)]
 
-    assert len([step for step in steps(action) if installs_node(step)]) == 1
+    assert [step for step in steps(action) if installs_node(step)] == []
     assert [line for line in lines if "npm install" in line] == []

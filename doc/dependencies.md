@@ -47,19 +47,21 @@ It is for what concerns the dependencies as such: the settings, the folders at e
 moving and removing a dependency. It has no command for work inside a dependency. That is ordinary git in
 the folder, and "Work in a dependency" says which two steps tie it back to this repository.
 
-- **The first time in a clone, type `yarn setup`.** It runs the script by its path, with `setup`:
+- **The first time in a clone, type `lib/bao-base/run setup`**, and in bao-base itself `./run setup`: yarn runs
+  no script in a clone it has not installed. It runs the script by its path, with `setup`:
   `lib/bao-base/bin/git-dep setup`, and in bao-base itself `bin/git-dep setup`. That run writes the settings
   below, and an alias. From then on the command is `git dep`, from any folder of the clone. `setup` moves no
   folder, so it is safe at any time.
-- After that, `yarn setup` installs exactly what the repository's locks name, and writes no lock. Where the
-  top folder has a `package.json`, `yarn install --immutable` installs the node packages. Then
+- After that, `yarn setup` does the same. It installs exactly what the repository's locks name, and writes no
+  lock. Where the top folder has a `package.json`, `yarn install --immutable` installs the node packages. Then
   `uv sync --locked` builds bao-base's Python environment, and the repository's own where its top folder has a
   `pyproject.toml`. `tool/src/bao_base/setup.py` in bao-base says more.
-- Where the repository's top folder has a `package.json`, `git dep update` ends with `yarn setup`: the
-  folders it moves to their recorded commits hold the locks the repository records. `git dep update <name>`
-  and `git dep push` end with `yarn lock`: a dependency moved to a version brings its own version files, and
-  `yarn lock` writes the repository's locks for them, then runs `yarn setup`
-  (`tool/src/bao_base/lock.py`). Elsewhere each writes the settings itself.
+- Where the repository's top folder has a `package.json`, `git dep update` ends with `lib/bao-base/run setup`
+  (in bao-base `./run setup`), typed by its path for the reason above: the folders it moves to their recorded
+  commits hold the locks the repository records. `git dep update <name>` and `git dep push` end with
+  `lib/bao-base/run lock`: a dependency moved to a version brings its own version files, and lock writes the
+  repository's locks for them, then runs `yarn setup` (`tool/src/bao_base/lock.py`). Elsewhere each writes the
+  settings itself.
 - A repository that uses bao-base has the line `"setup": "./lib/bao-base/run setup"` among the scripts of its
   `package.json`. Do not name such a script `init`: `yarn init` is a command of yarn's own, which writes a
   new `package.json` over the one that is there.
@@ -114,8 +116,8 @@ folder whose dependency follows a branch on that branch.
 
 For a clone made without `--recurse-submodules`, run the update command of the next section.
 
-**As a command:** `yarn setup`, typed after the clone, writes the settings, then installs what the locks
-name. `lib/bao-base/bin/git-dep setup` writes the settings alone.
+**As a command:** `lib/bao-base/run setup`, typed after the clone, writes the settings, then installs what the
+locks name. `lib/bao-base/bin/git-dep setup` writes the settings alone.
 
 ## After a pull, a merge or a branch switch
 
@@ -158,8 +160,8 @@ ends on. It differs from the plain command in these ways:
 - **It stops at a folder that git's update leaves empty,** such as one with an `update = none` setting. A git
   command typed for an empty folder acts on the repository around it.
 - It writes the settings last, so a folder that was checked out for the first time has them. Where the
-  repository's top folder has a `package.json`, it runs `yarn setup` last, which writes them, then installs
-  what the locks name.
+  repository's top folder has a `package.json`, it runs `lib/bao-base/run setup` last, which writes them, then
+  installs what the locks name.
 
 Like the plain command, it puts a folder on no branch back at the recorded commit, such as one you moved on
 purpose and have not staged.
@@ -355,9 +357,8 @@ git add lib/<name>
 **As a command:** `git dep update <name> <version>`, where `<version>` is a tag or a commit, and
 `git dep update <name>` for the newest commit of the branch the dependency follows. It moves the folder,
 back or forward, and prints a line that says which. It then moves the folders beneath it as
-`git dep update` does, stages `lib/<name>`, and writes the settings, or runs `yarn lock` where the top folder
-has a `package.json`. It differs from the commands above in
-these ways:
+`git dep update` does, stages `lib/<name>`, and writes the settings, or runs `lib/bao-base/run lock` where the top
+folder has a `package.json`. It differs from the commands above in these ways:
 
 - **The folder stays on its branch, or goes onto the one it follows.** A folder on a branch moves with its
   branch: forward with `git merge --ff-only`, otherwise with `git reset --keep`. A folder on no branch whose
@@ -387,7 +388,7 @@ clone, the script that runs is that clone's own copy. It does what the commands 
   beneath from the clone.
 - It stops where that commit has no history in common with the folder's: it is another repository's commit.
 - Then it does what `git dep update <name>` does, in the repository that lists `<folder>`. It moves the folder,
-  then the folders beneath it, stages the folder, and writes the settings, or runs `yarn lock` there.
+  then the folders beneath it, stages the folder, and writes the settings, or runs `lib/bao-base/run lock` there.
 - git's push check holds that repository's push until a remote has the commit.
 - git's own push to the other clone is no way round: by default git refuses to move a branch that the
   receiving clone has checked out. The setting that allows it, `receive.denyCurrentBranch`, goes in the

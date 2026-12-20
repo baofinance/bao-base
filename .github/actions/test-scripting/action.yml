@@ -71,21 +71,14 @@ runs:
       with:
         node-version-file: ${{ inputs.cwd }}/.nvmrc
 
-    - name: Install yarn's launcher
-      shell: bash
-      run: |
-        # bao-base's bin/install-node, as yarn setup runs it on a developer's computer: it finds the Node above at
-        # bao-base's pin, and installs yarn's launcher in it, which starts the release .yarnrc.yml names.
-        cd ${{ inputs.cwd }}
-        if [[ -d lib/bao-base ]]; then lib/bao-base/bin/install-node; else bin/install-node; fi
-
     - name: Install the packages the locks name
       shell: bash
       run: |
-        # As in a developer's clone: bao-base's uv, git dep's settings, then the node packages and each Python
-        # environment, from their locks.
+        # As in a developer's new clone: setup, typed by the path of bao-base's run, as yarn runs no script in a clone
+        # it has not installed. bao-base's uv, git dep's settings, yarn's launcher in the Node above, then the node
+        # packages and each Python environment, from their locks.
         cd ${{ inputs.cwd }}
-        yarn setup
+        if [[ -d lib/bao-base ]]; then lib/bao-base/run setup; else ./run setup; fi
 
     - name: Run Bash Script Formatting
       shell: bash

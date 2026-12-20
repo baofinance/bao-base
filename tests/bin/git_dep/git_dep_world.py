@@ -33,6 +33,8 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
+from environment_commands import environment_command
+
 BAO_BASE = Path(__file__).resolve().parents[3]
 SCRIPT = BAO_BASE / "bin" / "git-dep"
 # The script imports bao-base's package, by the package's folder: the package's own files it needs.
@@ -112,6 +114,14 @@ def a_commit_in(folder: Path, subject_line: str) -> str:
     git(folder, "add", "-A")
     git(folder, "commit", "-qm", subject_line)
     return head(folder)
+
+
+def a_run_stood_in_for(bao_base: Path, stand_ins: Path, body: str = "") -> None:
+    """Puts a stand-in for bao-base's `run` in the folder `bao_base`, which holds none in this world, without committing
+    it. It records each call with the other commands in `stand_ins` (`environment_commands.called`), then runs the
+    Python `body`."""
+    environment_command(stand_ins, "run", body)
+    (bao_base / "run").symlink_to(stand_ins / "bin" / "run")
 
 
 def state(project: Path) -> tuple[str, str]:

@@ -19,7 +19,7 @@ stops, names them, and gives the git command that makes the move anyway.
 It acts on the repository it is typed in, and `push` on the repository that lists the folder it names. A path
 typed after a command is read from the folder it was typed in, as git reads one: under `git -C <path>`, that
 folder is <path>. git finds the script through an alias, `alias.dep`, which `setup` writes into the
-repository's own config. Before that it is run by its path, which is what `yarn setup` does. No command makes
+repository's own config. Before that it is run by its path, which is what setup does. No command makes
 a commit, and none pushes to a remote.
 
 It ends with status 0 when done, 1 when a check stopped it, 2 for a command or an argument it does not know,
@@ -371,12 +371,19 @@ def write_the_settings(repository: Repository) -> None:
 
 
 def write_the_settings_and_install(repository: Repository, script: str) -> None:
-    """After a move of folders: where the top folder has a package.json, the yarn script `script`, which writes the
-    settings, then installs what the locks name. `yarn setup` installs from the locks as they are; `yarn lock` first
-    writes the locks for the version files a dependency moved to a version brings. yarn is told the top folder with
-    `--cwd`. Elsewhere the settings are written."""
+    """After a move of folders: where the top folder has a package.json, bao-base's `run` with `script`, which writes
+    the settings, then installs what the locks name. `run setup` installs from the locks as they are; `run lock` first
+    writes the locks for the version files a dependency moved to a version brings. It is the `run` the repository's
+    package.json scripts name, lib/bao-base's, or in bao-base its own, started by its path: yarn runs no script in a
+    clone it has not installed. It runs in the top folder, which the line printed goes to first from the folder typed
+    in. Elsewhere the settings are written."""
     if (repository.top / "package.json").exists():
-        repository.run(*(["--cwd", repository.root] if repository.root else []), script, program="yarn")
+        starter = "lib/bao-base/run" if (repository.top / "lib" / "bao-base").is_dir() else "./run"
+        typed = f"{starter} {script}"
+        print("$ " + (f"(cd {shlex.quote(repository.root)} && {typed})" if repository.root else typed), flush=True)
+        status = subprocess.run([repository.top / starter, script], cwd=repository.top).returncode
+        if status != 0:
+            raise CommandFailed(status)
     else:
         write_the_settings(repository)
 
@@ -397,10 +404,10 @@ def update(repository: Repository, name: str | None, version: str | None) -> int
     branch it follows, then the folders beneath it to the commits the version records, and stage it in the repository
     that lists it: the cookbook's "Move a dependency to a version".
 
-    Where the top folder has a package.json, the move to the recorded commits ends with `yarn setup`, which installs
-    what the committed locks name, and the move of a dependency to a version ends with `yarn lock`, which writes the
-    locks for the version files it brings, then runs `yarn setup`. Elsewhere each ends by writing the settings: a
-    folder checked out for the first time holds none."""
+    Where the top folder has a package.json, the move to the recorded commits ends with bao-base's `run setup`, which
+    installs what the committed locks name, and the move of a dependency to a version ends with `run lock`, which
+    writes the locks for the version files it brings, then runs `yarn setup`. Elsewhere each ends by writing the
+    settings: a folder checked out for the first time holds none."""
     folders = repository.folders()
     folder = None if name is None else the_dependency(repository, name, folders)
     refuse_submodule_recurse(repository, folders)
@@ -429,7 +436,7 @@ def update(repository: Repository, name: str | None, version: str | None) -> int
 def push(repository: Repository, folder: str) -> int:
     """Send the commit this clone is at to a dependency folder on this computer, `folder`. Then, in the repository
     that lists that folder, do what `update` does with a name: move the folder to the commit, then the folders
-    beneath it to the commits it records, stage it, and end with `yarn lock` or the settings, as update does. git's
+    beneath it to the commits it records, stage it, and end with `run lock` or the settings, as update does. git's
     own push refuses to move a branch that a clone has checked out.
 
     It sends commits only, so it stops first where this clone holds anything not committed, at any depth. After the
@@ -481,8 +488,8 @@ def stop_unless_checked_out(repository: Repository, folder: Folder) -> None:
 
 def move_and_stage(repository: Repository, folder: Folder, commit: str, named: str) -> int:
     """Move the dependency's folder to `commit`, which git's command names as `named`, then the folders beneath it to
-    the commits it records. Stage it in the repository that lists it, then run `yarn lock` or write the settings
-    (write_the_settings_and_install), and say what is left."""
+    the commits it records. Stage it in the repository that lists it, then start bao-base's `run lock` or write the
+    settings (write_the_settings_and_install), and say what is left."""
     path = folder.path
     at = ["-C", folder.parent] if folder.parent else []
     move(repository, path, commit, named, folder.follows)
@@ -685,8 +692,8 @@ def command(form: str, does: str, run: Callable[..., int], on_a_repository: bool
 command("setup", "write the settings and the alias, in the repository and in every dependency folder", setup)
 UPDATE = command(
     "update [<name> [<version>]]",
-    "move every dependency folder to the commit recorded for it, then yarn setup; with a name, move that dependency, "
-    "stage it, then yarn lock. Each yarn command runs where the repository has a package.json",
+    "move every dependency folder to the commit recorded for it, then bao-base's run setup; with a name, move that "
+    "dependency, stage it, then run lock. Each runs where the repository has a package.json",
     update,
 )
 UPDATE.add_argument(
