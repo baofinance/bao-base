@@ -35,12 +35,6 @@ runs:
         brew install bash
         bash --version
 
-    - name: Install uv python framework
-      shell: bash
-      run: |
-        curl -LsSf https://astral.sh/uv/install.sh | bash
-      id: uv-install
-
     - name: Resolve latest nightly tag
       id: nightly
       if: inputs.foundry == 'nightly'
@@ -71,25 +65,27 @@ runs:
         # foundry version
         forge --version
 
-    - name: Install python project dependencies (if any)
-      shell: bash
-      run: |
-        # install python project dependencies
-        cd ${{ inputs.cwd }}
-        [[ -f pyproject.toml ]] && uv sync --locked || echo "No pyproject.toml found, skipping python dependencies installation"
-
     - name: Install node
+      # The version the repository's .nvmrc names: bao-base's.
       uses: actions/setup-node@v6
       with:
-        node-version: 25
+        node-version-file: ${{ inputs.cwd }}/.nvmrc
 
-    - name: Install node project dependencies
+    - name: Install yarn's launcher
       shell: bash
       run: |
-        # install node project dependencies
+        # bao-base's bin/install-node, as yarn setup runs it on a developer's computer: it finds the Node above at
+        # bao-base's pin, and installs yarn's launcher in it, which starts the release .yarnrc.yml names.
         cd ${{ inputs.cwd }}
-        corepack enable
-        yarn
+        if [[ -d lib/bao-base ]]; then lib/bao-base/bin/install-node; else bin/install-node; fi
+
+    - name: Install the packages the locks name
+      shell: bash
+      run: |
+        # As in a developer's clone: bao-base's uv, git dep's settings, then the node packages and each Python
+        # environment, from their locks.
+        cd ${{ inputs.cwd }}
+        yarn setup
 
     - name: Run Bash Script Formatting
       shell: bash

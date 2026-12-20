@@ -1,13 +1,15 @@
-# After any edit of this file, run `uv lock`, which writes uv.lock to match it. Every uv command bao-base starts runs
-# with --locked, and fails while uv.lock does not match this file.
+# Change dependencies with `yarn uv add` or `yarn uv remove`, or run `yarn lock` after a hand edit, which writes
+# uv.lock, then installs with `yarn setup`.
+# Every uv command bao-base starts runs with --locked, and fails while uv.lock does not match this file.
 
 [project]
 name = "bao-base"
 version = "0.1.0"
 description = "Bao Finance base library with regression testing"
 # 3.13 is the first whose argparse takes an option typed between a command's other arguments, as bin/git-dep reads
-# them. bin/git-dep asks uv for the same Python in its first lines.
-requires-python = ">=3.13,<3.14"
+# them. The one Python every computer runs is .python-version's: bin/git-dep, started by another, hands itself to
+# bao-base's uv, naming that version.
+requires-python = ">=3.13"
 
 dependencies = [
   "ruff==0.15.22",
@@ -80,6 +82,7 @@ bao-import-direction = "bao_base.import_direction:main"
 bao-lint-bash = "bao_base.lint_bash:main"
 bao-lint-python = "bao_base.lint_python:main"
 bao-lint-sol = "bao_base.lint_sol:main"
+bao-lock = "bao_base.lock:main"
 bao-optional-yarn-script = "bao_base.optional_yarn_script:main"
 # pytest's own command: the function pytest's `pytest` script runs
 bao-pytest = "pytest:console_main"
@@ -115,10 +118,6 @@ build-backend = "uv_build"
 module-root = "tool/src"
 module-name = "bao_base"
 
-[tool.uv]
-# The oldest uv that builds bao-base's environment and writes its lock: uv refuses an older one.
-required-version = ">=0.13.8"
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = "test_*.py"
@@ -135,8 +134,9 @@ line-length = 120
 # this also covers the lib of every repository that extends these settings.
 extend-exclude = ["lib"]
 # git runs the script as `git dep`, so it has no .py ending, and ruff reads only files that have one unless told.
-# `run`, which starts every tool, has none either, nor has `bin/ruff`, named after the command it runs.
-extend-include = ["run", "bin/git-dep", "bin/ruff"]
+# `run`, which starts every tool, has none either, nor have bin/ruff and bin/uv, named after the commands they run,
+# and bin/install-node, typed by its path.
+extend-include = ["run", "bin/git-dep", "bin/ruff", "bin/uv", "bin/install-node"]
 
 # lint-python's Pyright reads the level here, and so does Pylance, the editor's checker built on it. A level set here
 # overrides the one in a user's editor settings, so the editor shows what lint-python reports.

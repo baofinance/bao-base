@@ -193,3 +193,22 @@ def test_push_reads_the_folder_from_where_it_is_typed(ready, typed_in, command, 
     assert done.returncode == 0, done.stderr
     assert printed(done)[0] == f"$ git -C {shown} fetch ../dep/lib/bao-base HEAD"
     assert head(project / "lib" / "bao-base") == work
+
+
+def test_push_ends_with_yarn_lock_in_the_receiving_repository(ready, recording_stub, monkeypatch):
+    # push does what update does with a name: in the repository that lists the folder, whose top folder has a
+    # package.json, it ends with `yarn lock` in place of writing the settings. The folder's new commit brings its own
+    # version files, which that repository's locks are written for. yarn is told that repository's top folder by
+    # `--cwd`, read from the folder push was typed in.
+    project = ready.project
+    (project / "package.json").write_text("{}\n")
+    copy = project / "lib" / "dep" / "lib" / "bao-base"
+    a_commit_in(copy, "base work")
+    yarn = recording_stub("yarn")
+    monkeypatch.setenv("PATH", yarn.environ["PATH"])
+
+    done = typed(copy, "git dep push ../../../bao-base")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert yarn.calls() == [["--cwd", "../../../..", "lock"]]
+    assert printed(done)[-2:] == ["$ git -C ../../../.. add lib/bao-base", "$ yarn --cwd ../../../.. lock"]

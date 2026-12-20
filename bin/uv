@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""bao-base's uv: `yarn uv <argument ...>` runs it, with the arguments as typed, in the folder yarn runs it in.
+
+bao-base's uv is the version bao-base's uv.toml pins, installed in bao-base's folder where it is missing
+(bao_base.uv_environment). It changes a repository's dependencies (`yarn uv add`, `yarn uv remove`), writing the lock,
+with the uv every bao-base tool runs. It takes this process's place. The python3 on the PATH runs this file, before bao-base's
+environment exists, so it uses only the standard library and bao_base's modules that do too.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+BAO_BASE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
+
+from bao_base import log, uv_environment  # noqa: E402 (found through the folder the line above adds)
+
+
+@log.entry_point
+def main(arguments: list[str]) -> None:
+    uv = uv_environment.uv(BAO_BASE)
+    os.execv(uv, [str(uv), *arguments])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

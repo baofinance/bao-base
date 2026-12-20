@@ -335,3 +335,38 @@ def test_update_stops_at_a_folder_that_gits_update_leaves_not_checked_out(ready)
     assert stopped.stderr.splitlines()[-1] == "lib/shared: not checked out, after git's update of it."
     assert (head(project), branch(project)) == before
     assert not (project / "lib" / "shared" / ".git").exists()
+
+
+@pytest.mark.parametrize(("typed_in", "yarn_typed"), [(".", ["setup"]), ("src", ["--cwd", "..", "setup"])])
+def test_update_ends_with_yarn_setup_where_the_repository_has_a_package_json(
+    ready, recording_stub, monkeypatch, typed_in, yarn_typed
+):
+    # The folders update moves can hold other locks than before, bao-base's among them. Where the top folder has a
+    # package.json, update ends with `yarn setup`, which writes the settings and installs what the locks name, in place
+    # of writing the settings itself. Typed in a folder below the top, yarn is told the top folder by `--cwd`, read from
+    # the folder typed in.
+    project = ready.project
+    (project / "package.json").write_text("{}\n")
+    yarn = recording_stub("yarn")
+    monkeypatch.setenv("PATH", yarn.environ["PATH"])
+
+    done = typed(project / typed_in, "git dep update")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert yarn.calls() == [yarn_typed]
+    assert printed(done)[-1] == f"$ yarn {' '.join(yarn_typed)}"
+    assert not [line for line in printed(done) if line.startswith("$ git config")]
+
+
+def test_update_ends_with_yarn_setups_status(ready, recording_stub, monkeypatch):
+    # A `yarn setup` that fails ends update with its status: the folders are moved, and what they need is not
+    # installed.
+    project = ready.project
+    (project / "package.json").write_text("{}\n")
+    yarn = recording_stub("yarn", exit_code=3)
+    monkeypatch.setenv("PATH", yarn.environ["PATH"])
+
+    done = typed(project, "git dep update")
+
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert yarn.calls() == [["setup"]]

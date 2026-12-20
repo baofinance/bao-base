@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""The Node bao-base's .nvmrc pins, with yarn's launcher in it. `yarn setup` runs this; on a computer without Node it
+is typed by its path, lib/bao-base/bin/install-node.
+
+Where the Node that runs in bao-base's folder is another, or there is none, nvm installs the one .nvmrc pins and makes
+it nvm's default, the Node of each terminal opened after: `nvm install --default`, in bao-base's folder. nvm keeps
+each Node's global packages apart: where the global folder of the Node npm runs in holds no yarn, npm installs yarn's
+launcher there, which starts the yarn release .yarnrc.yml names. A program cannot change the Node of the terminal that
+started it, so this says where the Node it installed runs. Where there is nothing to do, it prints nothing.
+
+nvm is a shell function, which its nvm.sh defines in the shell that sources it: NVM_DIR, which nvm's installer sets,
+names its folder. The python3 on the PATH runs this file, before bao-base's environment exists, so it uses only the
+standard library and bao_base's modules that do too.
+"""
+
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+BAO_BASE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
+
+from bao_base import log, program  # noqa: E402 (found through the folder the line above adds)
+
+LOGGER = logging.getLogger(__name__)
+
+NVMS_INSTALLER = "https://github.com/nvm-sh/nvm#installing-and-updating"
+# npm's global folder holds yarn's launcher, or npm installs it there
+LAUNCHER = 'prefix=$(npm prefix --global) && if [ ! -e "$prefix/bin/yarn" ]; then npm install --global yarn; fi'
+
+
+@log.entry_point
+def main() -> int:
+    pinned = (BAO_BASE / ".nvmrc").read_text().strip()
+    node = shutil.which("node")
+    if node is None:
+        running = None
+    else:
+        said = subprocess.run([node, "--version"], cwd=BAO_BASE, capture_output=True, text=True, check=False)
+        if said.returncode != 0:
+            printed = [*said.stdout.splitlines(), *said.stderr.splitlines()]
+            raise log.Failure("\n".join([f"{node} --version exited {said.returncode}", *printed]))
+        running = said.stdout.strip().removeprefix("v")
+    if running == pinned:
+        return program.run(["bash", "-c", LAUNCHER], cwd=BAO_BASE)
+
+    here = "No Node runs here" if running is None else f"Node {running} runs here"
+    nvm_dir = os.environ.get("NVM_DIR")
+    if nvm_dir is None:
+        absent = "NVM_DIR, which names nvm's folder, is not set"
+    elif not (Path(nvm_dir) / "nvm.sh").exists():
+        absent = f"NVM_DIR is {nvm_dir}, which holds no nvm.sh"
+    else:
+        absent = None
+    if absent is not None:
+        raise log.Failure(
+            f"{here}, and bao-base's .nvmrc pins {pinned}. nvm installs it, and {absent}. nvm's installer is at "
+            f"{NVMS_INSTALLER}: install-node runs once it has, in a new terminal."
+        )
+    installed = program.run(["bash", "-c", f'. "$NVM_DIR/nvm.sh" && nvm install --default && {LAUNCHER}'], cwd=BAO_BASE)
+    if installed != 0:
+        return installed
+    this_one = "no Node" if running is None else f"Node {running}"
+    LOGGER.warning(
+        f"Node {pinned} is installed, and is nvm's default. This terminal runs {this_one}: Node {pinned} runs in "
+        "each terminal opened from now, and in this one after `nvm use`."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,6 +4,9 @@
 # local bin dependencies
 .tools/
 
+# bao-base's uv, at the version uv.toml pins (bao_base.uv_environment)
+/.uv/
+
 # libraries
 node_modules
 venv

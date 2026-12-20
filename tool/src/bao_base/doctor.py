@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -17,7 +18,7 @@ from typing import Any, cast
 
 import json5
 
-from bao_base import BAO_BASE, check_approval, columns, log, workflow_copy
+from bao_base import BAO_BASE, check_approval, columns, log, uv_environment, workflow_copy
 from bao_base.checks import Check, report
 from bao_base.deployment_baselines import (
     RECORD,
@@ -1376,62 +1377,72 @@ def _declared_folder(root: Path, bao_base: Path) -> str:
     )
 
 
+def _bao_base_link_problems(
+    repo_root: Path, bao_base_root: Path, link: str, target: str, lost: str, here: Here
+) -> list[str]:
+    """Check `link`, a path in this repository, links to `target`, a path in `bao_base_root`, the bao-base this
+    repository has, and git tracks it as a link. The link's text is judged, not where it leads: the text is what git
+    commits, and an absolute link leads there on one computer only. `lost` says what the repository lacks without the
+    link. bao-base itself needs no link. Returns the problem with its repair, or [] when git tracks the link."""
+    bao_base = bao_base_root.resolve()
+    root = repo_root.resolve()
+    if root == bao_base:
+        return []
+    folder = _declared_folder(root, bao_base)
+    if not (bao_base / target).exists():
+        return [f"{folder} has no {target} for {link} to link to."]
+
+    path = repo_root / link
+    parent = os.path.dirname(link)
+    # The link's text, read from the folder that holds the link
+    wanted = os.path.relpath(os.path.join(folder, target), parent or ".")
+    shown = here.file(link)
+    add = f"{here.git(repo_root)} add {link}"
+    if not path.is_symlink() and not path.exists():
+        made = f"mkdir -p {here.file(parent)} && " if parent else ""
+        return [f"There is no {link}, so {lost}.\n  Repair: {made}ln -s {wanted} {shown} && {add}"]
+    if not path.is_symlink():
+        kind = "folder" if path.is_dir() else "file"
+        return [
+            f"{link} is a {kind}, not a link, so it does not change with bao-base's {target}.\n"
+            f"  Repair: rm -r {shown} && ln -s {wanted} {shown} && {add}"
+        ]
+    text = os.readlink(path)
+    if text != wanted:
+        return [f"{link} links to {text}, not to {wanted}.\n  Repair: ln -sfn {wanted} {shown} && {add}"]
+
+    staged = subprocess.run(
+        ["git", "ls-files", "--stage", "--", link], cwd=repo_root, capture_output=True, text=True, check=True
+    ).stdout
+    # git's mode for a link is 120000; a tracked folder in its place is listed by the paths beneath it
+    if not any(line.startswith("120000 ") and line.endswith(f"\t{link}") for line in staged.splitlines()):
+        return [f"git does not track {link}, so no other clone has it.\n  Repair: {add}"]
+    return []
+
+
 # The link that gives a project's files bao-base's rules for Claude Code, as the project names it
 CLAUDE_RULES_LINK = ".claude/rules/bao-base"
 
 
 def claude_rules_link_problems(repo_root: Path, bao_base_root: Path | None, here: Here | None = None) -> list[str]:
     """Check `CLAUDE_RULES_LINK` links to the .claude/rules folder of `bao_base_root`, the bao-base this repository
-    has, and git tracks it as a link. Claude Code measures a rule's `paths` from the folder that holds the rule's
-    .claude folder, so bao-base's rules match this repository's files only through a link in this repository's own
-    .claude/rules. The link's text is judged, not where it leads: the text is what git commits, and an absolute link
-    leads there on one computer only. Inside bao-base the rules are the repository's own. Returns the problem with
-    its repair, or [] when git tracks the link."""
+    has, as _bao_base_link_problems judges a link. Claude Code measures a rule's `paths` from the folder that holds the
+    rule's .claude folder, so bao-base's rules match this repository's files only through a link in this repository's
+    own .claude/rules. Inside bao-base the rules are the repository's own. Returns the problem with its repair, or []
+    when git tracks the link."""
     if bao_base_root is None:
         return [
             "This repository is not bao-base and has no bao-base submodule, so there are no bao-base rules for "
             f"{CLAUDE_RULES_LINK} to link to."
         ]
-    bao_base = bao_base_root.resolve()
-    root = repo_root.resolve()
-    if root == bao_base:
-        return []
-    folder = _declared_folder(root, bao_base)
-    if not (bao_base / ".claude" / "rules").is_dir():
-        return [f"{folder} has no .claude/rules folder for {CLAUDE_RULES_LINK} to link to."]
-
-    here = here or Here(repo_root, repo_root)
-    link = repo_root / CLAUDE_RULES_LINK
-    # The link's text, read from the folder that holds the link
-    wanted = f"../../{folder}/.claude/rules"
-    shown = here.file(CLAUDE_RULES_LINK)
-    add = f"{here.git(repo_root)} add {CLAUDE_RULES_LINK}"
-    if not link.is_symlink() and not link.exists():
-        return [
-            f"There is no {CLAUDE_RULES_LINK}, so Claude Code gives this repository's files none of bao-base's rules.\n"
-            f"  Repair: mkdir -p {here.file('.claude/rules')} && ln -s {wanted} {shown} && {add}"
-        ]
-    if not link.is_symlink():
-        kind = "folder" if link.is_dir() else "file"
-        return [
-            f"{CLAUDE_RULES_LINK} is a {kind}, not a link, so it does not change when bao-base's rules do.\n"
-            f"  Repair: rm -r {shown} && ln -s {wanted} {shown} && {add}"
-        ]
-    text = os.readlink(link)
-    if text != wanted:
-        return [f"{CLAUDE_RULES_LINK} links to {text}, not to {wanted}.\n  Repair: ln -sfn {wanted} {shown} && {add}"]
-
-    staged = subprocess.run(
-        ["git", "ls-files", "--stage", "--", CLAUDE_RULES_LINK],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    # git's mode for a link is 120000; a tracked folder in its place is listed by the paths beneath it
-    if not any(line.startswith("120000 ") and line.endswith(f"\t{CLAUDE_RULES_LINK}") for line in staged.splitlines()):
-        return [f"git does not track {CLAUDE_RULES_LINK}, so no other clone has it.\n  Repair: {add}"]
-    return []
+    return _bao_base_link_problems(
+        repo_root,
+        bao_base_root,
+        CLAUDE_RULES_LINK,
+        ".claude/rules",
+        "Claude Code gives this repository's files none of bao-base's rules",
+        here or Here(repo_root, repo_root),
+    )
 
 
 _CLAUDE_LOCAL_SETTINGS = ".claude/settings.local.json"
@@ -1655,6 +1666,131 @@ def claude_permission_scope_problems(repo_root: Path) -> list[str]:
                 f"than work in this repository needs:\n  " + "\n  ".join(found)
             )
     return problems
+
+
+# Each tool is read through its documented interface: the file the tool itself reads for a pin, and otherwise a command.
+
+# Each file a tool reads its version from, in the repository's top folder, with what a repository lacks without it:
+# Node's version in .nvmrc, Python's in .python-version, uv's in uv.toml, and yarn's settings in .yarnrc.yml, whose
+# yarnPath names yarn's release in .yarn/releases
+TOOL_PIN_LINKS = {
+    ".nvmrc": "nothing names the Node that nvm and CI install",
+    ".python-version": "uv builds this repository's environments with any Python that requires-python allows",
+    "uv.toml": "uv runs here at any version",
+    ".yarnrc.yml": "yarn runs here with none of bao-base's settings, at whatever version the PATH finds",
+    ".yarn/releases": "yarn does not start: the yarnPath of .yarnrc.yml names a release in it",
+}
+
+
+def tool_pin_link_problems(repo_root: Path, bao_base_root: Path | None, here: Here | None = None) -> list[str]:
+    """Check each of `TOOL_PIN_LINKS` links to the same path in `bao_base_root`, the bao-base this repository has, as
+    _bao_base_link_problems judges a link, so a tool's version moves in bao-base alone. Returns each problem with its
+    repair, or [] when git tracks every link."""
+    if bao_base_root is None:
+        return [
+            "This repository is not bao-base and has no bao-base submodule, so there are no bao-base pins for its "
+            "tools' files to link to."
+        ]
+    here = here or Here(repo_root, repo_root)
+    return [
+        problem
+        for link, lost in TOOL_PIN_LINKS.items()
+        for problem in _bao_base_link_problems(repo_root, bao_base_root, link, link, lost, here)
+    ]
+
+
+def _asked(
+    folder: Path, command: list[str], environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess | None:
+    """`command` run in `folder`, what it printed captured, or None where its program is not on the PATH."""
+    if shutil.which(command[0]) is None:
+        return None
+    return subprocess.run(command, cwd=folder, capture_output=True, text=True, env=environment)
+
+
+def node_version_problems(repo_root: Path, bao_base_root: Path | None) -> list[str]:
+    """The Node that runs in this repository, asked for its version, compared with the .nvmrc of `bao_base_root`, the
+    bao-base it has, as nvm and setup-node read it. Returns the problem, or [] where it is bao-base's. A pin bao-base
+    lacks is tool_pin_link_problems' to name."""
+    if bao_base_root is None:
+        return [
+            "This repository is not bao-base and has no bao-base submodule, so there is no bao-base Node version to "
+            "compare the Node that runs here with."
+        ]
+    nvmrc = bao_base_root / ".nvmrc"
+    if not nvmrc.is_file():
+        return []
+    node = nvmrc.read_text().strip()
+    running = _asked(repo_root, ["node", "--version"])
+    repair = (
+        "  Repair: yarn setup, or bao-base's bin/install-node, installs it with nvm; it runs in each terminal opened "
+        "after, and here after nvm use"
+    )
+    if running is None:
+        return [f"No node is on the PATH here, and bao-base's .nvmrc pins {node}.\n{repair}"]
+    if running.returncode != 0:
+        return [f"`node --version` exited {running.returncode} here: {running.stderr.strip()}"]
+    version = running.stdout.strip().removeprefix("v")
+    if version != node:
+        return [f"Node {version} runs here, and bao-base's .nvmrc pins {node}.\n{repair}"]
+    return []
+
+
+def python_environment_problems(repo_root: Path, bao_base_root: Path | None) -> list[str]:
+    """Each Python environment this repository works with, bao-base's and its own (uv_environment.projects), compared
+    by uv with its lock and its Python pin: `uv sync --locked --check`, which changes nothing. Returns what uv said of
+    each that differs, or [] when each matches."""
+    if bao_base_root is None:
+        return [
+            "This repository is not bao-base and has no bao-base submodule, so there is no bao-base environment "
+            "to check."
+        ]
+    uv = uv_environment.handed("uv sync --locked --check")
+    # Without `VIRTUAL_ENV`: doctor runs in bao-base's environment, which `run` names there, and uv warns of an
+    # environment that is not the project's
+    environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
+    problems: list[str] = []
+    for project in uv_environment.projects(repo_root, bao_base_root):
+        checked = subprocess.run(
+            [uv, "sync", "--locked", "--check", "--project", str(project)],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        if checked.returncode != 0:
+            said = [f"    {line}" for line in checked.stdout.splitlines() + checked.stderr.splitlines() if line.strip()]
+            problems.append(
+                f"{project}: `uv sync --locked --check` exited {checked.returncode}:\n"
+                + "\n".join(said)
+                + "\n  Repair: yarn setup. Where uv says above that the lockfile needs to be updated, yarn lock first."
+            )
+    return problems
+
+
+def immutable_install_problems(repo_root: Path) -> list[str]:
+    """Whether `yarn install` here refuses to change yarn.lock, as yarn says: `yarn config get
+    enableImmutableInstalls`. A repository with no package.json installs no node packages, and has nothing to check.
+    Returns the problem, or [] when installs are immutable."""
+    if not (repo_root / "package.json").is_file():
+        return []
+    asked = _asked(repo_root, ["yarn", "config", "get", "enableImmutableInstalls"])
+    if asked is None:
+        return [
+            "No yarn is on the PATH here to ask whether yarn install can change yarn.lock.\n"
+            "  Repair: bao-base's bin/install-node installs yarn's launcher, which starts the release .yarnrc.yml names"
+        ]
+    said = asked.stdout.strip()
+    if asked.returncode != 0:
+        return [
+            f"`yarn config get enableImmutableInstalls` exited {asked.returncode} here: {(said + asked.stderr).strip()}"
+        ]
+    if said != "true":
+        return [
+            f"yarn install here can change yarn.lock: `yarn config get enableImmutableInstalls` says {said}.\n"
+            "  Repair: yarn config set enableImmutableInstalls true"
+        ]
+    return []
 
 
 def build_checks(
@@ -1932,6 +2068,44 @@ def build_checks(
             "the editor checks Python by rules other than bao-base's, and logs an error for each dependency whose "
             "settings it cannot load",
             ruff_settings_problems(repo_root, bao_base_root),
+        ),
+        Check(
+            "Node, Python, uv and yarn take bao-base's versions, through links",
+            "Each tool reads its version from a file in the repository's top folder: Node from .nvmrc, Python from "
+            ".python-version, uv from required-version in uv.toml, and yarn from .yarnrc.yml, whose yarnPath names "
+            "the release in .yarn/releases. A repository that uses bao-base links each to bao-base's, so a version "
+            "moves in bao-base, and git dep update carries it here. CI installs the versions these files name. git "
+            "commits each link, so every clone has it",
+            "a version moved in bao-base does not reach this repository, which runs, on CI too, a tool that "
+            "bao-base's tools were not tested with",
+            tool_pin_link_problems(repo_root, bao_base_root, here),
+        ),
+        Check(
+            "the Node that runs here is bao-base's",
+            "yarn setup installs the Node .nvmrc names with nvm, as nvm's default, which runs in each terminal opened "
+            "after: no program can change the Node of a terminal already open. yarn and uv need no such check: yarn "
+            "runs the release .yarnrc.yml names, which yarn setup compares with packageManager in bao-base's "
+            "package.json, bao-base's tools run the uv required-version in bao-base's uv.toml names, which run "
+            "installs in bao-base's folder, and uv builds each environment with the pinned Python",
+            "a script, an install or a test runs here on a Node that CI does not run, and fails, or passes, only here",
+            node_version_problems(repo_root, bao_base_root),
+        ),
+        Check(
+            "bao-base's Python environment, and the repository's own, match their locks",
+            "uv sync --locked --check compares each environment with its uv.lock and its Python pin, and changes "
+            "nothing. yarn setup brings each to exactly what its lock names. A package installed by hand, which "
+            "run leaves where it is, is named here",
+            "a tool runs with packages other than those the lock names, which CI does not install",
+            python_environment_problems(repo_root, bao_base_root),
+        ),
+        Check(
+            "yarn install cannot change yarn.lock",
+            "With enableImmutableInstalls, yarn install fails where package.json and yarn.lock disagree, as it does "
+            "on CI, where yarn sets it itself. yarn setup installs with --immutable. yarn lock, typed after an edit of "
+            "package.json, writes the lock",
+            "a yarn install here writes a lock that differs from the one committed, and installs packages that CI "
+            "does not",
+            immutable_install_problems(repo_root),
         ),
         Check(
             ".claude/rules/bao-base links to bao-base's rules",

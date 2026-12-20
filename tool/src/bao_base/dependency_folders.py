@@ -4,8 +4,7 @@ the recovery of deployments.
 A repository declares its dependencies in its `.gitmodules`, and its index records the commit each is at. A
 dependency's folder declares its own dependencies, once it is checked out.
 
-`bin/git-dep` imports this module under the Python uv starts it on, before bao-base's environment exists, so it uses
-only the standard library.
+`bin/git-dep` imports this module before bao-base's environment exists, so it uses only the standard library.
 """
 
 from __future__ import annotations

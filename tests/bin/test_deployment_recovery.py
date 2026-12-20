@@ -11,6 +11,7 @@ Every constant below came from the real recovery of `BaoPauser_v1` at 0xd8785d5C
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1349,12 +1350,13 @@ def test_a_commit_timestamp_is_utc_whatever_the_committer_s_clock_said(repo):
 
 def locked_project(at: Path, dependencies: str = "") -> Path:
     """A uv project with its lock already written, as a tracked `pyproject.toml`/`uv.lock` pair gives
-    an export. Locked here rather than shipped as a fixture file so the lock matches the uv in use."""
+    an export. Locked here rather than shipped as a fixture file so the lock matches the uv in use: bao-base's,
+    which `run` hands these tests, as it hands every tool."""
     at.mkdir(parents=True, exist_ok=True)
     (at / "pyproject.toml").write_text(
         f'[project]\nname = "fixture"\nversion = "0"\nrequires-python = ">=3.9"\ndependencies = [{dependencies}]\n'
     )
-    subprocess.run(["uv", "lock"], cwd=at, capture_output=True, text=True, check=True)
+    subprocess.run([os.environ["UV"], "lock"], cwd=at, capture_output=True, text=True, check=True)
     return at
 
 
@@ -1388,6 +1390,19 @@ def test_a_tree_whose_lock_pins_a_toolchain_gets_it_installed(tmp_path):
 
     assert install_toolchain(tree) is None
     assert (tree / ".venv").is_dir(), "the environment the lock pins is there to be found"
+
+
+def test_the_toolchain_is_installed_with_the_uv_run_hands_on(tmp_path, recording_stub, monkeypatch):
+    # bao-base's tools run bao-base's uv, which `run` hands them in UV, whatever uv the PATH finds.
+    tree = locked_project(tmp_path / "tree")
+    handed = recording_stub("bao-bases-uv")
+    on_the_path = recording_stub("uv")
+    monkeypatch.setenv("UV", str(handed.folder / "bao-bases-uv"))
+    monkeypatch.setenv("PATH", on_the_path.environ["PATH"])
+
+    assert install_toolchain(tree) is None
+    assert handed.calls() == [["sync", "--frozen"]]
+    assert on_the_path.calls() == []
 
 
 def test_a_tree_with_nothing_pinned_is_left_alone(tmp_path):

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 from git_dep_world import (
@@ -24,10 +26,12 @@ from git_dep_world import (
     state,
     typed,
 )
+from run_copies import copy_of_run
 
-# The Pythons before 3.13 that this computer has. uv starts the script on the Python it asks for, whichever
-# `python3` the shell finds first, and each of these is tried as that `python3`.
-OLDER_PYTHONS = [python for python in ("python3.9", "python3.10", "python3.11", "python3.12") if shutil.which(python)]
+# The Pythons this computer has from 3.11, the oldest bao-base's starters accept, to before 3.13. The `python3` the
+# shell finds first starts the script, which hands itself to bao-base's uv to run on the Python it asks for: each of
+# these is tried as that `python3`.
+OLDER_PYTHONS = [python for python in ("python3.11", "python3.12") if shutil.which(python)]
 
 # The commands, in the order help lists them.
 COMMANDS = ["setup", "update", "push", "status", "add", "remove", "cookbook", "help"]
@@ -55,20 +59,50 @@ def inline_metadata() -> dict:
     return tomllib.loads("\n".join(line.removeprefix("#").strip() for line in block.group(1).splitlines()))
 
 
-def test_uv_starts_the_script_on_the_python_bao_base_requires():
-    # The script's first line has uv start it, on the Python its inline metadata asks for, which uv downloads where
-    # this computer lacks it. That range is bao-base's own, which the tests run the script on.
-    required = tomllib.loads((BAO_BASE / "pyproject.toml").read_text())["project"]["requires-python"]
+def test_the_script_starts_under_python3_and_its_first_lines_name_no_python_and_no_package():
+    # The python3 on the PATH starts the script, as it starts `run`. Where that Python is not the one bao-base's
+    # .python-version pins, the script hands itself to bao-base's uv, naming that version. Its inline metadata marks it
+    # a script for uv, and asks for nothing more: no Python range, which would have to move with pyproject.toml's, and
+    # no package, which uv would install with no lock, at whatever version it found. The script needs only the
+    # standard library.
+    assert SCRIPT.read_text().splitlines()[0] == "#!/usr/bin/env python3"
+    assert inline_metadata() == {"dependencies": []}
 
-    assert SCRIPT.read_text().splitlines()[0] == "#!/usr/bin/env -S uv run --script"
-    assert inline_metadata()["requires-python"] == required
+
+@pytest.mark.parametrize("python3", OLDER_PYTHONS)
+def test_the_hand_off_to_uv_writes_nothing_in_bao_base(tmp_path, python3):
+    # The script is a file of bao-base's project. uv runs a file without inline metadata in the environment of the
+    # project around it, which it first syncs, unlocked: it would build bao-base's environment, and write its uv.lock,
+    # from the pyproject.toml as it is. The script's inline metadata has uv run it in an environment of its own. A copy
+    # of bao-base's starters, with the script, stands for bao-base, with a pyproject.toml and no environment or lock.
+    copy = copy_of_run(
+        tmp_path / "bao-base", Path(os.environ["UV"]), '[project]\nname = "scratch"\nversion = "0"\ndependencies = []\n'
+    )
+    shutil.copy2(SCRIPT, copy / "bin" / "git-dep")
+    shutil.copy2(BAO_BASE / ".python-version", copy / ".python-version")
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    (shell / "python3").symlink_to(shutil.which(python3))
+
+    helped = typed(tmp_path, f'PATH="{shell}:$PATH" {copy / "bin" / "git-dep"} help')
+
+    assert helped.returncode == 0, helped.stderr
+    assert helped.stdout.startswith("usage: git dep <command>\n"), helped.stdout
+    assert [name for name in ("uv.lock", ".venv") if (copy / name).exists()] == []
 
 
-def test_the_scripts_first_lines_name_no_package():
-    # uv runs the script with no lock, so its inline metadata names no package: one named there would be installed at
-    # whatever version uv found, which differs between computers and between runs. The script needs only the standard
-    # library.
-    assert "dependencies" not in inline_metadata()
+@pytest.mark.parametrize("python3", OLDER_PYTHONS)
+def test_the_script_runs_with_no_uv_on_the_path(tmp_path, python3):
+    # The uv the script hands itself to is bao-base's, in bao-base's folder: a computer needs none of its own.
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    (shell / "python3").symlink_to(shutil.which(python3))
+    without_uv = ":".join(folder for folder in os.environ["PATH"].split(":") if shutil.which("uv", path=folder) is None)
+
+    helped = typed(tmp_path, f'PATH="{shell}:{without_uv}" {SCRIPT} help')
+
+    assert helped.returncode == 0, helped.stderr
+    assert helped.stdout.startswith("usage: git dep <command>\n"), helped.stdout
 
 
 def test_setup_writes_the_alias_and_git_then_runs_git_dep(ready):
@@ -215,7 +249,8 @@ def test_an_option_is_taken_wherever_it_is_typed_whatever_python3_the_shell_find
     # Before, between and after the other arguments. Outside a repository, a command whose arguments are
     # accepted goes on to look for the repository, and ends with git's message for there being none. A Python
     # before 3.13 refuses an option between the other arguments, so this is typed with each older Python that is
-    # installed first on the PATH as `python3`: uv starts the script on the Python it asks for all the same.
+    # installed first on the PATH as `python3`: the script hands itself to bao-base's uv, which starts it on the Python
+    # it asks for all the same.
     shell = tmp_path / "shell"
     shell.mkdir()
     if python3 != "the tests' own":

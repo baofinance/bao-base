@@ -509,3 +509,20 @@ def test_a_dependency_whose_name_holds_a_space_is_moved_by_update(ready):
 
     assert done.returncode == 0, done.stderr
     assert (head(project / "lib" / "kit"), recorded(project, "lib/kit")) == (v1, v1)
+
+
+def test_update_of_a_dependency_ends_with_yarn_lock(ready, recording_stub, monkeypatch):
+    # A dependency moved to a version brings the version files of that version, which the repository's locks are
+    # written for. Where the top folder has a package.json, the move ends with `yarn lock` in place of writing the
+    # settings, and the last line still says what is left to do.
+    project = ready.project
+    (project / "package.json").write_text("{}\n")
+    yarn = recording_stub("yarn")
+    monkeypatch.setenv("PATH", yarn.environ["PATH"])
+
+    done = typed(project, "git dep update tool v2")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert yarn.calls() == [["lock"]]
+    assert printed(done)[-2:] == ["$ git add lib/tool", "$ yarn lock"]
+    assert done.stdout.splitlines()[-1].endswith(", and staged. Left to do: commit.")

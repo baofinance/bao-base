@@ -1,6 +1,6 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.13,<3.14"
+# dependencies = []
 # ///
 """git dep: the cookbook's procedures for a repository's dependencies, with the checks the cookbook asks for.
 
@@ -25,10 +25,13 @@ a commit, and none pushes to a remote.
 It ends with status 0 when done, 1 when a check stopped it, 2 for a command or an argument it does not know,
 and with git's own status when a git command failed.
 
-uv starts it on the Python that bao-base requires, which its first lines ask for. uv downloads that Python
-where this computer lacks it. The script runs before bao-base's environment exists, so it uses the standard library
-only, and its first lines name no package: uv needs no lock for it. It takes bao-base's folder from bao-base's
-package, found by that package's folder.
+The python3 on the PATH starts it. argparse takes an option typed between the other arguments from Python 3.13,
+so on a Python other than the one bao-base's .python-version pins, the script hands itself to bao-base's uv
+(bao_base.uv_environment), naming that version. uv starts it on that Python, downloading it where this computer lacks
+it. The script runs before bao-base's environment exists, so it uses the standard library only. Its first lines are
+inline metadata that names no package, so uv runs it in an environment of its own, with nothing installed, and needs
+no lock. Without them uv would run it in the environment of bao-base's project, which it would first build, writing
+bao-base's uv.lock. It takes bao-base's folder from bao-base's package, found by that package's folder.
 """
 
 from __future__ import annotations
@@ -46,7 +49,7 @@ from typing import NamedTuple
 # bao-base's package, in tool/src beside this bin folder: the environment uv starts the script in does not install it.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tool" / "src"))
 
-from bao_base import BAO_BASE  # noqa: E402
+from bao_base import BAO_BASE, log, uv_environment  # noqa: E402
 from bao_base.dependency_folders import UnreadableGitmodules, declared_submodules, staged_gitlink  # noqa: E402
 
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
@@ -367,6 +370,17 @@ def write_the_settings(repository: Repository) -> None:
     repository.run(*at, "submodule", "foreach", "--quiet", "--recursive", IN_EACH_FOLDER)
 
 
+def write_the_settings_and_install(repository: Repository, script: str) -> None:
+    """After a move of folders: where the top folder has a package.json, the yarn script `script`, which writes the
+    settings, then installs what the locks name. `yarn setup` installs from the locks as they are; `yarn lock` first
+    writes the locks for the version files a dependency moved to a version brings. yarn is told the top folder with
+    `--cwd`. Elsewhere the settings are written."""
+    if (repository.top / "package.json").exists():
+        repository.run(*(["--cwd", repository.root] if repository.root else []), script, program="yarn")
+    else:
+        write_the_settings(repository)
+
+
 def setup(repository: Repository) -> int:
     """Write the settings and the alias, in the repository and in every dependency folder. It is what lets git
     run `git dep`. It moves no folder, so it is safe at any time."""
@@ -383,13 +397,16 @@ def update(repository: Repository, name: str | None, version: str | None) -> int
     branch it follows, then the folders beneath it to the commits the version records, and stage it in the repository
     that lists it: the cookbook's "Move a dependency to a version".
 
-    Each ends by writing the settings: a folder checked out for the first time holds none."""
+    Where the top folder has a package.json, the move to the recorded commits ends with `yarn setup`, which installs
+    what the committed locks name, and the move of a dependency to a version ends with `yarn lock`, which writes the
+    locks for the version files it brings, then runs `yarn setup`. Elsewhere each ends by writing the settings: a
+    folder checked out for the first time holds none."""
     folders = repository.folders()
     folder = None if name is None else the_dependency(repository, name, folders)
     refuse_submodule_recurse(repository, folders)
     if folder is None:
         walk(repository, repository.root)
-        write_the_settings(repository)
+        write_the_settings_and_install(repository, "setup")
         return 0
     stop_unless_checked_out(repository, folder)
     path, follows = folder.path, folder.follows
@@ -412,8 +429,8 @@ def update(repository: Repository, name: str | None, version: str | None) -> int
 def push(repository: Repository, folder: str) -> int:
     """Send the commit this clone is at to a dependency folder on this computer, `folder`. Then, in the repository
     that lists that folder, do what `update` does with a name: move the folder to the commit, then the folders
-    beneath it to the commits it records, stage it, and write the settings. git's own push refuses to move a branch
-    that a clone has checked out.
+    beneath it to the commits it records, stage it, and end with `yarn lock` or the settings, as update does. git's
+    own push refuses to move a branch that a clone has checked out.
 
     It sends commits only, so it stops first where this clone holds anything not committed, at any depth. After the
     fetch, it stops where the commit has no history in common with the folder's: it is another repository's."""
@@ -464,13 +481,14 @@ def stop_unless_checked_out(repository: Repository, folder: Folder) -> None:
 
 def move_and_stage(repository: Repository, folder: Folder, commit: str, named: str) -> int:
     """Move the dependency's folder to `commit`, which git's command names as `named`, then the folders beneath it to
-    the commits it records. Stage it in the repository that lists it, write the settings, and say what is left."""
+    the commits it records. Stage it in the repository that lists it, then run `yarn lock` or write the settings
+    (write_the_settings_and_install), and say what is left."""
     path = folder.path
     at = ["-C", folder.parent] if folder.parent else []
     move(repository, path, commit, named, folder.follows)
     walk(repository, path)
     repository.run(*at, "add", folder.inside)
-    write_the_settings(repository)
+    write_the_settings_and_install(repository, "lock")
     if repository.read(*at, "diff", "--cached", "--quiet", "--", folder.inside).returncode == 0:
         print(f"{path} is at {commit[:10]}, the commit already recorded. Nothing is left to do.", flush=True)
     else:
@@ -667,7 +685,8 @@ def command(form: str, does: str, run: Callable[..., int], on_a_repository: bool
 command("setup", "write the settings and the alias, in the repository and in every dependency folder", setup)
 UPDATE = command(
     "update [<name> [<version>]]",
-    "move every dependency folder to the commit recorded for it; with a name, move that dependency and stage it",
+    "move every dependency folder to the commit recorded for it, then yarn setup; with a name, move that dependency, "
+    "stage it, then yarn lock. Each yarn command runs where the repository has a package.json",
     update,
 )
 UPDATE.add_argument(
@@ -764,4 +783,12 @@ def main(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    pinned = (BAO_BASE / ".python-version").read_text().strip()
+    if sys.version_info[:2] != tuple(int(part) for part in pinned.split(".")[:2]):
+        try:
+            uv = uv_environment.uv(BAO_BASE)
+        except log.Failure as failure:
+            sys.stderr.write(f"git dep: {failure}\n")
+            sys.exit(1)
+        os.execv(uv, [str(uv), "run", "--no-config", "--python", pinned, "--script", __file__, *sys.argv[1:]])
     sys.exit(main(sys.argv[1:]))

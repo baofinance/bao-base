@@ -144,9 +144,15 @@ Park or delete is the user's call: propose, do not act.
 ### Generated files are changed only by their generator
 A file a tool writes (deployed.json, a state file, a regression file) changes only by a run of that tool,
 never by hand. In the user's repositories the user runs the generator: test it in its report mode or on a
-scratch copy, then give the command. `uv.lock` changes only by `uv lock`, typed after an edit of
-`pyproject.toml`: every uv command bao-base starts runs `--locked`, and fails while the two disagree.
-`yarn.lock` is the exception: a change to `package.json` is tested by the normal run, which updates its lock.
+scratch copy, then give the command. A lock is written by its tool's commands: `yarn add`, `yarn remove`, `yarn
+uv add` and `yarn uv remove` write it, and `yarn lock`, typed after a hand edit of a version file, writes each lock
+for it. `yarn lock --upgrade` moves every package to the newest version its range allows, in both locks. `yarn
+setup` installs exactly what the locks name and writes neither: it fails while a lock and its version file disagree.
+
+### Use a tool through its documented interface
+Read a tool's state through its documented commands, options and settings files, never through its private
+files or its source. Where no documented interface gives what a goal needs, question the goal: the tool's
+own workflow most likely covers it.
 
 ### A backfill is a normal run, never a one-off
 A backfill or a format change is a normal, repeatable run of the tool that owns the data: it finds what
@@ -250,6 +256,18 @@ design. Those belong in the commit message or the PR.
 ### Supported platforms
 bao-base and the repositories that use it are developed on Linux and macOS. Windows is not supported.
 
+### Tool versions are pinned in bao-base alone
+Node (`.nvmrc`), Python (`.python-version`), uv (`uv.toml`) and yarn (`packageManager` in `package.json`) are
+pinned in bao-base. yarn runs the release the `yarnPath` of `.yarnrc.yml` names, in `.yarn/releases`. A repository
+that uses bao-base links `.nvmrc`, `.python-version`, `uv.toml`, `.yarnrc.yml` and `.yarn/releases` to bao-base's,
+and `yarn doctor` checks the links. A version moves in bao-base, by an edit of its file, then `yarn lock`: it installs
+the yarn release `packageManager` names, writes the locks, and runs `yarn setup`, which installs the rest. `git dep
+update <name>` and `git dep push` carry the move to each repository, ending with `yarn lock` there.
+- **uv** is installed by bao-base's starters (`run`, `bin/`) in bao-base's folder, at `.uv/<version>/`, which git
+  ignores. `yarn uv <argument ...>` runs it. No uv of the computer's own is needed.
+- **Node** is installed by `bin/install-node`, which `yarn setup` runs, with nvm, as nvm's default.
+- The starters run under the `python3` on the `PATH`, which must be 3.11 or later.
+
 ### Run project scripts with `yarn`
 The `yarn` scripts in `package.json` apply the right config, filters, environment and flags; a tool run
 directly misses them. To reproduce CI, use the script CI uses.
@@ -278,7 +296,8 @@ the cookbook `doc/dependencies.md` gives them, never with forge's `install`, `up
 - Work on a dependency in its folder under `lib/`, on a branch.
 - `submodule.recurse` is set to no value, `false` included: `true` loses edits on a branch switch, and
   `false` can switch off the push check.
-- `git dep help` lists the cookbook's procedures; `yarn setup` once per clone; `yarn doctor` reports a
+- `git dep help` lists the cookbook's procedures; `yarn setup` installs what the locks name, and `git dep
+  update` ends with it; `git dep update <name>` and `git dep push` end with `yarn lock`; `yarn doctor` reports a
   folder that differs from what the repository points to.
 - **Propose the `git dep` procedure, never plain git with a commit hash**: `git dep update <name>
   [<version>]` moves a dependency back or forward and stages it, `git dep update` moves every folder to the

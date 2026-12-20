@@ -204,11 +204,21 @@ https://book.getfoundry.sh/
 
 ### build and test
 
-bao-base's scripts run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which
-must be on the PATH. `required-version` in `pyproject.toml` names the oldest uv they accept.
+bao-base's scripts run Python through [uv](https://docs.astral.sh/uv/), the version `required-version` in
+`uv.toml` names, which they install in bao-base's folder, at `.uv/<version>/`. `yarn uv` runs it: the computer
+needs no uv of its own. The scripts start under the `python3` on the PATH, which must be 3.11 or later.
+`bin/install-node` installs the Node `.nvmrc` names, with [nvm](https://github.com/nvm-sh/nvm#installing-and-updating),
+and yarn's launcher in it. On a computer without them, type it once by its path, then `yarn setup` in a new
+terminal; `yarn setup` runs it after that. yarn's version is `packageManager` in `package.json`.
+
+A version file is `package.json`, `pyproject.toml`, `.nvmrc`, `.python-version` or `uv.toml`. After an edit of
+one, `yarn lock` writes each lock for it, and in bao-base installs the yarn release `packageManager` names; then
+it runs `yarn setup`. Commit what changed. `yarn setup` writes nothing, and fails where a lock, or the yarn that
+runs, is out of step with its version file.
 
 ```shell
-$ yarn              # install node dependencies
+$ yarn setup        # install what the locks name
+$ yarn lock         # after an edit of a version file: write the locks, then yarn setup
 $ yarn test         # build and run tests, also installs git submodules
 $ yarn coverage     # generates test coverage.txt - this should go in git
 $ yarn sizes        # generates test sizes.txt - this should go in git

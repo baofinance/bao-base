@@ -3,9 +3,9 @@
   "description": "A base package for Bao Finance projects. You can copy-paste many of the script lines below into your package.json, correcting the path to the run script",
   "license": "MIT",
   "scripts": {
-    "upgrade:yarn": "yarn set version stable",
-    "upgrade": "[ $# -gt 0 ] && yarn up \"${0}\"; [ $# -eq 0 ] && yarn up \"*\"",
+    "lock": "./run lock",
     "setup": "./run setup",
+    "uv": "./bin/uv",
     "doctor": "./run doctor",
     "gas": "./run duration-of regression-of gas",
     "gas:usd": "./run gas-usd",

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from bao_base import uv_environment
 from bao_base.dependency_folders import (
     UnreadableGitmodules,
     checked_out,
@@ -779,7 +780,8 @@ def install_toolchain(tree: Path) -> str | None:
     one does. A tree with no `uv.lock` has nothing pinned and is left alone."""
     if not (tree / "uv.lock").is_file():
         return None
-    done = subprocess.run(["uv", "sync", "--frozen"], cwd=tree, capture_output=True, text=True)
+    uv = uv_environment.handed("uv sync --frozen")
+    done = subprocess.run([uv, "sync", "--frozen"], cwd=tree, capture_output=True, text=True)
     if done.returncode != 0:
         return (done.stdout + done.stderr).strip()
     return None

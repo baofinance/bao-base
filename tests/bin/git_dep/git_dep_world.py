@@ -37,7 +37,7 @@ BAO_BASE = Path(__file__).resolve().parents[3]
 SCRIPT = BAO_BASE / "bin" / "git-dep"
 # The script imports bao-base's package, by the package's folder: the package's own files it needs.
 PACKAGE = Path("tool") / "src" / "bao_base"
-PACKAGE_FILES = ("__init__.py", "dependency_folders.py")
+PACKAGE_FILES = ("__init__.py", "dependency_folders.py", "uv_environment.py", "log.py", "program.py")
 COOKBOOK = BAO_BASE / "doc" / "dependencies.md"
 EARLIER_COOKBOOK = "# Dependencies: a cookbook\n\nThe cookbook as an earlier bao-base had it.\n"
 
@@ -269,6 +269,8 @@ def build_world(root: Path, place: str) -> World:
     (base / PACKAGE).mkdir(parents=True)
     for name in PACKAGE_FILES:
         shutil.copy(BAO_BASE / PACKAGE / name, base / PACKAGE / name)
+    # The Python the script runs on: where the one that starts it is another, it hands itself to bao-base's uv.
+    shutil.copy(BAO_BASE / ".python-version", base / ".python-version")
     # As bao-base's own .gitignore has it: Python writes the module's bytecode beside it when the script runs.
     (base / ".gitignore").write_text("__pycache__/\n")
     (base / "doc").mkdir()

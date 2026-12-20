@@ -17,6 +17,7 @@ import sys
 import typing
 
 import pytest
+from environment_commands import called, environment_calls, environment_command, node_stand_ins
 
 from bao_base import BAO_BASE, doctor, log
 from bao_base.submodule_state import COOKBOOK_LEFT_BEHIND
@@ -2147,7 +2148,7 @@ def test_a_bao_base_without_rules_is_reported(tmp_path):
     (repo / "lib" / "bao-base").mkdir()
 
     assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
-        f"lib/bao-base has no .claude/rules folder for {_RULES_LINK} to link to."
+        f"lib/bao-base has no .claude/rules for {_RULES_LINK} to link to."
     ]
 
 
@@ -2171,7 +2172,7 @@ def test_a_folder_in_place_of_the_rules_link_is_reported(tmp_path, kind):
         _write_files(repo, {_RULES_LINK: "a rule\n"})
 
     assert doctor.claude_rules_link_problems(repo, repo / "lib" / "bao-base") == [
-        f"{_RULES_LINK} is a {kind}, not a link, so it does not change when bao-base's rules do.\n"
+        f"{_RULES_LINK} is a {kind}, not a link, so it does not change with bao-base's .claude/rules.\n"
         f"  Repair: rm -r {_RULES_LINK} && ln -s {_RULES_TARGET} {_RULES_LINK} && git add {_RULES_LINK}"
     ]
 
@@ -2528,6 +2529,15 @@ def isolated(tmp_path, monkeypatch) -> pathlib.Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     return global_config
+
+
+@pytest.fixture
+def node_at_the_pin(tmp_path, monkeypatch) -> None:
+    """Stand-ins for node and npm first on the PATH, at bao-base's pin and with yarn's launcher (node_stand_ins):
+    `yarn setup`, typed as a repair, runs bin/install-node, which then installs nothing."""
+    folder = tmp_path / "node-at-the-pin"
+    node_stand_ins(folder)
+    monkeypatch.setenv("PATH", f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
 
 def _host_with_a_dependency(tmp_path: pathlib.Path) -> pathlib.Path:
@@ -2909,7 +2919,7 @@ def test_the_three_settings_in_force_everywhere_pass(tmp_path, isolated):
     assert doctor.submodule_setting_problems(_with_the_settings(_nest(tmp_path))) == []
 
 
-def test_a_folder_without_a_setting_is_named_with_the_command_that_sets_it(tmp_path, isolated):
+def test_a_folder_without_a_setting_is_named_with_the_command_that_sets_it(tmp_path, isolated, node_at_the_pin):
     # The repository lacks one setting. One folder lacks another. Two folders, one beneath the other, lack all
     # three, as folders do that were checked out after the settings were written. The repository's finding has
     # `yarn setup`, which a clone needs once. The folders that lack the same settings share one finding, naming
@@ -2935,7 +2945,7 @@ def test_a_folder_without_a_setting_is_named_with_the_command_that_sets_it(tmp_p
     assert doctor.submodule_setting_problems(host) == []
 
 
-def test_a_clone_without_the_alias_for_git_dep_is_reported(tmp_path, isolated):
+def test_a_clone_without_the_alias_for_git_dep_is_reported(tmp_path, isolated, node_at_the_pin):
     # The repository holds the script, as a project holds lib/bao-base/bin/git-dep, and has the three settings
     # everywhere, but not the alias git finds `git dep` through, which the repairs name. Typed as printed, the repair
     # writes it, and `git dep` then runs there.
@@ -3522,7 +3532,7 @@ def test_a_commit_on_no_branch_no_tag_and_no_remote_is_put_on_a_branch_typed_whe
 
 
 @pytest.mark.parametrize("place", _PLACES)
-def test_each_settings_repair_typed_where_doctor_ran_clears_it(tmp_path, isolated, place):
+def test_each_settings_repair_typed_where_doctor_ran_clears_it(tmp_path, isolated, node_at_the_pin, place):
     # None of the three settings anywhere: one finding for the project, and one for the folders. Then another value in
     # the project's own config and in a folder's: each names its file, and its repair sets the cookbook's value there.
     placed = _placed_host(tmp_path, place)
@@ -3749,3 +3759,204 @@ def test_the_cookbooks_way_out_of_an_add_of_a_branch_the_remote_lacks(tmp_path, 
     assert not (host / "lib" / "kit").exists()
     assert not kept.exists()
     _typed(host, adding.replace(" -b nosuch", ""))
+
+
+# ── the tools' versions, and the environments: each read through the tool's documented interface ──
+#
+# Each tool reads its version from a file in the repository's top folder. A repository that uses bao-base links each
+# such file to bao-base's, so a version moves in bao-base, and `git dep update` carries it to the repository. The
+# link's text is what git commits, so the text is what each clone gets.
+
+# Each pin's link, with its text, read from the folder that holds the link
+_PIN_LINKS = {
+    ".nvmrc": "lib/bao-base/.nvmrc",
+    ".python-version": "lib/bao-base/.python-version",
+    "uv.toml": "lib/bao-base/uv.toml",
+    ".yarnrc.yml": "lib/bao-base/.yarnrc.yml",
+    ".yarn/releases": "../lib/bao-base/.yarn/releases",
+}
+
+# What a repository lacks without each pin's link
+_WITHOUT_PIN = {
+    ".nvmrc": "nothing names the Node that nvm and CI install",
+    ".python-version": "uv builds this repository's environments with any Python that requires-python allows",
+    "uv.toml": "uv runs here at any version",
+    ".yarnrc.yml": "yarn runs here with none of bao-base's settings, at whatever version the PATH finds",
+    ".yarn/releases": "yarn does not start: the yarnPath of .yarnrc.yml names a release in it",
+}
+
+
+def _pin_consumer(tmp_path: pathlib.Path, *, leave_out: str | None = None) -> pathlib.Path:
+    """A git repository declaring bao-base at lib/bao-base, as `_consumer` builds it, with each of `_PIN_LINKS` but
+    `leave_out` linked, and the links tracked."""
+    repo = _consumer(tmp_path, None)
+    _git(repo, "init", "-q")
+    for link, text in _PIN_LINKS.items():
+        if link != leave_out:
+            (repo / link).parent.mkdir(parents=True, exist_ok=True)
+            (repo / link).symlink_to(text)
+            _git(repo, "add", link)
+    return repo
+
+
+def _copied(link: str) -> str:
+    """The file a copy in place of `link` holds: yarn's release, for the release folder."""
+    return f"{link}/yarn-4.5.0.cjs" if link == ".yarn/releases" else link
+
+
+def test_pins_linked_to_bao_bases_pass(tmp_path):
+    # Each pin is a link git tracks, with the text that reaches bao-base's pin. bao-base's pins are its own.
+    repo = _pin_consumer(tmp_path)
+
+    assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == []
+    assert doctor.tool_pin_link_problems(BAO_BASE, BAO_BASE) == []
+
+
+@pytest.mark.parametrize("link", _PIN_LINKS)
+def test_a_missing_pin_link_names_what_the_repository_lacks(tmp_path, link):
+    # Without the link, its tool reads no pin here.
+    repo = _pin_consumer(tmp_path, leave_out=link)
+    folder = "mkdir -p .yarn && " if link == ".yarn/releases" else ""
+
+    assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"There is no {link}, so {_WITHOUT_PIN[link]}.\n"
+        f"  Repair: {folder}ln -s {_PIN_LINKS[link]} {link} && git add {link}"
+    ]
+
+
+@pytest.mark.parametrize("link", _PIN_LINKS)
+def test_a_copied_pin_is_named_with_the_commands_that_link_it(tmp_path, link):
+    # A copy stays as it is when bao-base's pin moves.
+    repo = _pin_consumer(tmp_path, leave_out=link)
+    _write_files(repo, {_copied(link): "a copy\n"})
+    kind = "folder" if link == ".yarn/releases" else "file"
+
+    assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"{link} is a {kind}, not a link, so it does not change with bao-base's {link}.\n"
+        f"  Repair: rm -r {link} && ln -s {_PIN_LINKS[link]} {link} && git add {link}"
+    ]
+
+
+@pytest.mark.parametrize("state", ["absent", "tracked copy"])
+@pytest.mark.parametrize("link", _PIN_LINKS)
+def test_each_pin_link_repair_leaves_no_finding(tmp_path, link, state):
+    # Each repair, run as printed in the repository's folder, leaves the links alone in git's index. A tracked copy is
+    # taken out of the index: yarn's release, committed in .yarn/releases, too.
+    repo = _pin_consumer(tmp_path, leave_out=link)
+    if state == "tracked copy":
+        _write_files(repo, {_copied(link): "a copy\n"})
+        _git(repo, "add", _copied(link))
+    (problem,) = doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base")
+
+    subprocess.run(["bash", "-c", problem.split("  Repair: ", 1)[1]], cwd=repo, check=True)
+
+    assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == []
+    index = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--stage"], capture_output=True, text=True, check=True
+    ).stdout
+    assert sorted((line.split()[0], line.split("\t")[1]) for line in index.splitlines()) == sorted(
+        ("120000", pinned) for pinned in _PIN_LINKS
+    )
+
+
+def test_a_bao_base_without_a_pin_is_reported(tmp_path):
+    # A link to a file that is not there gives its tool no pin, so the missing file is the finding.
+    repo = _pin_consumer(tmp_path)
+    (repo / "lib" / "bao-base").unlink()
+    (repo / "lib" / "bao-base").mkdir()
+
+    assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == [
+        f"lib/bao-base has no {link} for {link} to link to." for link in _PIN_LINKS
+    ]
+
+
+def _project(folder: pathlib.Path) -> pathlib.Path:
+    """`folder`, a repository's top folder with a pyproject.toml, a package.json, and Node 26.15.1 in .nvmrc.
+    Returns it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".nvmrc").write_text("26.15.1\n")
+    (folder / "pyproject.toml").write_text(f'[project]\nname = "{folder.name}"\nversion = "0"\n')
+    (folder / "package.json").write_text(json.dumps({"name": folder.name}))
+    return folder
+
+
+def test_the_node_that_runs_is_compared_with_bao_bases_pin(tmp_path, recording_stub, monkeypatch):
+    # bao-base's bin/install-node, which `yarn setup` runs, installs the pinned Node through nvm. The version is asked
+    # of the node that runs (`node --version` in the repository) and compared with bao-base's .nvmrc. The pinned
+    # version passes. A process cannot change the Node of the terminal it runs in, so the repair says where the
+    # installed one runs.
+    bao_base = _project(tmp_path / "bao-base")
+    repository = _project(tmp_path / "repository")
+    monkeypatch.setenv("PATH", recording_stub("node", version="v22.12.0").environ["PATH"])
+
+    other = doctor.node_version_problems(repository, bao_base)
+    recording_stub("node", version="v26.15.1")
+    pinned = doctor.node_version_problems(repository, bao_base)
+
+    assert other == [
+        "Node 22.12.0 runs here, and bao-base's .nvmrc pins 26.15.1.\n"
+        "  Repair: yarn setup, or bao-base's bin/install-node, installs it with nvm; it runs in each terminal opened "
+        "after, and here after nvm use"
+    ]
+    assert pinned == []
+
+
+def test_an_environment_uv_finds_out_of_step_is_named_with_yarn_setup(tmp_path, stand_ins):
+    # uv checks each environment against its lock and its Python pin itself, changing nothing. What it says is
+    # reported as it said it, with the command that brings each environment to its lock.
+    bao_base = _project(tmp_path / "bao-base")
+    repository = _project(tmp_path / "repository")
+    environment_command(stand_ins, "uv", "print('Would install 1 package'); sys.exit(1)")
+
+    problems = doctor.python_environment_problems(repository, bao_base)
+
+    assert problems == [
+        f"{project}: `uv sync --locked --check` exited 1:\n    Would install 1 package\n"
+        "  Repair: yarn setup. Where uv says above that the lockfile needs to be updated, yarn lock first."
+        for project in (bao_base, repository)
+    ]
+
+
+def test_each_environment_is_checked_without_the_virtual_environment_doctor_runs_in(tmp_path, stand_ins):
+    # bao-base's environment and the repository's own are each checked, with no `VIRTUAL_ENV`: doctor runs in
+    # bao-base's environment, and uv warns of one that is not the project's.
+    bao_base = _project(tmp_path / "bao-base")
+    repository = _project(tmp_path / "repository")
+
+    problems = doctor.python_environment_problems(repository, bao_base)
+
+    assert problems == []
+    assert [arguments for _, arguments, _ in called(stand_ins)] == [
+        ["sync", "--locked", "--check", "--project", str(bao_base)],
+        ["sync", "--locked", "--check", "--project", str(repository)],
+    ]
+    assert [call["environment"]["VIRTUAL_ENV"] for call in environment_calls(stand_ins)] == [None, None]
+
+
+def test_mutable_installs_are_named(tmp_path, recording_stub, monkeypatch):
+    # With enableImmutableInstalls, `yarn install` fails where package.json and yarn.lock disagree, as it always does
+    # on CI. yarn is asked for the setting; a repository without it is named, with the command that sets it.
+    repository = _project(tmp_path / "repository")
+    monkeypatch.setenv("PATH", recording_stub("yarn", stdout="false\n").environ["PATH"])
+    mutable = doctor.immutable_install_problems(repository)
+    yarn = recording_stub("yarn", stdout="true\n")
+    immutable = doctor.immutable_install_problems(repository)
+
+    assert mutable == [
+        "yarn install here can change yarn.lock: `yarn config get enableImmutableInstalls` says false.\n"
+        "  Repair: yarn config set enableImmutableInstalls true"
+    ]
+    assert immutable == []
+    assert yarn.calls()[-1] == ["config", "get", "enableImmutableInstalls"]
+
+
+def test_no_yarn_on_the_path_is_named_with_the_launchers_install(tmp_path, monkeypatch):
+    # With no yarn on the PATH, yarn cannot be asked for its settings, and no yarn script runs here. bao-base's
+    # bin/install-node installs yarn's launcher, which starts the release .yarnrc.yml names.
+    repository = _project(tmp_path / "repository")
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+
+    assert doctor.immutable_install_problems(repository) == [
+        "No yarn is on the PATH here to ask whether yarn install can change yarn.lock.\n"
+        "  Repair: bao-base's bin/install-node installs yarn's launcher, which starts the release .yarnrc.yml names"
+    ]

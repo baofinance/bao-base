@@ -13,6 +13,7 @@ import termios
 from pathlib import Path
 
 import pytest
+from environment_commands import environment_command, node_stand_ins, yarn_at_the_pin
 
 from bao_base import BAO_BASE, log
 
@@ -126,6 +127,34 @@ def recording_stub(tmp_path):
         return RecordingStub({**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}, folder, record)
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def no_nvm(tmp_path, monkeypatch) -> None:
+    """NVM_DIR names a folder without nvm.sh in every test: bin/install-node, which `yarn setup` runs, finds no nvm to
+    install a Node with, and fails, where a test reaches it with a Node on the PATH other than bao-base's."""
+    monkeypatch.setenv("NVM_DIR", str(tmp_path / "no-nvm"))
+
+
+@pytest.fixture
+def stand_ins(tmp_path, monkeypatch) -> Path:
+    """Stand-ins for yarn, uv, node and npm, for a tool that starts them, in one folder: each records its calls, in
+    order (`environment_commands.called`), and ends with 0. yarn, node and npm are found on the PATH; yarn is
+    `yarn_at_the_pin`, and node and npm are those of `node_stand_ins`. The uv stand-in is found as `run` hands bao-base's
+    uv over, by its path in `UV`, and is not on the PATH. `VIRTUAL_ENV` names the environment of another project, as it
+    does where `run` starts a tool. A test makes one end otherwise with `environment_command`. Returns the folder."""
+    folder = tmp_path / "stand-ins"
+    yarn_at_the_pin(folder)
+    environment_command(folder, "uv")
+    node_stand_ins(folder)
+    on_the_path = tmp_path / "on-the-path"
+    on_the_path.mkdir()
+    for name in ("yarn", "node", "npm"):
+        (on_the_path / name).symlink_to(folder / "bin" / name)
+    monkeypatch.setenv("PATH", f"{on_the_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("UV", str(folder / "bin" / "uv"))
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "the-environment-of-another-project"))
+    return folder
 
 
 class Terminal:

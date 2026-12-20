@@ -35,18 +35,12 @@ runs:
         brew install bash
         bash --version
 
-    - name: Install uv python framework
-      shell: bash
-      run: |
-        curl -LsSf https://astral.sh/uv/install.sh | bash
-      id: uv-install
-
     - name: Check the workflows copied from bao-base
       shell: bash
       run: |
         # This repo's copies of bao-base's workflows still match the originals. Placed before the
-        # expensive setup because it needs only uv, installed just before it, which builds bao-base's
-        # python — so drift is reported in seconds instead of after foundry, node and a full install. It is
+        # expensive setup because it needs only the runner's python3: run installs bao-base's uv, which builds
+        # bao-base's python — so drift is reported in seconds instead of after foundry, node and a full install. It is
         # the only check run from here on purpose; see tool/src/bao_base/workflow_copy.py for why adding a second
         # is a decision rather than a tidy-up.
         #
@@ -97,25 +91,27 @@ runs:
         # foundry version
         forge --version
 
-    - name: Install python project dependencies (if any)
-      shell: bash
-      run: |
-        # install python project dependencies
-        cd ${{ inputs.cwd }}
-        [[ -f pyproject.toml ]] && uv sync --locked || echo "No pyproject.toml found, skipping python dependencies installation"
-
     - name: Install node
+      # The version the repository's .nvmrc names: bao-base's.
       uses: actions/setup-node@v6
       with:
-        node-version: 25
+        node-version-file: ${{ inputs.cwd }}/.nvmrc
 
-    - name: Install node project dependencies
+    - name: Install yarn's launcher
       shell: bash
       run: |
-        # install node project dependencies
+        # bao-base's bin/install-node, as yarn setup runs it on a developer's computer: it finds the Node above at
+        # bao-base's pin, and installs yarn's launcher in it, which starts the release .yarnrc.yml names.
         cd ${{ inputs.cwd }}
-        corepack enable
-        yarn
+        if [[ -d lib/bao-base ]]; then lib/bao-base/bin/install-node; else bin/install-node; fi
+
+    - name: Install the packages the locks name
+      shell: bash
+      run: |
+        # As in a developer's clone: bao-base's uv, git dep's settings, then the node packages and each Python
+        # environment, from their locks.
+        cd ${{ inputs.cwd }}
+        yarn setup
 
     - name: Run the project's debug script (if any)
       shell: bash

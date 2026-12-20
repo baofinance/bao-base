@@ -1,0 +1,5 @@
+# The uv every computer and CI run: uv refuses any other. bao-base's starters install this one, unmanaged, in
+# bao-base's folder at .uv/<version>/, so required-version names one version (==<version>). A repository that uses
+# bao-base links its uv.toml to this file, which `yarn doctor` checks. uv reads its settings here, not in a
+# [tool.uv] of pyproject.toml.
+required-version = "==0.13.15"
