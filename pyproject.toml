@@ -44,7 +44,7 @@ dependencies = [
   # Testing frameworks
   "pytest~=8.4.0",
   "pytest-cov~=4.1.0",
-  "pytest-xdist~=3.5.0",
+  "pytest-xdist~=3.9.0",
   "coverage~=7.3.2",
   # JSONC parsing (doctor reads .vscode/settings.json)
   "json5>=0.15.0",
@@ -136,7 +136,13 @@ extend-exclude = ["lib"]
 # git runs the script as `git dep`, so it has no .py ending, and ruff reads only files that have one unless told.
 # `run`, which starts every tool, has none either, nor have bin/ruff and bin/uv, named after the commands they run,
 # and bin/install-node, typed by its path.
-extend-include = ["run", "bin/git-dep", "bin/ruff", "bin/uv", "bin/install-node"]
+extend-include = [
+  "run",
+  "bin/git-dep",
+  "bin/ruff",
+  "bin/uv",
+  "bin/install-node",
+]
 
 # lint-python's Pyright reads the level here, and so does Pylance, the editor's checker built on it. A level set here
 # overrides the one in a user's editor settings, so the editor shows what lint-python reports.
