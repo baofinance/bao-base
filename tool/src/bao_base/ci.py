@@ -34,8 +34,9 @@ is kept in `tmp/ci/<action>/<step>.log`, replaced each time the step runs.
 A run with a failure ends with a report between heavy rules (`━`), so it does not read as more of the last step's
 output. Its first line says how the run ended, and lists the ids of the steps that failed. Then comes each action with
 a step that failed or was interrupted: its closing rule again, then each such step, with the last lines it printed and
-the file that holds them all. The count of steps `--rerun` would run follows the report, and then a summary line
-counting the steps that failed, passed, were interrupted and were not run.
+the file that holds them all. The steps `--rerun` would run follow the report: their count, then each step's id,
+grouped by action, in run order. Then comes a summary line counting the steps that failed, passed, were interrupted and
+were not run.
 """
 
 import argparse
@@ -59,7 +60,7 @@ LOGGER = logging.getLogger(__name__)
 
 MARKER = "# ci-execute-next-line"
 
-RERUN = "Run 'yarn CI --rerun' (or -r) to run the {steps} that did not pass."
+RERUN = "Run 'yarn CI --rerun' (or -r) to run the {steps} that did not pass: {by_action}."
 
 # how many lines of a failed step's output the report quotes, from its last line that is not blank
 QUOTED_LINES = 10
@@ -416,7 +417,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 console.print("    the step printed nothing", style="failed.detail")
     console.rule(characters="━", style="failed")
-    console.print(RERUN.format(steps=steps_counted(to_pass - passed)))
+    # The steps --rerun would run, each action's ids together, in run order: each step not passed, in the run recorded
+    # or in this one. An action whose steps have all passed is not named.
+    not_passed = [
+        (action, [step[0] for step in steps if key_of(action, step) not in passed_keys])
+        for action, _, steps, _ in reached
+    ]
+    by_action = "; ".join(f"{action} {', '.join(ids)}" for action, ids in not_passed if ids)
+    console.print(RERUN.format(steps=steps_counted(sum(len(ids) for _, ids in not_passed)), by_action=by_action))
     LOGGER.error(summary_line)
     if interrupted:
         # whatever started the run learns that Ctrl-C stopped it, as a shell script stops at a Ctrl-C (bao_base.program)

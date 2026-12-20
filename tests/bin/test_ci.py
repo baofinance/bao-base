@@ -611,7 +611,9 @@ def test_the_report_follows_the_last_actions_rule_between_heavy_rules_of_its_own
     opening = next(index for index, line in enumerate(lines) if re.fullmatch("━━━ CI report ━+", line))
     closing = next(index for index in range(opening + 1, len(lines)) if re.fullmatch("━+", lines[index]))
     assert re.fullmatch("═══ ✓ second: 2 passed ═+", lines[opening - 1]), result.stderr
-    assert lines[closing + 1] == "Run 'yarn CI --rerun' (or -r) to run the 1 step that did not pass.", result.stderr
+    assert (
+        lines[closing + 1] == "Run 'yarn CI --rerun' (or -r) to run the 1 step that did not pass: first first-two."
+    ), result.stderr
     assert lines[-1] == "      CI: 1 failed, 3 passed", result.stderr
 
 
@@ -1317,14 +1319,36 @@ def test_rerun_with_keep_going_runs_past_each_failure_again(tmp_path):
     assert (tmp_path / "ran.log").read_text().split() == ["first-two", "second-one"]
 
 
-@pytest.mark.parametrize(("arguments", "count"), [(["-k"], "2 steps"), ([], "3 steps")], ids=["kept-going", "stopped"])
-def test_the_hint_names_rerun_and_the_count_of_steps_that_did_not_pass(tmp_path, arguments, count):
+@pytest.mark.parametrize(
+    ("arguments", "did_not_pass"),
+    [
+        (["-k"], "2 steps that did not pass: first first-two; second second-one"),
+        ([], "3 steps that did not pass: first first-two; second second-one, second-two"),
+    ],
+    ids=["kept-going", "stopped"],
+)
+def test_the_hint_names_rerun_and_the_steps_that_did_not_pass_grouped_by_action(tmp_path, arguments, did_not_pass):
     # first-two and second-one fail. A run that kept going did not pass those two; a run that stopped at first-two did
-    # not pass it and the two steps it did not reach.
+    # not pass it and the two steps it did not reach, the second action's among them though it never started. The hint
+    # counts them, then names each by its id, after its action, in run order.
     _two_actions_from_workflows(tmp_path)
     stub = _stub_yarn_logging(tmp_path / "stub", "first-two", "second-one")
     result = execute_ci_against(tmp_path, *arguments, stub_bin=stub)
-    assert f"Run 'yarn CI --rerun' (or -r) to run the {count} that did not pass." in result.stderr
+    assert f"Run 'yarn CI --rerun' (or -r) to run the {did_not_pass}." in result.stderr.splitlines(), result.stderr
+
+
+def test_the_hint_after_a_rerun_names_the_steps_the_record_does_not_list_as_passed(tmp_path):
+    # The run keeps going past first-two and second-one, so the record lists first-one and second-two as passed. The
+    # rerun stops at first-two: neither it nor second-one, which the rerun did not reach, has passed. The steps the
+    # record lists as passed are not named, though the rerun did not run them.
+    _two_actions_from_workflows(tmp_path)
+    stub = _stub_yarn_logging(tmp_path / "stub", "first-two", "second-one")
+    execute_ci_against(tmp_path, "-k", stub_bin=stub)
+    result = execute_ci_against(tmp_path, "-r", stub_bin=stub)
+    assert (
+        "Run 'yarn CI --rerun' (or -r) to run the 2 steps that did not pass: first first-two; second second-one."
+        in result.stderr.splitlines()
+    ), result.stderr
 
 
 def test_rerun_after_an_interrupt_runs_the_failures_the_interrupted_step_and_the_steps_not_reached(tmp_path):
