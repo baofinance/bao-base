@@ -330,11 +330,13 @@ def test_validate_refuses_a_contract_that_answers_false_for_an_interface_a_calle
 
 
 def test_validate_passes_its_arguments_to_upgrades_core(tmp_path):
-    # upgrades-core reads validate's own build, with lib/ and test/ excluded, then whatever the caller gave validate
+    # npx runs upgrades-core with npm's progress spinner off, so only upgrades-core prints to the report; upgrades-core
+    # reads validate's own build, with lib/ and test/ excluded, then whatever the caller gave validate
     result = _validate(tmp_path, tmp_path / "stub", arguments=("--contract", "Plain"))
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads((tmp_path / "npx-arguments.json").read_text()) == [
+        "--no-progress",
         "@openzeppelin/upgrades-core",
         "validate",
         "out/_validate/build-info",

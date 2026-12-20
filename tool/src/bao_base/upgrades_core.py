@@ -3,8 +3,9 @@
 It checks that a contract is safe behind a proxy, and that its storage stays compatible with the predecessor it names
 by `@custom:oz-upgrades-from`. It runs on a build-info folder, with `lib/` and `test/` excluded, and the arguments the
 caller gives after its own. It prints as it does run on its own, on a terminal of its own when the console is one
-(`logged_run`). Its report is shown as it comes, and kept as text, for the checks that read it. The check's one
-problem says that it failed, and where its report is: the findings are the report's. No `bao-validate` directive
+(`logged_run`). npx runs it with npm's progress spinner off: on a terminal, npm would draw the spinner's frames into
+the lines of the report. Its report is shown as it comes, and kept as text, for the checks that read it. The check's
+one problem says that it failed, and where its report is: the findings are the report's. No `bao-validate` directive
 exempts one: OpenZeppelin's own annotations, such as `@custom:oz-upgrades-unsafe-allow`, do. validate runs the check;
 it has no command of its own.
 """
@@ -29,6 +30,7 @@ def check(root: Path, build_info: str, report: str, arguments: list[str]) -> Che
     paths are `root`-relative."""
     command = [
         "npx",
+        "--no-progress",
         "@openzeppelin/upgrades-core",
         "validate",
         build_info,
