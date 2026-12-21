@@ -251,9 +251,13 @@ red/green label; an implementation state ("buggy:", "TODO after X is merged"); a
 version ("now", "no longer", "instead of", "replaces", "explicit"); a definition by negation of an old
 design. Those belong in the commit message or the PR.
 
-A comment sits at the one place it explains and is not repeated elsewhere: a constant's reason goes in the
-constant's comment, not again in the contract's. A comment explains its own code, never what other code (a
-script, a batch, a test) does with it.
+A comment is true of its code however that code is deployed. It explains its own code, at the one place it
+explains, and is not repeated elsewhere: a constant's reason goes in the constant's comment, not again in the
+contract's. It names what its code uses, never what uses it: a caller, a script, a batch, a test, or the
+migration or upgrade that brings the code to a proxy. A migration's comment names the version it upgrades to;
+that version's comment names neither the migration nor the version before, except where the earlier version's
+state constrains the code (a role bit, a storage slot): then the constraint is stated at the declaration it
+constrains.
 
 ## Tools and environment
 
