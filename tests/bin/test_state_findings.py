@@ -454,20 +454,30 @@ def test_an_implementation_a_proxy_runs_with_no_entry_takes_its_verified_source_
     assert found.problems == []
 
 
-def test_an_implementation_several_proxies_run_is_for_all_its_creation_searched_from_the_first_taking():
-    # Two proxies ran the pauser, the second from earlier: its entry is for several proxies, `*`, and its creation
-    # is searched for from the earlier taking. Their lists are read with no events.
+@pytest.mark.parametrize(
+    ("proxy_ids", "for_proxies"),
+    [
+        (["ETH::minter", "BTC::minter"], "*::minter"),
+        (["ETH::fxUSD::minter", "BTC::fxUSD::minter", "BTC::stETH::minter"], "*::*::minter"),
+        (["ETH::pegged", "ETH::fxUSD::minter"], "*"),
+    ],
+    ids=["two keys", "three keys", "keys of different lengths"],
+)
+def test_an_implementation_several_proxies_run_is_for_the_fields_their_keys_share_found_from_the_first_taking(
+    proxy_ids, for_proxies
+):
+    # Several proxies ran the pauser, the second from earliest: its entry is for the fields their keys share, `*` in
+    # each where they differ, and `*` alone where their keys have different numbers of fields. Its creation is searched
+    # for from the earliest taking. Their lists are read with no events.
+    takings = ["2026-03-21T14:43:11Z", "2026-03-20T10:00:00Z", "2026-03-22T09:00:00Z"]
     document = _done()
     document["proxies"] = {
         proxy_id: {
-            "address": address,
-            "implementationHistory": [{"address": PAUSER, "since": since}],
-            "deploymentTime": since,
+            "address": f"0x{(i + 1) * 0x1111:04x}",
+            "implementationHistory": [{"address": PAUSER, "since": takings[i]}],
+            "deploymentTime": takings[i],
         }
-        for proxy_id, address, since in [
-            ("ETH::minter", "0x1111", "2026-03-21T14:43:11Z"),
-            ("BTC::minter", "0x2222", "2026-03-20T10:00:00Z"),
-        ]
+        for i, proxy_id in enumerate(proxy_ids)
     }
     asked = []
 
@@ -477,7 +487,7 @@ def test_an_implementation_several_proxies_run_is_for_all_its_creation_searched_
 
     found = state_findings.findings(document, _record(), created, verified={PAUSER: _PAUSER_SOURCE}.get)
 
-    assert found.implementations[PAUSER]["proxy"] == "*"
+    assert found.implementations[PAUSER]["proxy"] == for_proxies
     assert asked == ["2026-03-20T10:00:00Z"]
 
 

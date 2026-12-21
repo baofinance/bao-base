@@ -181,12 +181,26 @@ contract DeploymentStateTest is Test {
         assertEq(state.implementations[1].contractType, "Minter_v2", "v2 second");
     }
 
+    /// @dev The one record of one implementation recorded for each of `proxies` in turn.
+    function _recordedFor(string[] memory proxies) internal returns (DeploymentTypes.ImplementationRecord memory) {
+        DeploymentTypes.State memory state = _newState();
+        for (uint256 i = 0; i < proxies.length; ++i) {
+            DeploymentState.recordImplementation(
+                state,
+                _implementation(proxies[i], "@project/Minter.sol", "Minter_v1", makeAddr("sharedImpl"), uint64(i + 1))
+            );
+        }
+        assertEq(state.implementations.length, 1, "one record");
+        return state.implementations[0];
+    }
+
     // An implementation recorded for a second proxy, as a deploy records one created once and run by both, is one record,
-    // for "*": the record of an implementation several proxies run. Its first record's commit and time are kept.
-    function test_recordImplementation_recordsAnImplementationTwoProxiesRunUnderAStar() public {
+    // for the fields of the two proxies' keys, `*` in each field where they differ. Its first record's commit and time
+    // are kept.
+    function test_recordImplementation_recordsAnImplementationTwoProxiesRunForTheFieldsTheirKeysShare() public {
         address sharedImpl = makeAddr("sharedImpl");
         DeploymentTypes.ImplementationRecord memory first = _implementation(
-            "ETH::minter",
+            "ETH::fxUSD::minter",
             "@project/Minter.sol",
             "Minter_v1",
             sharedImpl,
@@ -194,7 +208,7 @@ contract DeploymentStateTest is Test {
         );
         first.commit = "first commit";
         DeploymentTypes.ImplementationRecord memory second = _implementation(
-            "BTC::minter",
+            "BTC::fxUSD::minter",
             "@project/Minter.sol",
             "Minter_v1",
             sharedImpl,
@@ -205,10 +219,41 @@ contract DeploymentStateTest is Test {
         DeploymentTypes.State memory state = wrapper.recordImplementationTwice(_newState(), first, second);
 
         assertEq(state.implementations.length, 1, "one record");
-        assertEq(state.implementations[0].proxy, "*", "for several proxies");
+        assertEq(state.implementations[0].proxy, "*::fxUSD::minter", "for the fields both keys share");
         assertEq(state.implementations[0].implementation, sharedImpl, "of the implementation");
         assertEq(state.implementations[0].commit, "first commit", "the first record's commit");
         assertEq(state.implementations[0].deploymentTime, 1, "the first record's time");
+    }
+
+    // The record of an implementation a third proxy runs takes `*` in each further field where the third key differs,
+    // and keeps each field every key shares.
+    function test_recordImplementation_recordsAnImplementationThreeProxiesRunWithAStarInEachFieldTheyDifferIn() public {
+        string[] memory proxies = new string[](3);
+        proxies[0] = "ETH::fxUSD::minter";
+        proxies[1] = "BTC::fxUSD::minter";
+        proxies[2] = "BTC::stETH::minter";
+        assertEq(_recordedFor(proxies).proxy, "*::*::minter", "a star in the first two fields");
+    }
+
+    // Keys of one field are merged as longer keys are: kept where they are equal, `*` where they differ.
+    function test_recordImplementation_recordsAnImplementationProxiesWithKeysOfOneFieldRun() public {
+        string[] memory proxies = new string[](2);
+        proxies[0] = "configurator";
+        proxies[1] = "configurator";
+        assertEq(_recordedFor(proxies).proxy, "configurator", "the one key");
+        proxies[1] = "pauser";
+        assertEq(_recordedFor(proxies).proxy, "*", "a star in the one field");
+    }
+
+    // Keys with different numbers of fields share no field by position: an implementation proxies with such keys run is
+    // recorded for `*`, as is one recorded for `*` and then for a proxy.
+    function test_recordImplementation_recordsAnImplementationRunByKeysOfDifferentLengthsForAStar() public {
+        string[] memory proxies = new string[](2);
+        proxies[0] = "ETH::pegged";
+        proxies[1] = "ETH::fxUSD::minter";
+        assertEq(_recordedFor(proxies).proxy, "*", "keys of two and three fields");
+        proxies[0] = "*";
+        assertEq(_recordedFor(proxies).proxy, "*", "a record for every proxy");
     }
 
     function test_recordImplementation_revertsEmptyProxy() public {

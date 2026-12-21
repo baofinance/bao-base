@@ -23,11 +23,12 @@ A contract a dependency deployed, such as bao-base's pauser, is proved by the de
 contract and its links are taken from there, each path made this repository's by the dependency's own (bao-base's
 `src/BaoPauser_v1.sol` is harbor's `lib/bao-base/src/BaoPauser_v1.sol`).
 
-An implementation a proxy runs that no entry records takes one: the proxy it is for, `*` where several run it; its
-source, contract, links and creation from the record that proves it, this repository's or a dependency's; or, where
-none does, the file and contract of the source Etherscan holds verified for it, the file as the deploying project's
-compiler named it, and the time of its creation, found on the chain, its links coming from the record once the
-recovery proves it. One no record proves and Etherscan holds no verified source for, or whose creation the chain does
+An implementation a proxy runs that no entry records takes one: the proxy it is for, or where several run it, the fields
+their keys share, `*` in each field where they differ, and `*` alone where their keys have different numbers of fields;
+its source, contract, links and creation from the record that proves it, this repository's or a dependency's; or,
+where none does, the file and contract of the source Etherscan holds verified for it, the file as the deploying
+project's compiler named it, and the time of its creation, found on the chain, its links coming from the record once
+the recovery proves it. One no record proves and Etherscan holds no verified source for, or whose creation the chain does
 not show, is a problem, and the file is not rewritten: the writer refuses a proxy running an implementation with no
 entry.
 
@@ -347,7 +348,11 @@ def findings(
     if verified is not None:
         for address, (proxies, since) in sorted(unrecorded.items()):
             ran_by = proxies[0] if len(proxies) == 1 else f"{len(proxies)} proxies"
-            for_proxy = proxies[0] if len(proxies) == 1 else "*"
+            keys = [proxy_id.split("::") for proxy_id in proxies]
+            if len({len(key) for key in keys}) == 1:
+                for_proxy = "::".join(field[0] if len(set(field)) == 1 else "*" for field in zip(*keys))
+            else:
+                for_proxy = "*"
             record = proved(address)
             if record is not None:
                 prefix, baseline = record

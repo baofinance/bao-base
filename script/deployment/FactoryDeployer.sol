@@ -388,8 +388,8 @@ abstract contract FactoryDeployer is DeployReporting {
     /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.
     ///         Saving the state fills in its source, its contract and the libraries it links, from its code and the
     ///         build (`DeploymentState.describe`).
-    /// @dev An implementation the state records already stays one record, for `"*"` once a second proxy runs it
-    ///      (`DeploymentState.recordImplementation`). Callers typically expose this from a virtual
+    /// @dev An implementation the state records already stays one record (`DeploymentState.recordImplementation`).
+    ///      Callers typically expose this from a virtual
     ///      deploy*Implementation helper so tests can override the helper to substitute a mock implementation address.
     function _recordImplementation(
         DeploymentTypes.State memory stateData,

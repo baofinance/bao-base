@@ -795,8 +795,9 @@ contract FactoryDeployerTest is BaoTest {
         assertEq(state.implementations.length, 2, "two records");
     }
 
-    // One implementation two proxies run, deployed for each, is created once and recorded once, for "*".
-    function test_implementation_twoProxiesRecordItOnceUnderAStar() public {
+    // One implementation two proxies run, deployed for each, is created once and recorded once, for the fields their
+    // keys share, `*` where they differ.
+    function test_implementation_twoProxiesRecordItOnceForTheFieldsTheirKeysShare() public {
         DeploymentTypes.State memory empty;
         (address forEth, DeploymentTypes.State memory recorded) = deployer.deployMockImplementation(
             empty,
@@ -812,7 +813,7 @@ contract FactoryDeployerTest is BaoTest {
 
         assertEq(forBtc, forEth, "one implementation");
         assertEq(state.implementations.length, 1, "one record");
-        assertEq(state.implementations[0].proxy, "*", "for several proxies");
+        assertEq(state.implementations[0].proxy, "*::reservePool", "for every market's reserve pool");
     }
 
     // An implementation already at its address that the run's state does not record - created by another run, or by

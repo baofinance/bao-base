@@ -122,8 +122,8 @@ arguments is one implementation, however many proxies run it and however many ru
 takes `address impl = _implementationAddress(abi.encodePacked(type(ABC).creationCode, abi.encode(...)))`. If
 `impl` holds code, it reuses it. Otherwise it creates it with `new ABC{salt: IMPLEMENTATION_SALT}(...)` and
 checks the result with `_requireCreatedAt(impl, created)`. The check for code comes first: a creation at an
-occupied address reverts. `_recordImplementation` records an implementation once, for `"*"` once a second
-proxy runs it.
+occupied address reverts. `_recordImplementation` records an implementation once, for the fields the keys of
+the proxies running it share, with `*` in each field where they differ (`*::fxUSD::minter`).
 
 A dependency baked in as an immutable gets its own `deployABCEntry(state, key)` at a predictable address;
 `deployABC` predicts it with `_predictAddress(_key(key, "entrySubkey"))`, independent of order. Salt

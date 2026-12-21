@@ -3,6 +3,7 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
 import {LibString} from "@solady/utils/LibString.sol";
+import {SaltString} from "@bao/SaltString.sol";
 import {JsonSerializer} from "@bao-script/deployment/JsonSerializer.sol";
 import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 import {JsonFileLib} from "@bao-script/deployment/JsonFileLib.sol";
@@ -165,9 +166,10 @@ library DeploymentState {
         }
     }
 
-    /// @notice Record an implementation, once: an implementation the state records already keeps its record, which is
-    ///         for `"*"`, the record of an implementation several proxies run, once a second proxy is recorded running
-    ///         it. The record keeps its first commit and time.
+    /// @notice Record an implementation, once. An implementation the state records already keeps its record, with its
+    ///         first commit and time, for the proxies recorded running it: the fields, separated by `::`, that their keys
+    ///         share, with `*` in each field where they differ (`*::fxUSD::minter`). Keys with different numbers of
+    ///         fields share no field, and the record is for `*`.
     /// @dev Multiple implementations can exist for the same proxy key (e.g., v1, v2 after upgrade). A proxy's record
     ///      lists the ones it has run.
     function recordImplementation(
@@ -179,10 +181,23 @@ library DeploymentState {
 
         uint256 length = state.implementations.length;
         for (uint256 i = 0; i < length; ++i) {
-            if (state.implementations[i].implementation == rec.implementation) {
-                if (!LibString.eq(state.implementations[i].proxy, rec.proxy)) {
-                    state.implementations[i].proxy = "*";
+            DeploymentTypes.ImplementationRecord memory held = state.implementations[i];
+            if (held.implementation == rec.implementation) {
+                string[] memory heldFields = vm.split(held.proxy, SaltString.SEPARATOR);
+                string[] memory recFields = vm.split(rec.proxy, SaltString.SEPARATOR);
+                if (heldFields.length != recFields.length) {
+                    held.proxy = "*";
+                    return;
                 }
+                string memory proxies = LibString.eq(heldFields[0], recFields[0]) ? heldFields[0] : "*";
+                for (uint256 f = 1; f < heldFields.length; ++f) {
+                    proxies = string.concat(
+                        proxies,
+                        SaltString.SEPARATOR,
+                        LibString.eq(heldFields[f], recFields[f]) ? heldFields[f] : "*"
+                    );
+                }
+                held.proxy = proxies;
                 return;
             }
         }
