@@ -183,8 +183,8 @@ library DeploymentState {
         for (uint256 i = 0; i < length; ++i) {
             DeploymentTypes.ImplementationRecord memory held = state.implementations[i];
             if (held.implementation == rec.implementation) {
-                string[] memory heldFields = vm.split(held.proxy, SaltString.SEPARATOR);
-                string[] memory recFields = vm.split(rec.proxy, SaltString.SEPARATOR);
+                string[] memory heldFields = held.proxy.split(SaltString.SEPARATOR);
+                string[] memory recFields = rec.proxy.split(SaltString.SEPARATOR);
                 if (heldFields.length != recFields.length) {
                     held.proxy = "*";
                     return;
