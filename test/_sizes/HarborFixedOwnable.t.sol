@@ -2,6 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 
 import {BaoTest} from "@bao-test/BaoTest.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
@@ -68,11 +69,19 @@ contract TestHarborFixedOwnableOnly is BaoTest {
     function _introspectionOnly(address ownable) internal view {
         assertTrue(IERC165(ownable).supportsInterface(type(IERC165).interfaceId));
         assertTrue(IERC165(ownable).supportsInterface(type(IHarborFixedOwnable).interfaceId));
+        assertTrue(IERC165(ownable).supportsInterface(type(IERC5313).interfaceId));
     }
 
     function test_introspection() public virtual {
         address ownable = address(new DerivedHarborFixedOwnable(address(this), owner, 0));
         _introspectionOnly(ownable);
+    }
+
+    /// A contract on HarborFixedOwnable is an IERC5313: Solidity converts a contract implicitly only to an interface it
+    /// inherits, and the owner it reports through IERC5313 is its owner.
+    function test_isAnIERC5313() public {
+        IERC5313 ownable = new DerivedHarborFixedOwnable(address(this), owner, 0);
+        assertEq(ownable.owner(), owner);
     }
 
     function test_onlyOwner() public {

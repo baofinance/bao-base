@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 import {LibString} from "@solady/utils/LibString.sol";
 
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
@@ -94,7 +95,7 @@ contract BaoPausersTest is BaoTest {
     function test_pausedAnswer_aCallAnswered_isNotPaused() public {
         address pauser = address(new HarborPauser_v1());
 
-        (bool answered, bool paused) = pausedAnswer(pauser, abi.encodeCall(HarborPauser_v1.owner, ()));
+        (bool answered, bool paused) = pausedAnswer(pauser, abi.encodeCall(IERC5313.owner, ()));
 
         assertTrue(answered, "answered");
         assertFalse(paused, "not paused");

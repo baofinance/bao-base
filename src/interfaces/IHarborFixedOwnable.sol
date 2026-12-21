@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
+
 /***************************************************************
  *  THIS CODE IS UNDER DEVELOPMENT - DO NOT USE IN PRODUCTION  *
  ***************************************************************/
@@ -10,7 +12,7 @@ pragma solidity >=0.8.28 <0.9.0;
 /// No ownership transfers are supported.
 
 // solhint-disable-next-line contract-name-capwords
-interface IHarborFixedOwnable {
+interface IHarborFixedOwnable is IERC5313 {
     /*//////////////////////////////////////////////////////////////////////////
                                    CUSTOM ERRORS
     //////////////////////////////////////////////////////////////////////////*/
@@ -38,5 +40,7 @@ interface IHarborFixedOwnable {
 
     /// @notice Get the address of the owner
     /// @return The address of the owner.
+    /// @dev Declared here as well as in IERC5313, so its selector is this interface's ERC-165 id: an interface that
+    ///      declares no function has the id 0x00000000.
     function owner() external view returns (address);
 }

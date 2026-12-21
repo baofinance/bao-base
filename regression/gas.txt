@@ -4,7 +4,7 @@ src/HarborPauser_v1.sol:HarborPauser_v1
 | function name     |   max |   display |
 |-------------------|-------|-----------|
 | fallback          |   337 | 3.370e+02 |
-| owner             |   390 | 3.900e+02 |
+| owner             |   356 | 3.560e+02 |
 | paused            |   230 | 2.300e+02 |
 | proxiableUUID     |   325 | 3.250e+02 |
 | supportsInterface |   505 | 5.050e+02 |

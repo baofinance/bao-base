@@ -14,7 +14,7 @@
 | DerivedOwnableRoles            |              1,555 |               23,021 |               1,583 |      326,830 |             32.68 |
 | DerivedTokenHolder             |              1,894 |               22,682 |               1,922 |      398,020 |             39.80 |
 | DerivedTokenHolder_v2          |              1,978 |               22,598 |               2,006 |      415,660 |             41.57 |
-| HarborPauser_v1                |              2,087 |               22,489 |               2,383 |      441,230 |             44.12 |
+| HarborPauser_v1                |              2,078 |               22,498 |               2,374 |      439,340 |             43.93 |
 | MintableBurnableERC20_v1       |              8,036 |               16,540 |               8,285 |    1,690,050 |            169.00 |
 | MintableBurnableERC20_v2       |              8,208 |               16,368 |               8,457 |    1,726,170 |            172.62 |
 | _BaoOwnableRoles_              |              1,219 |               23,357 |               1,247 |      256,270 |             25.63 |

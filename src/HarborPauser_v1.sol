@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
@@ -15,7 +14,7 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
  * @author rootminus0x1
  * @notice A minimal upgradeable contract with no functionality beyond upgradeability, ownership, and saying that it
  *         pauses.
- * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IERC5313 + IHarborPauser_v1.
+ * @dev Composes UUPSUpgradeable + HarborFixedOwnable + IHarborPauser_v1.
  *
  * The ownership is fixed to the Harbor multisig with no delay.
  *
@@ -35,7 +34,7 @@ address constant HARBOR_MULTISIG = 0x9bABfC1A1952a6ed2caC1922BFfE80c0506364a2;
  *   interface it asks for tells a paused one from the others
  */
 // solhint-disable-next-line contract-name-capwords
-contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313, IHarborPauser_v1 {
+contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v1 {
     /*//////////////////////////////////////////////////////////////////////////
                                   CONSTRUCTOR
     //////////////////////////////////////////////////////////////////////////*/
@@ -48,11 +47,6 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IERC5313, IHarb
     /*//////////////////////////////////////////////////////////////////////////
                                   PUBLIC FUNCTIONS
     //////////////////////////////////////////////////////////////////////////*/
-
-    /// @inheritdoc IERC5313
-    function owner() public view virtual override(HarborFixedOwnable, IERC5313) returns (address owner_) {
-        owner_ = HarborFixedOwnable.owner();
-    }
 
     /// @notice Returns true if a given interface is supported.
     /// @dev See {IERC165-supportsInterface}.
