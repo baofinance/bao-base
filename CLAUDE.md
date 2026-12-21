@@ -106,6 +106,17 @@ Write so the text is understood on the first reading.
 - **Each choice with its effect.** "To keep the folder's version: ... To go back: ...".
 - **No word without meaning.** If a sentence needs a second reading, rewrite it.
 
+### An explanation is summary lines, each with its detail beneath
+When the user asks for an explanation, or for more detail on a decision, write it as a numbered series of
+summary lines, each followed by its detail.
+- **A summary line is one complete sentence, in bold.** Read alone and in order, the summary lines give the
+  whole argument: a reader who reads nothing else has understood it.
+- **The detail is bullets beneath its summary line**: whatever helps that line be understood. A definition,
+  a worked example with its figures, a table, the evidence.
+- **Define every term at its first use**, a domain term included.
+- **A recommendation is a summary line of its own.** Beneath it, the points for and against each option.
+- **One heading per decision**, where the explanation covers several.
+
 ## Git
 
 **Project repositories: the user owns all git.** Run no git command that changes repository state: no
