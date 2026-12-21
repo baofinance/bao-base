@@ -1,4 +1,5 @@
-"""bao-base's tools. Each tool is an entry point of bao-base's pyproject.toml, `bao-<name>`, which `run <name>` starts.
+"""bao-base's tools. Each tool is an entry point of bao-base's pyproject.toml, `bao-<name>`, which `run <name>` starts,
+but those of STARTED_WITHOUT_THE_ENVIRONMENT.
 
 bao-base's starters, `run` and the scripts in bin/, import from this package under the python3 on the PATH, before
 bao-base's environment exists, so this file uses only the standard library. They read uv.toml with tomllib, which
@@ -18,6 +19,11 @@ if sys.version_info < (3, 11):
 
 # bao-base's top folder: this file is tool/src/bao_base/__init__.py in it.
 BAO_BASE = Path(__file__).resolve().parents[3]
+
+# The tools that bring bao-base's environment to its lock, so cannot need it to start. `run <name>` starts each as the
+# module bao_base.<name>, under its own python3, without site-packages: each, and every module it imports, use only the
+# standard library.
+STARTED_WITHOUT_THE_ENVIRONMENT = ("lock", "setup")
 
 
 def summary(docstring: str | None) -> str:

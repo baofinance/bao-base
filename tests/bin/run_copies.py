@@ -1,6 +1,8 @@
-"""Copies of bao-base's starters, for a test that gives them a uv of its own: `run`, bin/ruff and bin/uv, with the
-package they use and bao-base's uv.toml. Each copy takes the folder it is in for bao-base's, and finds bao-base's uv in
-that folder's .uv, as the starters do (bao_base.uv_environment.uv)."""
+"""Copies of bao-base's starters, for a test that gives them a uv of its own: `run`, bin/ruff, bin/uv, and the
+bin/git-dep and bin/install-node that `run setup` runs, with the package they use and bao-base's pins: uv.toml, .nvmrc
+and .python-version.
+Each copy takes the folder it is in for bao-base's, and finds bao-base's uv in that folder's .uv, as the starters do
+(bao_base.uv_environment.uv)."""
 
 import shutil
 import tomllib
@@ -18,9 +20,10 @@ def copy_of_run(root: Path, uv: Path, pyproject: str | None = None) -> Path:
     shutil.copytree(BAO_BASE / "tool" / "src" / "bao_base", root / "tool" / "src" / "bao_base")
     shutil.copy2(BAO_BASE / "run", root / "run")
     (root / "bin").mkdir()
-    for starter in ("ruff", "uv"):
+    for starter in ("ruff", "uv", "git-dep", "install-node"):
         shutil.copy2(BAO_BASE / "bin" / starter, root / "bin" / starter)
-    shutil.copy2(BAO_BASE / "uv.toml", root / "uv.toml")
+    for pin in ("uv.toml", ".nvmrc", ".python-version"):
+        shutil.copy2(BAO_BASE / pin, root / pin)
     (root / ".uv" / PIN).mkdir(parents=True)
     (root / ".uv" / PIN / "uv").symlink_to(uv)
     if pyproject is not None:

@@ -57,7 +57,8 @@ dependencies = [
 
 # Each tool is a command of bao-base's environment, `bao-<name>`, which `run <name>` starts. The prefix keeps a
 # tool's command from hiding another command of the same name on the PATH that `run` gives a tool, such as pytest's
-# or anvil's.
+# or anvil's. setup and lock, which bring the environment to its lock, are not among them: `run` starts each as a
+# module of bao_base, without the environment.
 [project.scripts]
 bao-anvil = "bao_base.anvil_fork:main"
 bao-broadcast-scope = "bao_base.broadcast_scope:main"
@@ -82,7 +83,6 @@ bao-import-direction = "bao_base.import_direction:main"
 bao-lint-bash = "bao_base.lint_bash:main"
 bao-lint-python = "bao_base.lint_python:main"
 bao-lint-sol = "bao_base.lint_sol:main"
-bao-lock = "bao_base.lock:main"
 bao-optional-yarn-script = "bao_base.optional_yarn_script:main"
 # pytest's own command: the function pytest's `pytest` script runs
 bao-pytest = "pytest:console_main"
@@ -92,7 +92,6 @@ bao-role-bits = "bao_base.role_bits:main"
 bao-run-and-verify = "bao_base.run_and_verify:main"
 bao-run-batch = "bao_base.run_batch:main"
 bao-run-script = "bao_base.run_script:run_command_line"
-bao-setup = "bao_base.setup:main"
 bao-sizes = "bao_base.forge_sizes:main"
 bao-slither = "bao_base.slither:main"
 bao-snap = "bao_base.deployment_snap:main"

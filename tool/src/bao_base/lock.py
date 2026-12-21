@@ -2,7 +2,10 @@
 
 It is the command typed after an edit of a version file: package.json, pyproject.toml, or packageManager in bao-base's
 package.json, which names yarn's version. `git dep update <name>` and `git dep push` end with it, as a dependency moved
-brings its own version files. `yarn setup` installs exactly what the locks name, and writes nothing.
+brings its own version files. `yarn setup` installs exactly what the locks name, and writes nothing. A move of bao-base
+can leave its environment behind its lock, so `run` starts this module under its own python3, without that
+environment, and its last step brings the environment to its lock. It, and each module it imports, use only the
+standard library.
 
 Each step runs in the repository's top folder, and waits for the one before. The run ends with the status of the step
 that failed, and nothing after it runs.
@@ -63,8 +66,8 @@ def main() -> int:
         environment = None
         if step[0] == "uv":
             uv = uv_environment.handed(shlex.join(step))
-            # `run` also names the environment it started this script in, bao-base's own. uv warns about an
-            # environment that is not the project's.
+            # VIRTUAL_ENV can name another project's environment, such as one activated in the shell. uv warns about
+            # an environment that is not the project's.
             environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
             command = [uv, *step[1:]]
         else:

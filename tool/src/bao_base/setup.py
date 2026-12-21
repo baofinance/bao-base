@@ -5,9 +5,10 @@ version file, `yarn lock` writes the locks (bao_base.lock), then runs it.
 yarn runs no script in a clone it has not installed. So the first time in a clone, as on CI, setup is typed by the path
 of bao-base's `run`: `lib/bao-base/run setup`, and in bao-base `./run setup`. git dep starts it by that path too.
 
-`run` installs bao-base's uv where it is missing, at the version bao-base's uv.toml pins, and builds bao-base's
-environment where it is missing, then starts this script in it, with that uv in UV. The script brings the environment
-to its lock with the rest.
+`run` installs bao-base's uv where it is missing, at the version bao-base's uv.toml pins, then starts this module under
+its own python3, with that uv in UV, whatever state bao-base's environment is in: missing, or behind its lock. The
+module brings the environment to its lock with the rest, so it, and each module it imports, use only the standard
+library.
 
 1. `git dep setup`, run by the script's path, for the repository it is typed in. That writes the settings
    every clone holds, which the cookbook (doc/dependencies.md) gives, and the alias that lets git run
@@ -60,8 +61,8 @@ def main(arguments: list[str] | None = None) -> int:
         installed = program.run(["yarn", "install", "--immutable"], cwd=top)
         if installed != 0:
             return installed
-    # `run` also names the environment it started this script in, which is the one of bao-base's own scripts. It
-    # is taken out: uv warns about an environment that is not the project's.
+    # VIRTUAL_ENV can name another project's environment, such as one activated in the shell. It is taken out: uv
+    # warns about an environment that is not the project's.
     environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
     for project in uv_environment.projects(top, BAO_BASE):
         LOGGER.info(f"$ uv sync --locked --project {os.path.relpath(project)}")

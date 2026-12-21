@@ -274,9 +274,11 @@ directly misses them. To reproduce CI, use the script CI uses.
 
 ### Scripts and run settings
 - bao-base's scripting is Python: each tool is a module of the package in `tool/src/bao_base/`, with an
-  entry point `bao-<name>` in `pyproject.toml`'s `[project.scripts]`, which `run <name>` starts. A change
-  that touches a bash script in `bin/` rewrites it in Python. Test the entry point against a stub of the
-  tool it runs, put on `PATH`.
+  entry point `bao-<name>` in `pyproject.toml`'s `[project.scripts]`, which `run <name>` starts. `setup`
+  and `lock` have none: they bring the environment to its lock, so `run` starts their modules under its own
+  python3, and they and every module they import use only the standard library. A change that touches a
+  bash script in `bin/` rewrites it in Python. Test the entry point against a stub of the tool it runs, put
+  on `PATH`.
 - A run setting (`--disable-block-gas-limit`, fuzz and invariant settings) lives in bao-base's wrappers
   (`tool/src/bao_base/forge_test_runs.py`), never in a project's `foundry.toml`, which each project copies. The
   compiler cap is the exception: every forge command must share it.

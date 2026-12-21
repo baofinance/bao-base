@@ -1,8 +1,8 @@
 """`yarn lock`: each lock written to match its version file, then `yarn setup`. `yarn lock --upgrade` also moves every
 package to the newest version its range allows.
 
-`yarn lock` goes through `run` to lock's entry point, `bao-lock`. yarn and uv are stood in for: the real ones would
-download, and write the locks."""
+`yarn lock` goes through `run`, which starts lock's module, `bao_base.lock`, under its own python3. yarn and uv are
+stood in for: the real ones would download, and write the locks."""
 
 import json
 import subprocess
@@ -14,7 +14,8 @@ from environment_commands import called, environment_calls, environment_command,
 
 from bao_base import BAO_BASE
 
-LOCK = Path(sys.executable).parent / "bao-lock"
+# lock's module, which `run` starts: here under the Python the tests run in, whose site-packages hold bao_base
+LOCK = [sys.executable, "-m", "bao_base.lock"]
 PINNED = json.loads((BAO_BASE / "package.json").read_text())["packageManager"].removeprefix("yarn@")
 PYPROJECT = '[project]\nname = "scratch"\nversion = "0"\n'
 
@@ -31,7 +32,7 @@ def repository(tmp_path) -> Path:
 
 
 def lock(typed_in: Path, *arguments: str) -> subprocess.CompletedProcess:
-    return subprocess.run([str(LOCK), *arguments], cwd=typed_in, capture_output=True, text=True)
+    return subprocess.run([*LOCK, *arguments], cwd=typed_in, capture_output=True, text=True)
 
 
 def a_yarn_that_runs(stand_ins: Path, version: str) -> None:

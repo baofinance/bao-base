@@ -1,5 +1,5 @@
 """Tests for the tools' entry points: `[project.scripts]` in pyproject.toml, which `run <name>` reaches as
-`bao-<name>`.
+`bao-<name>`, and the tools `run` starts as modules of bao_base, without the environment.
 
 Each name carries the `bao-` prefix. uv puts the environment's bin/ first on the PATH, so an entry point named
 `anvil`, `pytest` or `coverage` would hide the command of that name from every tool, the tool itself included.
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import log
+from bao_base import STARTED_WITHOUT_THE_ENVIRONMENT, log
 
 BAO_BASE = Path(__file__).resolve().parents[2]
 SCRIPTS = tomllib.loads((BAO_BASE / "pyproject.toml").read_text())["project"]["scripts"]
@@ -47,8 +47,19 @@ def test_every_tool_of_bao_bases_wears_entry_point(name):
     assert started.__code__ is log.entry_point(lambda: None).__code__
 
 
-def test_every_name_bao_base_passes_to_run_is_an_entry_point():
+@pytest.mark.parametrize("name", STARTED_WITHOUT_THE_ENVIRONMENT)
+def test_each_tool_started_without_the_environment_is_a_module_that_wears_entry_point(name):
+    # `run` starts it as the module bao_base.<name>, which runs its `main` through log.entry_point. It has no entry
+    # point, so `run` has one way to start it.
+    started = importlib.import_module(f"bao_base.{name}").main
+
+    assert started.__code__ is log.entry_point(lambda: None).__code__
+    assert f"bao-{name}" not in SCRIPTS
+
+
+def test_every_name_bao_base_passes_to_run_is_a_tool():
+    # Each is an entry point, or a tool `run` starts without the environment.
     names = names_passed_to_run()
 
     assert names, "no `run <name>` found in package.json or .github"
-    assert [name for name in names if f"bao-{name}" not in SCRIPTS] == []
+    assert [n for n in names if f"bao-{n}" not in SCRIPTS and n not in STARTED_WITHOUT_THE_ENVIRONMENT] == []

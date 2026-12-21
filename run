@@ -10,6 +10,12 @@ command that brings it to its lock. `run` starts the tool itself, with what `uv 
 uv in UV, which the tools that run uv use. `uv run` would wait for the tool in its place, and turn an end by a signal
 into exit status 128 + the signal's number, so the signal would not reach `run`'s caller.
 
+`setup` and `lock` bring bao-base's environment to its lock, so neither can need that environment to start
+(bao_base.STARTED_WITHOUT_THE_ENVIRONMENT). Each is the module `bao_base.<name>` of bao-base's package, which `run`
+starts under its own python3, whatever state the environment is in, and with no environment built first. Python's -S
+leaves site-packages out, so each imports only the standard library and bao-base's package on any computer. Its -P
+keeps the folder the tool is typed in off the path Python imports from, as that folder is off an entry point's.
+
 `run` writes a line before the tool and a line after it, to standard error, and ends as the tool ended: with its exit
 code, or by the signal that ended it (bao_base.program). A tool that failed is reported, and one that a signal other
 than SIGINT ended; a Ctrl-C was typed by the person at the terminal, and is not. A tool that does not start, because
@@ -19,7 +25,8 @@ uv says, and which of bao-base's messages show (bao_base.log). The tool's Python
 so a log that joins its output and its messages holds them in the order written.
 
 The python3 on the PATH runs this file, before bao-base's environment exists, so it uses only the standard library and
-bao_base.log, bao_base.program and bao_base.uv_environment, which do too. bao_base refuses a python3 older than 3.11.
+bao_base.log, bao_base.program and bao_base.uv_environment, which do too. So do setup and lock, and each module they
+import. bao_base refuses a python3 older than 3.11.
 """
 
 import logging
@@ -33,7 +40,12 @@ from pathlib import Path
 BAO_BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BAO_BASE / "tool" / "src"))
 
-from bao_base import log, program, uv_environment  # noqa: E402 (found through the folder the line above adds)
+from bao_base import (  # noqa: E402 (found through the folder the line above adds)
+    STARTED_WITHOUT_THE_ENVIRONMENT,
+    log,
+    program,
+    uv_environment,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -65,35 +77,46 @@ def main(arguments: list[str]) -> int:
         quiet = ["--verbose"]
     folder = uv_environment.folder(BAO_BASE)
     installed = folder / "bin" / entry_point
-    environment = {
-        **uv_environment.given_to_a_program(folder),
-        "BAO_BASE_DIR": os.path.relpath(BAO_BASE),
-        "PYTHONUNBUFFERED": "1",
-        "UV": uv,
-    }
 
     LOGGER.info(f"Running: {shlex.join(arguments)}")
     started = time.time()
     try:
         try:
-            if folder.exists():
-                synced = 0
+            unstarted: tuple[int, str] | None
+            if name in STARTED_WITHOUT_THE_ENVIRONMENT:
+                # bao-base's package first on the path Python imports from; site-packages (-S) and the folder typed in
+                # (-P) off it
+                command = [sys.executable, "-S", "-P", "-m", f"bao_base.{name}"]
+                package = os.pathsep.join(filter(None, (str(BAO_BASE / "tool" / "src"), os.environ.get("PYTHONPATH"))))
+                given = {**os.environ, "PYTHONPATH": package}
+                unstarted = None
             else:
-                synced = program.run([uv, *quiet, "sync", "--project", str(BAO_BASE), "--locked", "--inexact"])
-            if synced != 0:
-                status = synced
-                failure = f"{name} did not start: uv exited {synced} bringing the environment of {BAO_BASE} up to date"
-            elif not installed.exists():
-                status = 127
-                failure = (
-                    f"{name} did not start: there is no {installed}. "
-                    f"Each tool is an entry point declared in {BAO_BASE / 'pyproject.toml'}, and `yarn setup` brings "
-                    "the environment to its lock."
-                )
-            else:
+                command = [str(installed)]
+                given = uv_environment.given_to_a_program(folder)
+                if folder.exists():
+                    synced = 0
+                else:
+                    synced = program.run([uv, *quiet, "sync", "--project", str(BAO_BASE), "--locked", "--inexact"])
+                if synced != 0:
+                    unstarted = (
+                        synced,
+                        f"{name} did not start: uv exited {synced} bringing the environment of {BAO_BASE} up to date",
+                    )
+                elif not installed.exists():
+                    unstarted = (
+                        127,
+                        f"{name} did not start: there is no {installed}. Each tool is an entry point declared in "
+                        f"{BAO_BASE / 'pyproject.toml'}, and `yarn setup` brings the environment to its lock.",
+                    )
+                else:
+                    unstarted = None
+            if unstarted is None:
+                environment = {**given, "BAO_BASE_DIR": os.path.relpath(BAO_BASE), "PYTHONUNBUFFERED": "1", "UV": uv}
                 # Ctrl-C reaches the tool too: what it does with it decides the outcome
-                status = program.run([str(installed), *rest], env=environment)
+                status = program.run([*command, *rest], env=environment)
                 failure = f"{name} failed with exit code {status}"
+            else:
+                status, failure = unstarted
         finally:
             finished = time.time()
             taken = finished - started + 0.005

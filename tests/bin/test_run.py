@@ -168,6 +168,77 @@ def test_a_tool_missing_from_the_environment_names_yarn_setup(tmp_path, recordin
     assert "`yarn setup` brings the environment to its lock" in result.stderr, result.stderr
 
 
+@pytest.mark.parametrize("state", ["missing", "without bao-lock"])
+def test_run_starts_lock_whatever_state_bao_bases_environment_is_in(tmp_path, recording_stub, state):
+    # lock brings bao-base's environment to its lock, so it cannot need that environment to start: `run` starts it from
+    # bao-base's package, under its own python3, where the environment is missing and where it predates lock, and runs
+    # no uv first. lock answers `--help` before it asks yarn anything.
+    root, uv = with_a_stub_uv(tmp_path, recording_stub)
+    environment = tmp_path / "missing" if state == "missing" else bao_base_environment(tmp_path)
+
+    result = run_script(
+        "lock", "--help", cwd=tmp_path, run=root / "run", env={"UV_PROJECT_ENVIRONMENT": str(environment)}
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.startswith("usage: yarn lock"), result.stdout
+    assert uv.calls() == []
+
+
+def test_run_starts_setup_where_the_environment_is_missing_and_builds_none_before_it(tmp_path, recording_stub):
+    # setup builds bao-base's environment from its lock, exactly. `run` starts it where the environment is missing, and
+    # builds none first: the one sync is setup's own. The git-dep and install-node setup runs first, by bao-base's
+    # paths, are the copy's stand-ins.
+    root, uv = with_a_stub_uv(tmp_path, recording_stub)
+    environment_command(root, "git-dep")
+    environment_command(root, "install-node")
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+
+    result = run_script("setup", cwd=work, run=root / "run", env={"UV_PROJECT_ENVIRONMENT": str(tmp_path / "missing")})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [(call["command"], call["arguments"]) for call in environment_calls(root)] == [
+        ("git-dep", ["setup"]),
+        ("install-node", []),
+    ]
+    assert uv_syncs(uv) == [["sync", "--locked", "--project", str(root)]]
+
+
+def test_setup_and_lock_take_no_module_from_the_folder_they_are_typed_in(tmp_path, recording_stub):
+    # The folder a command is typed in may hold a file with the name of a module of Python's own. `run` keeps that
+    # folder off the path Python imports from, as it is off an entry point's: the folder's argparse.py, which lock
+    # imports by that name, is not run.
+    root, _ = with_a_stub_uv(tmp_path, recording_stub)
+    work = tmp_path / "work"
+    work.mkdir()
+    ran = tmp_path / "ran"
+    (work / "argparse.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+
+    result = run_script(
+        "lock", "--help", cwd=work, run=root / "run", env={"UV_PROJECT_ENVIRONMENT": str(tmp_path / "missing")}
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not ran.exists()
+
+
+def test_setup_and_lock_import_nothing_from_site_packages(tmp_path, recording_stub):
+    # The python3 on the PATH can have bao-base's packages installed, as the one the tests run under has. `run` leaves
+    # site-packages out, so a module setup or lock imports from there fails on every computer alike: here pytest, put
+    # first in the copy's lock.
+    root, _ = with_a_stub_uv(tmp_path, recording_stub)
+    module = root / "tool" / "src" / "bao_base" / "lock.py"
+    module.write_text("import pytest\n" + module.read_text())
+
+    result = run_script(
+        "lock", "--help", cwd=tmp_path, run=root / "run", env={"UV_PROJECT_ENVIRONMENT": str(tmp_path / "missing")}
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ModuleNotFoundError: No module named 'pytest'" in result.stderr, result.stderr
+
+
 def test_a_tool_runs_in_bao_bases_root_environment(tmp_path, recording_stub):
     # Every bao-base tool runs in the one environment of bao-base's root pyproject.toml: the tool started is the entry
     # point in that environment.
