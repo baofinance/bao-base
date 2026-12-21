@@ -3,6 +3,7 @@ in a folder, as `yarn --version` there says it."""
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,21 @@ def test_a_yarn_version_that_fails_stops_the_run_with_what_it_said(tmp_path, mon
         yarn_release.running(tmp_path)
 
     assert str(stopped.value) == f"yarn --version exited 7 in {tmp_path}\nInternal Error: no release"
+
+
+def test_running_names_install_node_where_there_is_no_yarn(tmp_path, monkeypatch):
+    # With no yarn on the PATH there is no yarn to ask its version: the run stops, saying so, and naming what installs
+    # yarn's launcher, bao-base's bin/install-node, and in which Node.
+    elsewhere = [entry for entry in os.environ["PATH"].split(os.pathsep) if shutil.which("yarn", path=entry) is None]
+    monkeypatch.setenv("PATH", os.pathsep.join(elsewhere))
+
+    with pytest.raises(log.Failure) as stopped:
+        yarn_release.running(tmp_path)
+
+    assert str(stopped.value) == (
+        "There is no yarn on the PATH. bao-base's bin/install-node installs yarn's launcher in the Node bao-base's "
+        ".nvmrc pins, so yarn is on the PATH wherever that Node is."
+    )
 
 
 def test_a_yarn_other_than_the_pinned_one_is_refused_with_both_versions_and_yarn_lock(tmp_path):

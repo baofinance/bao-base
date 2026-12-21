@@ -19,7 +19,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from environment_commands import called, environment_calls, environment_command, node_stand_ins, yarn_at_the_pin
+from environment_commands import (
+    NOTHING_TO_INSTALL,
+    called,
+    environment_calls,
+    environment_command,
+    node_stand_ins,
+    yarn_at_the_pin,
+)
 from run_copies import copy_of_run
 from git_dep_world import (
     BAO_BASE,
@@ -41,10 +48,6 @@ PYPROJECT = (
     "[tool.uv]\npackage = false\n"
 )
 
-
-# The commands bin/install-node runs where Node and yarn's launcher are bao-base's: it asks node its version, and npm
-# its global folder. Each runs in bao-base's folder.
-NOTHING_TO_INSTALL = [("node", ["--version"], str(BAO_BASE)), ("npm", ["prefix", "--global"], str(BAO_BASE))]
 PINNED = json.loads((BAO_BASE / "package.json").read_text())["packageManager"].removeprefix("yarn@")
 
 

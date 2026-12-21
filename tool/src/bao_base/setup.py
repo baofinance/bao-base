@@ -45,9 +45,7 @@ def main(arguments: list[str] | None = None) -> int:
     if set_up != 0:
         return set_up
     uv = uv_environment.handed("uv sync --locked")
-    install_node = BAO_BASE / "bin" / "install-node"
-    LOGGER.info(f"$ {os.path.relpath(install_node)}")
-    node = program.run([install_node])
+    node = yarn_release.install_node(BAO_BASE)
     if node != 0:
         return node
     found = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True)

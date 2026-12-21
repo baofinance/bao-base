@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""The Node bao-base's .nvmrc pins, with yarn's launcher in it. `yarn setup` runs this; on a computer without Node it
-is typed by its path, lib/bao-base/bin/install-node.
+"""The Node bao-base's .nvmrc pins, with yarn's launcher in it. On a computer without Node it is typed by its path,
+lib/bao-base/bin/install-node.
 
 Where the Node that runs in bao-base's folder is another, or there is none, nvm installs the one .nvmrc pins and makes
 it nvm's default, the Node of each terminal opened after: `nvm install --default`, in bao-base's folder. nvm keeps
-each Node's global packages apart: where the global folder of the Node npm runs in holds no yarn, npm installs yarn's
-launcher there, which starts the yarn release .yarnrc.yml names. A program cannot change the Node of the terminal that
-started it, so this says where the Node it installed runs. Where there is nothing to do, it prints nothing.
+each Node's global packages apart, and npm installs in the global folder of the Node it runs under. Where that folder
+of the pinned Node holds no yarn, npm installs yarn's launcher there, which starts the yarn release .yarnrc.yml names.
+A program cannot change the Node of the terminal that started it, so this says where the Node it installed runs. Where
+there is nothing to do, it prints nothing.
 
 nvm is a shell function, which its nvm.sh defines in the shell that sources it: NVM_DIR, which nvm's installer sets,
 names its folder. The python3 on the PATH runs this file, before bao-base's environment exists, so it uses only the
@@ -60,7 +61,13 @@ def main() -> int:
             f"{here}, and bao-base's .nvmrc pins {pinned}. nvm installs it, and {absent}. nvm's installer is at "
             f"{NVMS_INSTALLER}: install-node runs once it has, in a new terminal."
         )
-    installed = program.run(["bash", "-c", f'. "$NVM_DIR/nvm.sh" && nvm install --default && {LAUNCHER}'], cwd=BAO_BASE)
+    # nvm puts the Node it installs where the Node before it was on the PATH. A folder before that one can hold a node
+    # of its own, as the one yarn puts first on the PATH of a script it runs does, and npm runs under the first node on
+    # the PATH. So the folder of the node `nvm which` names goes first.
+    pinned_first = 'node=$(nvm which --silent) && PATH="$(dirname "$node"):$PATH"'
+    installed = program.run(
+        ["bash", "-c", f'. "$NVM_DIR/nvm.sh" && nvm install --default && {pinned_first} && {LAUNCHER}'], cwd=BAO_BASE
+    )
     if installed != 0:
         return installed
     this_one = "no Node" if running is None else f"Node {running}"

@@ -53,6 +53,11 @@ def node_stand_ins(environment: Path) -> None:
     environment_command(environment, "npm", f"print({str(prefix)!r})")
 
 
+# The calls bin/install-node makes to the stand-ins of `node_stand_ins`, where Node and yarn's launcher are bao-base's:
+# it asks node its version, and npm its global folder. Each runs in bao-base's folder.
+NOTHING_TO_INSTALL = [("node", ["--version"], str(BAO_BASE)), ("npm", ["prefix", "--global"], str(BAO_BASE))]
+
+
 def called(environment: Path) -> list[tuple[str, list[str], str]]:
     """Each call of a command in `environment`, in order: the command, its arguments, and the folder it ran in."""
     return [(call["command"], call["arguments"], call["folder"]) for call in environment_calls(environment)]

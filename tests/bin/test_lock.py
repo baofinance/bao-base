@@ -1,16 +1,18 @@
-"""`yarn lock`: each lock written to match its version file, then `yarn setup`. `yarn lock --upgrade` also moves every
-package to the newest version its range allows.
+"""`yarn lock`: bao-base's bin/install-node, then each lock written to match its version file, then `yarn setup`. `yarn
+lock --upgrade` also moves every package to the newest version its range allows.
 
-`yarn lock` goes through `run`, which starts lock's module, `bao_base.lock`, under its own python3. yarn and uv are
-stood in for: the real ones would download, and write the locks."""
+`yarn lock` goes through `run`, which starts lock's module, `bao_base.lock`, under its own python3. yarn, uv, node and
+npm are stood in for: the real ones would download, write the locks, and change the computer's global packages."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from environment_commands import called, environment_calls, environment_command, yarn_at_the_pin
+from environment_commands import NOTHING_TO_INSTALL, called, environment_calls, environment_command, yarn_at_the_pin
 
 from bao_base import BAO_BASE
 
@@ -35,6 +37,11 @@ def lock(typed_in: Path, *arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run([*LOCK, *arguments], cwd=typed_in, capture_output=True, text=True)
 
 
+def install_node_logged(typed_in: Path) -> str:
+    """The line lock logs as it runs bao-base's bin/install-node, typed in `typed_in`: the script's path from there."""
+    return f"INFO  $ {os.path.relpath(BAO_BASE / 'bin' / 'install-node', typed_in)}"
+
+
 def a_yarn_that_runs(stand_ins: Path, version: str) -> None:
     """Makes the yarn stand-in answer `--version` with `version`, as a release other than packageManager's does."""
     environment_command(stand_ins, "yarn", f"if sys.argv[1:] == ['--version']:\n    print({version!r})")
@@ -43,21 +50,27 @@ def a_yarn_that_runs(stand_ins: Path, version: str) -> None:
 def test_lock_writes_each_lock_for_its_version_file_then_runs_yarn_setup(repository, stand_ins):
     # After an edit of a version file: `yarn install --no-immutable` writes yarn.lock for package.json, and `uv lock`
     # writes uv.lock for pyproject.toml, each changing only what the edit needs; then `yarn setup` installs what the
-    # locks name. yarn is asked its version first. Each runs in the top folder, wherever lock is typed, and uv is given
-    # no `VIRTUAL_ENV`: the one `run` started lock in is another project's.
+    # locks name. Before them, bao-base's bin/install-node, and yarn is asked its version. Each runs in the top folder,
+    # wherever lock is typed, and uv is given no `VIRTUAL_ENV`: the one `run` started lock in is another project's.
     (repository / "pyproject.toml").write_text(PYPROJECT)
 
     done = lock(repository / "src")
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert called(stand_ins) == [
+        *NOTHING_TO_INSTALL,
         ("yarn", ["--version"], str(repository)),
         ("yarn", ["install", "--no-immutable"], str(repository)),
         ("uv", ["lock"], str(repository)),
         ("yarn", ["setup"], str(repository)),
     ]
-    assert environment_calls(stand_ins)[2]["environment"]["VIRTUAL_ENV"] is None
-    assert done.stderr.splitlines() == ["INFO  $ yarn install --no-immutable", "INFO  $ uv lock", "INFO  $ yarn setup"]
+    assert environment_calls(stand_ins)[4]["environment"]["VIRTUAL_ENV"] is None
+    assert done.stderr.splitlines() == [
+        install_node_logged(repository / "src"),
+        "INFO  $ yarn install --no-immutable",
+        "INFO  $ uv lock",
+        "INFO  $ yarn setup",
+    ]
 
 
 def test_lock_upgrade_moves_every_package_within_its_range_then_runs_yarn_setup(repository, stand_ins):
@@ -70,12 +83,18 @@ def test_lock_upgrade_moves_every_package_within_its_range_then_runs_yarn_setup(
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert called(stand_ins) == [
+        *NOTHING_TO_INSTALL,
         ("yarn", ["--version"], str(repository)),
         ("yarn", ["up", "-R", "*"], str(repository)),
         ("uv", ["lock", "--upgrade"], str(repository)),
         ("yarn", ["setup"], str(repository)),
     ]
-    assert done.stderr.splitlines() == ["INFO  $ yarn up -R '*'", "INFO  $ uv lock --upgrade", "INFO  $ yarn setup"]
+    assert done.stderr.splitlines() == [
+        install_node_logged(repository),
+        "INFO  $ yarn up -R '*'",
+        "INFO  $ uv lock --upgrade",
+        "INFO  $ yarn setup",
+    ]
 
 
 def test_lock_locks_no_python_package_where_the_repository_has_no_pyproject(repository, stand_ins):
@@ -84,10 +103,44 @@ def test_lock_locks_no_python_package_where_the_repository_has_no_pyproject(repo
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert called(stand_ins) == [
+        *NOTHING_TO_INSTALL,
         ("yarn", ["--version"], str(repository)),
         ("yarn", ["install", "--no-immutable"], str(repository)),
         ("yarn", ["setup"], str(repository)),
     ]
+
+
+def test_lock_runs_install_node_before_its_first_yarn_command(repository, stand_ins):
+    # lock's first step needs yarn, and yarn's launcher is in the Node bin/install-node brings to bao-base's pin. So
+    # lock runs bao-base's bin/install-node first, as setup does, logged as typed: a Node at the pin with no launcher,
+    # as a hand-typed `nvm install` leaves one, has one before yarn is asked its version.
+    done = lock(repository / "src")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert called(stand_ins)[:3] == [*NOTHING_TO_INSTALL, ("yarn", ["--version"], str(repository))]
+    assert done.stderr.splitlines()[0] == install_node_logged(repository / "src")
+
+
+def test_lock_names_install_node_where_there_is_no_yarn(repository, stand_ins, tmp_path, monkeypatch):
+    # Where there is no yarn on the PATH once install-node has run, as in a terminal whose Node is not bao-base's and
+    # has none, lock stops at its first yarn step: it says so, and names what installs yarn's launcher. It writes no
+    # lock, and prints no traceback.
+    without_yarn = tmp_path / "without-yarn"
+    without_yarn.mkdir()
+    for name in ("node", "npm"):
+        (without_yarn / name).symlink_to(stand_ins / "bin" / name)
+    elsewhere = [entry for entry in os.environ["PATH"].split(os.pathsep) if shutil.which("yarn", path=entry) is None]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(without_yarn), *elsewhere]))
+
+    done = lock(repository)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    assert done.stderr.splitlines()[-1] == (
+        "      There is no yarn on the PATH. bao-base's bin/install-node installs yarn's launcher in the Node "
+        "bao-base's .nvmrc pins, so yarn is on the PATH wherever that Node is."
+    )
+    assert called(stand_ins) == NOTHING_TO_INSTALL
 
 
 def test_lock_moves_yarn_to_the_version_package_json_names(stand_ins):
@@ -100,13 +153,17 @@ def test_lock_moves_yarn_to_the_version_package_json_names(stand_ins):
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert called(stand_ins) == [
+        *NOTHING_TO_INSTALL,
         ("yarn", ["--version"], str(BAO_BASE)),
         ("yarn", ["set", "version", PINNED, "--yarn-path"], str(BAO_BASE)),
         ("yarn", ["install", "--no-immutable"], str(BAO_BASE)),
         ("uv", ["lock"], str(BAO_BASE)),
         ("yarn", ["setup"], str(BAO_BASE)),
     ]
-    assert done.stderr.splitlines()[0] == f"INFO  $ yarn set version {PINNED} --yarn-path"
+    assert done.stderr.splitlines()[:2] == [
+        install_node_logged(BAO_BASE),
+        f"INFO  $ yarn set version {PINNED} --yarn-path",
+    ]
 
 
 def test_lock_leaves_the_yarn_package_json_names_alone(stand_ins):
@@ -115,7 +172,8 @@ def test_lock_leaves_the_yarn_package_json_names_alone(stand_ins):
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert ("yarn", ["set", "version", PINNED, "--yarn-path"], str(BAO_BASE)) not in called(stand_ins)
-    assert called(stand_ins)[:2] == [
+    assert called(stand_ins)[:4] == [
+        *NOTHING_TO_INSTALL,
         ("yarn", ["--version"], str(BAO_BASE)),
         ("yarn", ["install", "--no-immutable"], str(BAO_BASE)),
     ]
@@ -129,7 +187,7 @@ def test_lock_refuses_a_yarn_other_than_package_json_names_outside_bao_base(repo
     done = lock(repository)
 
     assert done.returncode == 1, done.stdout + done.stderr
-    assert called(stand_ins) == [("yarn", ["--version"], str(repository))]
+    assert called(stand_ins) == [*NOTHING_TO_INSTALL, ("yarn", ["--version"], str(repository))]
     assert done.stderr.splitlines()[-1] == (
         f"      yarn 4.0.0 runs in {repository}, and packageManager in {BAO_BASE / 'package.json'} names "
         f"yarn@{PINNED}. yarn lock, typed in bao-base, installs that release."
@@ -138,10 +196,11 @@ def test_lock_refuses_a_yarn_other_than_package_json_names_outside_bao_base(repo
 
 @pytest.mark.parametrize(
     ("command", "failing", "status", "steps_run"),
-    [("yarn", "install", 3, 2), ("uv", "lock", 4, 3), ("yarn", "setup", 5, 4)],
+    [("npm", "prefix", 6, 2), ("yarn", "install", 3, 4), ("uv", "lock", 4, 5), ("yarn", "setup", 5, 6)],
 )
 def test_lock_ends_with_the_status_of_the_step_that_failed(repository, stand_ins, command, failing, status, steps_run):
     # Each step waits for the one before: a step that fails ends the run with its status, and nothing after it runs.
+    # install-node, the first, fails where npm cannot name its global folder.
     (repository / "pyproject.toml").write_text(PYPROJECT)
     if command == "yarn":
         yarn_at_the_pin(stand_ins, f"sys.exit({status} if sys.argv[1] == {failing!r} else 0)")
@@ -172,7 +231,7 @@ def test_lock_says_so_where_no_uv_was_handed_to_it(repository, stand_ins, monkey
 @pytest.mark.parametrize(("typed", "status"), [("--help", 0), ("is-number", 2)])
 def test_lock_writes_nothing_where_an_argument_it_does_not_take_is_typed(repository, stand_ins, typed, status):
     # lock takes --upgrade alone. `--help` is answered with what lock does, and any other argument is refused, each
-    # before yarn is asked anything.
+    # before install-node runs or yarn is asked anything.
     done = lock(repository, typed)
 
     assert done.returncode == status, done.stdout + done.stderr
