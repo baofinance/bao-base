@@ -2,6 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
+import {StdConstants} from "forge-std/StdConstants.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
@@ -44,6 +45,10 @@ abstract contract FactoryDeployer is DeployReporting {
     ///         deploys a proxy: enough to finish inside the allowance.
     uint256 public constant OPERATOR_ALLOWANCE_MARGIN = 1 days;
 
+    /// @notice The salt each implementation is created under, zero: its address depends on its creation code and its
+    ///         deployer alone (`_implementationAddress`).
+    bytes32 internal constant IMPLEMENTATION_SALT = bytes32(0);
+
     // ========== ERRORS ==========
 
     /// @notice Predicting an address or deploying before the salt prefix (the CREATE3 namespace) has been set.
@@ -73,6 +78,9 @@ abstract contract FactoryDeployer is DeployReporting {
     error ImplementationInitializationGuardNotFound(address implementation);
     /// @notice `predicted`, the factory's address for the salt `salt`, holds code.
     error AddressHoldsCode(string salt, address predicted);
+    /// @notice An implementation was created at `created`, not at `predicted`, the address `_implementationAddress`
+    ///         gives its creation code.
+    error ImplementationNotAtItsAddress(address predicted, address created);
 
     // ========== CONFIGURATION STATE ==========
 
@@ -308,6 +316,31 @@ abstract contract FactoryDeployer is DeployReporting {
     // Implementations are recorded separately by callers via _recordImplementation, before invoking
     // _deployProxyAndRecord. This pattern lets callers expose a virtual deploy*Implementation
     // helper that can be overridden in tests to substitute a mock implementation contract.
+    //
+    // A deploy*Implementation finds or creates its implementation at the address of its creation code: it reuses the
+    // code at `_implementationAddress(creationCode)`, or creates it there with `new X{salt: IMPLEMENTATION_SALT}(...)`
+    // and `_requireCreatedAt`. One creation code, the same contract with the same constructor arguments, is one
+    // implementation, however many proxies run it and however many runs deploy it.
+
+    /// @notice The address the implementation `creationCode` creates is at: its contract's creation code followed by
+    ///         its constructor's arguments, created by CREATE2 under `IMPLEMENTATION_SALT` from the deployer the context
+    ///         gives, as `deployerOwner()` gives its account. In a forge script every deploy runs under a broadcast, and
+    ///         there forge sends a creation with a salt through its CREATE2 factory, `StdConstants.CREATE2_FACTORY`. In a
+    ///         forge test the run contract creates it.
+    function _implementationAddress(bytes memory creationCode) internal view returns (address) {
+        address deployer = vm.isContext(VmSafe.ForgeContext.TestGroup) ? address(this) : StdConstants.CREATE2_FACTORY;
+        return vm.computeCreate2Address(IMPLEMENTATION_SALT, keccak256(creationCode), deployer);
+    }
+
+    /// @notice Refuses an implementation created at `created`, not at `predicted`, the address
+    ///         `_implementationAddress` gives its creation code. A CREATE2 address differs only when its deployer, its salt
+    ///         or its creation code does: here, another account or CREATE2 factory than the address assumes, or other
+    ///         constructor arguments than the creation code holds.
+    function _requireCreatedAt(address predicted, address created) internal pure {
+        if (created != predicted) {
+            revert ImplementationNotAtItsAddress(predicted, created);
+        }
+    }
 
     /// @notice Deploys OpenZeppelin's `ERC1967Proxy` on `implementation` through the factory, at the address the
     ///         salt prefix and `proxyId` give, and records the proxy in state. `initData` is the proxy's
@@ -355,9 +388,9 @@ abstract contract FactoryDeployer is DeployReporting {
     /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.
     ///         Saving the state fills in its source, its contract and the libraries it links, from its code and the
     ///         build (`DeploymentState.describe`).
-    /// @dev Each implementation must be recorded exactly once. Callers typically expose this
-    ///      from a virtual deploy*Implementation helper so tests can override the helper to
-    ///      substitute a mock implementation address.
+    /// @dev An implementation the state records already stays one record, for `"*"` once a second proxy runs it
+    ///      (`DeploymentState.recordImplementation`). Callers typically expose this from a virtual
+    ///      deploy*Implementation helper so tests can override the helper to substitute a mock implementation address.
     function _recordImplementation(
         DeploymentTypes.State memory stateData,
         string memory proxyId,

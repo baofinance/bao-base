@@ -34,6 +34,16 @@ contract MockPlainContract {
     }
 }
 
+/// @notice An implementation whose constructor takes an argument, which its code holds as an immutable: each argument
+///         is another creation code.
+contract MockImplementationWithArgument {
+    uint256 public immutable VALUE;
+
+    constructor(uint256 value) {
+        VALUE = value;
+    }
+}
+
 /// @notice Concrete implementation of FactoryDeployer for testing.
 contract TestableFactoryDeployer is FactoryDeployer {
     address private _treasuryAddr;
@@ -155,6 +165,36 @@ contract TestableFactoryDeployer is FactoryDeployer {
 
     function saveState(DeploymentTypes.State memory stateData) external {
         _saveState(stateData);
+    }
+
+    function sourceCommit() external pure returns (string memory) {
+        return _sourceCommit();
+    }
+
+    function implementationAddress(bytes memory creationCode) external view returns (address) {
+        return _implementationAddress(creationCode);
+    }
+
+    function requireCreatedAt(address predicted, address created) external pure {
+        _requireCreatedAt(predicted, created);
+    }
+
+    /// @dev A `deploy*Implementation` as a deploy writes one: the implementation `value` makes, at its creation code's
+    ///      address, created there unless code is there already, and recorded for `proxyId`. Returns the state it was
+    ///      recorded in: an external call's caller holds a copy of the state it passed.
+    function deployMockImplementation(
+        DeploymentTypes.State memory stateData,
+        string memory proxyId,
+        uint256 value
+    ) external returns (address impl, DeploymentTypes.State memory) {
+        impl = _implementationAddress(
+            abi.encodePacked(type(MockImplementationWithArgument).creationCode, abi.encode(value))
+        );
+        if (impl.code.length == 0) {
+            _requireCreatedAt(impl, address(new MockImplementationWithArgument{salt: IMPLEMENTATION_SALT}(value)));
+        }
+        _recordImplementation(stateData, proxyId, impl);
+        return (impl, stateData);
     }
 }
 
@@ -684,6 +724,123 @@ contract FactoryDeployerTest is BaoTest {
 
         // This should not revert even though we haven't set up file permissions
         deployer.saveState(state);
+    }
+
+    // ========== An implementation at its creation code's address ==========
+
+    /// @dev The creation code of the mock implementation `value` makes: its contract's creation code and its argument.
+    function _mockCreationCode(uint256 value) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(MockImplementationWithArgument).creationCode, abi.encode(value));
+    }
+
+    // A deploy creates an implementation where CREATE2 puts its creation code under a salt of zero, from the deployer a
+    // test gives, the run contract itself; the code there is the one its argument makes; the deploy records it for its
+    // proxy.
+    function test_implementation_isCreatedAtTheAddressOfItsCreationCode() public {
+        DeploymentTypes.State memory empty;
+        (address impl, DeploymentTypes.State memory state) = deployer.deployMockImplementation(empty, "ETH::minter", 7);
+
+        assertEq(
+            impl,
+            vm.computeCreate2Address(bytes32(0), keccak256(_mockCreationCode(7)), address(deployer)),
+            "at its creation code's address"
+        );
+        assertEq(deployer.implementationAddress(_mockCreationCode(7)), impl, "as the deploy predicts it");
+        assertEq(MockImplementationWithArgument(impl).VALUE(), 7, "the code its argument makes");
+        assertEq(state.implementations.length, 1, "recorded");
+        assertEq(state.implementations[0].proxy, "ETH::minter", "for its proxy");
+        assertEq(state.implementations[0].implementation, impl, "at its address");
+    }
+
+    // A second deploy of the same creation code, its state recording the first, finds the implementation at its address
+    // and creates nothing: the deployer's nonce, which each creation it makes advances, is unchanged. The record stays
+    // one.
+    function test_implementation_reusesCodeAlreadyAtItsAddress() public {
+        DeploymentTypes.State memory empty;
+        (address first, DeploymentTypes.State memory recorded) = deployer.deployMockImplementation(
+            empty,
+            "ETH::minter",
+            7
+        );
+        uint64 nonce = vm.getNonce(address(deployer));
+
+        (address second, DeploymentTypes.State memory state) = deployer.deployMockImplementation(
+            recorded,
+            "ETH::minter",
+            7
+        );
+
+        assertEq(second, first, "the same implementation");
+        assertEq(vm.getNonce(address(deployer)), nonce, "nothing created");
+        assertEq(state.implementations.length, 1, "one record");
+    }
+
+    // Another constructor argument is another creation code: another implementation, at another address.
+    function test_implementation_newCodeGetsANewAddress() public {
+        DeploymentTypes.State memory empty;
+        (address seven, DeploymentTypes.State memory recorded) = deployer.deployMockImplementation(
+            empty,
+            "ETH::minter",
+            7
+        );
+
+        (address eight, DeploymentTypes.State memory state) = deployer.deployMockImplementation(
+            recorded,
+            "BTC::minter",
+            8
+        );
+
+        assertNotEq(eight, seven, "another address");
+        assertEq(MockImplementationWithArgument(eight).VALUE(), 8, "the code its argument makes");
+        assertEq(state.implementations.length, 2, "two records");
+    }
+
+    // One implementation two proxies run, deployed for each, is created once and recorded once, for "*".
+    function test_implementation_twoProxiesRecordItOnceUnderAStar() public {
+        DeploymentTypes.State memory empty;
+        (address forEth, DeploymentTypes.State memory recorded) = deployer.deployMockImplementation(
+            empty,
+            "ETH::reservePool",
+            7
+        );
+
+        (address forBtc, DeploymentTypes.State memory state) = deployer.deployMockImplementation(
+            recorded,
+            "BTC::reservePool",
+            7
+        );
+
+        assertEq(forBtc, forEth, "one implementation");
+        assertEq(state.implementations.length, 1, "one record");
+        assertEq(state.implementations[0].proxy, "*", "for several proxies");
+    }
+
+    // An implementation already at its address that the run's state does not record - created by another run, or by
+    // anyone who sent its creation code - is not created again, and is recorded with the run's commit.
+    function test_implementation_foundAtItsAddressIsRecordedWithTheRunsCommit() public {
+        DeploymentTypes.State memory anotherRuns;
+        (address found, ) = deployer.deployMockImplementation(anotherRuns, "ETH::minter", 7);
+        uint64 nonce = vm.getNonce(address(deployer));
+
+        DeploymentTypes.State memory empty;
+        (address impl, DeploymentTypes.State memory state) = deployer.deployMockImplementation(empty, "ETH::minter", 7);
+
+        assertEq(impl, found, "the implementation found");
+        assertEq(vm.getNonce(address(deployer)), nonce, "nothing created");
+        assertEq(state.implementations.length, 1, "recorded");
+        assertEq(state.implementations[0].commit, deployer.sourceCommit(), "with the run's commit");
+    }
+
+    // A creation that lands elsewhere than the address the deploy predicted - as when forge creates through another
+    // CREATE2 factory than the deploy names - is refused, naming both addresses.
+    function test_requireCreatedAt_refusesAnImplementationCreatedElsewhere() public {
+        address predicted = makeAddr("predicted");
+        address created = makeAddr("created");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(FactoryDeployer.ImplementationNotAtItsAddress.selector, predicted, created)
+        );
+        deployer.requireCreatedAt(predicted, created);
     }
 }
 

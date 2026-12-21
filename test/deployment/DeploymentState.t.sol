@@ -42,7 +42,7 @@ contract DeploymentStateWrapper {
         return state;
     }
 
-    /// @notice Records first then attempts second - for duplicate testing. Returns modified state.
+    /// @notice Records `rec1`, then `rec2`, and returns the state they were recorded in.
     function recordImplementationTwice(
         DeploymentTypes.State memory state,
         DeploymentTypes.ImplementationRecord memory rec1,
@@ -146,8 +146,9 @@ contract DeploymentStateTest is Test {
         assertEq(state.implementations[0].implementation, makeAddr("impl1"), "impl address stored");
     }
 
-    function test_recordImplementation_revertsDuplicateAddress_evenIfIdentical() public {
-        DeploymentTypes.State memory state = _newState();
+    // An implementation recorded a second time for the same proxy, as a run that finds it already recorded does, is
+    // one record.
+    function test_recordImplementation_recordsAnImplementationOnceForItsProxy() public {
         DeploymentTypes.ImplementationRecord memory rec = _implementation(
             "ETH::minter",
             "@project/Minter.sol",
@@ -156,9 +157,11 @@ contract DeploymentStateTest is Test {
             1
         );
 
-        DeploymentState.recordImplementation(state, rec);
-        vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateImplementation.selector, makeAddr("impl1")));
-        wrapper.recordImplementation(state, rec);
+        DeploymentTypes.State memory state = wrapper.recordImplementationTwice(_newState(), rec, rec);
+
+        assertEq(state.implementations.length, 1, "one record");
+        assertEq(state.implementations[0].proxy, "ETH::minter", "for its proxy");
+        assertEq(state.implementations[0].implementation, makeAddr("impl1"), "of the implementation");
     }
 
     function test_recordImplementation_allowsMultipleImplsForSameProxy() public {
@@ -178,16 +181,34 @@ contract DeploymentStateTest is Test {
         assertEq(state.implementations[1].contractType, "Minter_v2", "v2 second");
     }
 
-    function test_recordImplementation_revertsDuplicateAddress() public {
-        DeploymentTypes.State memory state = _newState();
+    // An implementation recorded for a second proxy, as a deploy records one created once and run by both, is one record,
+    // for "*": the record of an implementation several proxies run. Its first record's commit and time are kept.
+    function test_recordImplementation_recordsAnImplementationTwoProxiesRunUnderAStar() public {
         address sharedImpl = makeAddr("sharedImpl");
-
-        vm.expectRevert(abi.encodeWithSelector(DeploymentState.DuplicateImplementation.selector, sharedImpl));
-        wrapper.recordImplementationTwice(
-            state,
-            _implementation("ETH::minter", "@project/Minter.sol", "Minter_v1", sharedImpl, 1),
-            _implementation("BTC::minter", "@project/Minter.sol", "Minter_v1", sharedImpl, 1)
+        DeploymentTypes.ImplementationRecord memory first = _implementation(
+            "ETH::minter",
+            "@project/Minter.sol",
+            "Minter_v1",
+            sharedImpl,
+            1
         );
+        first.commit = "first commit";
+        DeploymentTypes.ImplementationRecord memory second = _implementation(
+            "BTC::minter",
+            "@project/Minter.sol",
+            "Minter_v1",
+            sharedImpl,
+            2
+        );
+        second.commit = "second commit";
+
+        DeploymentTypes.State memory state = wrapper.recordImplementationTwice(_newState(), first, second);
+
+        assertEq(state.implementations.length, 1, "one record");
+        assertEq(state.implementations[0].proxy, "*", "for several proxies");
+        assertEq(state.implementations[0].implementation, sharedImpl, "of the implementation");
+        assertEq(state.implementations[0].commit, "first commit", "the first record's commit");
+        assertEq(state.implementations[0].deploymentTime, 1, "the first record's time");
     }
 
     function test_recordImplementation_revertsEmptyProxy() public {

@@ -16,7 +16,6 @@ library DeploymentState {
 
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    error DuplicateImplementation(address implementation);
     error DuplicateProxy(string id);
     error DuplicateProxyAddress(address proxy);
     error ProxyKeyRequiredForImplementation();
@@ -166,7 +165,9 @@ library DeploymentState {
         }
     }
 
-    /// @notice Record an implementation. Reverts if the address already exists in state.
+    /// @notice Record an implementation, once: an implementation the state records already keeps its record, which is
+    ///         for `"*"`, the record of an implementation several proxies run, once a second proxy is recorded running
+    ///         it. The record keeps its first commit and time.
     /// @dev Multiple implementations can exist for the same proxy key (e.g., v1, v2 after upgrade). A proxy's record
     ///      lists the ones it has run.
     function recordImplementation(
@@ -179,7 +180,10 @@ library DeploymentState {
         uint256 length = state.implementations.length;
         for (uint256 i = 0; i < length; ++i) {
             if (state.implementations[i].implementation == rec.implementation) {
-                revert DuplicateImplementation(rec.implementation);
+                if (!LibString.eq(state.implementations[i].proxy, rec.proxy)) {
+                    state.implementations[i].proxy = "*";
+                }
+                return;
             }
         }
 

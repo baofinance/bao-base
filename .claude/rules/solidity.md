@@ -112,9 +112,18 @@ old slot.
 1. `deployABC(state, key, ...config...)`, the orchestrator, never `virtual`: predicts every address with
    `_predictAddress`, calls `deployABCImplementation`, then `_deployProxyAndRecord`. Tests call it.
 2. `deployABCImplementation(state, key, ...resolved addresses...)`, `virtual`: takes only resolved
-   addresses and deploys `new ABC(...)`. Tests override it to inject a mock.
-3. `deployABCEntryImplementation()`, `virtual`: deploys a sub-contract implementation (an entry behind a
-   beacon). Tests override it too.
+   addresses, and finds or creates `ABC` at the address of its creation code (below). Tests override it to
+   inject a mock.
+3. `deployABCEntryImplementation()`, `virtual`: finds or creates a sub-contract implementation (an entry
+   behind a beacon) the same way. Tests override it too.
+
+An implementation sits at the address of its creation code: one contract with one set of constructor
+arguments is one implementation, however many proxies run it and however many runs deploy it. The function
+takes `address impl = _implementationAddress(abi.encodePacked(type(ABC).creationCode, abi.encode(...)))`. If
+`impl` holds code, it reuses it. Otherwise it creates it with `new ABC{salt: IMPLEMENTATION_SALT}(...)` and
+checks the result with `_requireCreatedAt(impl, created)`. The check for code comes first: a creation at an
+occupied address reverts. `_recordImplementation` records an implementation once, for `"*"` once a second
+proxy runs it.
 
 A dependency baked in as an immutable gets its own `deployABCEntry(state, key)` at a predictable address;
 `deployABC` predicts it with `_predictAddress(_key(key, "entrySubkey"))`, independent of order. Salt
