@@ -102,6 +102,9 @@ SHORT_FIGURES = 4
 # The name proposed for the zero address, Solidity's own: a burn's receiver, a mint's sender, a field not set
 ZERO = {"0x" + "0" * 40: "address(0)"}
 
+# The note after a name or a rule the received text proposes; an approved file keeps it on each the reviewer kept
+PROPOSED = "# proposed"
+
 # A view's revert as a reading writes it: its selector, then its arguments' words, in hex
 REVERT = re.compile(r"reverted 0x([0-9a-fA-F]{8})([0-9a-fA-F]*)")
 
@@ -417,7 +420,9 @@ def render(
     propose_rules: bool = False,
     views: Views | None = None,
 ) -> Received:
-    """The received text of `readings`: the approved file's names, then a proposed name for each address they lack
+    """The received text of `readings`: the approved file's names, less each noted as proposed whose address the
+    changes and the execution hold nowhere, which is freed: the first address proposed that name takes it, on its line,
+    and one no address takes is dropped. Then a proposed name for each address they lack
     in the changes and the execution (its name in `proposals`, `-2`, `-3` after it while that name is taken;
     `address(0)` for the zero address; otherwise `address(` and its first four hex digits `)`, a digit more while that
     name is taken); the approved file's rules; each reading whose value differs between the two points, a view's raw
@@ -438,10 +443,6 @@ def render(
     its entries' fields hold (`FIELDS`, an execution kind's its own), whatever note the approved file holds after it."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
-    names = [line.entries[0] for line in approved_lines if line.section == "names" and line.entries]
-    name_of = {address.lower(): name for name, address in names}
-    used = set(name_of.values())
-    proposed_names = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
 
     was, now = (_values(_expanded(lines, views or {})) for lines in (readings.before, readings.after))
     changes = [
@@ -449,10 +450,23 @@ def render(
         for key in sorted(was.keys() | now.keys())
         if was.get(key) != now.get(key)
     ]
+    executed = [line for kind in readings.execution.values() for line in kind.lines]
+    run = [*("\t".join(change) for change in changes), *executed]
+    held = {address.lower() for line in run for address in ADDRESS.findall(line)}
+
+    names = [line.entries[0] for line in approved_lines if line.section == "names" and line.entries]
+    freed = {
+        name
+        for name, address in names
+        if address.lower() not in held and notes[("names", name)].trailing.strip() == PROPOSED
+    }
+    name_of = {address.lower(): name for name, address in names if name not in freed}
+    used = set(name_of.values())
+    proposed_names = {address.lower(): name for address, name in {**ZERO, **(proposals or {})}.items()}
 
     added: list[tuple[str, str]] = []
-    executed = [line for kind in readings.execution.values() for line in kind.lines]
-    for line in [*("\t".join(change) for change in changes), *executed]:
+    taking_freed: dict[str, str] = {}
+    for line in run:
         for address in ADDRESS.findall(line):
             if address.lower() in name_of:
                 continue
@@ -470,7 +484,10 @@ def render(
                 )
             name_of[address.lower()] = name
             used.add(name)
-            added.append((name, address))
+            if name in freed:
+                taking_freed[name] = address
+            else:
+                added.append((name, address))
 
     def named(text: str) -> str:
         return ADDRESS.sub(lambda match: name_of[match.group(0).lower()], text)
@@ -544,14 +561,17 @@ def render(
 
     heading("names")
     for name, address in names:
-        emit(("names", name), _array((name, address)))
-    out.extend(_noted(_array((name, address)), "# proposed") for name, address in added)
+        if name not in freed:
+            emit(("names", name), _array((name, address)))
+        elif name in taking_freed:
+            emit(("names", name), _array((name, taking_freed[name])))
+    out.extend(_noted(_array((name, address)), PROPOSED) for name, address in added)
     emit(("end", "names"), "]")
     heading("rules")
     for rule, took in zip(approved_rules, taken):
         emit(("rules", tuple(rule[:-1])), _array((*rule[:-1], len(took))))
     out.extend(
-        _noted(_array((*patterns, len(took))), "# proposed")
+        _noted(_array((*patterns, len(took))), PROPOSED)
         for patterns, took in zip(proposed, taken[len(approved_rules) :])
     )
     emit(("end", "rules"), "]")

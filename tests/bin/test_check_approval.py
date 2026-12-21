@@ -251,6 +251,62 @@ def test_a_proposal_whose_name_is_taken_gets_a_suffix():
     ]
 
 
+# A name the approved file holds as proposed, whose address the changes and the execution hold nowhere, is freed: an
+# implementation that moved takes its name, on its line, so the names show the move on one line and the changes keep
+# their name.
+def test_a_proposed_name_whose_address_the_run_holds_nowhere_goes_to_the_address_proposed_it():
+    approved = _with(NAMES_ONLY, "names", _entry("Minter_v2(ETH::minter)", IMPLEMENTATION) + " # proposed")
+
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\timplementation\t{OTHER} (Minter_v2)"]),
+        approved=approved,
+        proposals={OTHER: "Minter_v2(ETH::minter)"},
+    ).text
+
+    assert _section(text, "names") == [
+        _entry("Minter_v2(ETH::minter)", OTHER) + " # proposed",
+        _entry("minter", MINTER),
+        _entry("anchor", TOKEN),
+    ]
+    assert _section(text, "state") == [
+        _entry("minter", "implementation", "(absent)", "Minter_v2(ETH::minter) (Minter_v2)")
+    ]
+
+
+# A freed name no address is proposed is dropped from the names.
+def test_a_proposed_name_whose_address_the_run_holds_nowhere_and_no_address_takes_is_dropped():
+    approved = _with(NAMES_ONLY, "names", _entry("address(4444)", IMPLEMENTATION) + " # proposed")
+
+    text = check_approval.render(_readings([], [f"{MINTER}\towner()\t{TOKEN}"]), approved=approved).text
+
+    assert _section(text, "names") == [_entry("minter", MINTER), _entry("anchor", TOKEN)]
+
+
+# A name a reviewer wrote, with no note or another note, is kept though the run holds its address nowhere, and so is a
+# proposed name whose address the run holds: an address proposed it then takes a suffix.
+def test_a_name_a_reviewer_wrote_or_whose_address_the_run_holds_is_kept():
+    approved = _with(
+        NAMES_ONLY,
+        "names",
+        _entry("Minter_v2(ETH::minter)", IMPLEMENTATION) + " # proposed",
+        _entry("keeper", KEEPER) + " # the keeper bot",
+    )
+
+    text = check_approval.render(
+        _readings([], [f"{MINTER}\timplementation\t{OTHER} (Minter_v2)", f"{MINTER}\tpauser()\t{IMPLEMENTATION}"]),
+        approved=approved,
+        proposals={OTHER: "Minter_v2(ETH::minter)"},
+    ).text
+
+    assert _section(text, "names") == [
+        _entry("Minter_v2(ETH::minter)", IMPLEMENTATION) + " # proposed",
+        _entry("keeper", KEEPER) + " # the keeper bot",
+        _entry("minter", MINTER),
+        _entry("anchor", TOKEN),
+        _entry("Minter_v2(ETH::minter)-2", OTHER) + " # proposed",
+    ]
+
+
 # The zero address is proposed as `address(0)`, Solidity's own name for it, the one a reviewer reads a burn, a mint or
 # an unset field by.
 def test_the_zero_address_is_proposed_as_address_0():
