@@ -130,9 +130,9 @@ def _error(stderr: str) -> list[str]:
 
 
 def test_a_batch_file_reads_as_its_calls_in_order(tmp_path):
-    batch = run_batch.read_batch(batch_file(tmp_path, "a", range(1, 4)))
+    batch = run_batch.read_batch(batch_file(tmp_path, "a", range(1, 4)), None)
 
-    assert batch.description == "batch a"
+    assert (batch.description, batch.salt) == ("batch a", "harbor_v1")
     assert batch.calls == tuple(run_batch.Call(to=target(i), data=f"0x{i:08x}", value="0") for i in range(1, 4))
 
 
@@ -189,7 +189,8 @@ def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
         lines = done.stderr.splitlines()
         assert f"      Transactions: {','.join(node['blocks']['101'])}" in lines, done.stderr
         runner = os.path.relpath(BAO_BASE / "run", case)
-        assert f"      Its check:    {runner} verify-batch {file} --network mainnet --local --block 101" in lines, lines
+        check = f"verify-batch {file} --salt harbor_v1 --network mainnet --local --block 101"
+        assert f"      Its check:    {runner} {check}" in lines, lines
 
 
 def test_the_node_stamps_blocks_12_seconds_apart_before_the_batch_is_sent(tmp_path):
@@ -293,6 +294,23 @@ def test_a_batch_on_a_node_its_state_folder_does_not_describe_is_not_sent(tmp_pa
     lines = done.stderr.splitlines()
     assert f"        harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in lines, done.stderr
     assert commands == [["chain-id"], ["code", emptier]]
+    assert node["block"] == 100
+
+
+# --salt is a check of the salt the file names in meta.name: the salt it names is taken, and another is refused, naming
+# both, before anything is sent.
+def test_a_salt_the_file_does_not_name_is_refused_before_anything_is_sent(tmp_path):
+    taken, refused = tmp_path / "taken", tmp_path / "refused"
+    taken.mkdir()
+    refused.mkdir()
+    done, _, _ = run(taken, [batch_file(taken, "a", range(1, 2))], "--salt", "harbor_v1")
+    assert done.returncode == 0, done.stderr
+
+    file = batch_file(refused, "a", range(1, 2))
+    done, node, commands = run(refused, [file], "--salt", "harbor_v2")
+    assert done.returncode == 1
+    assert _error(done.stderr) == [f"{file} names the salt harbor_v1 in meta.name; --salt gives harbor_v2"]
+    assert commands == []
     assert node["block"] == 100
 
 

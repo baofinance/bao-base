@@ -109,8 +109,11 @@ the run makes and removes. Neither is re-run on a provider failure: each reports
 report would be partial.
 
 - verify (verify-script, verify-batch): the checks of a deploy and of a Safe batch, read on the node they ran on.
-  verify-script takes run-script's arguments, and the block the deploy left the node at where the node has moved
-  on since (BAO_CHECK_BLOCK; its head without); verify-batch takes run-batch's and the block the batch ran in. Each runs
+  Each takes the command line run-script and run-batch share (`command_line`): verify-script run-script's, the script
+  by its path; verify-batch run-batch's, the batch file. Each reads its subject's block, BAO_CHECK_BLOCK, the block
+  `--block` gives, or else: verify-script the deploy's, of its last transaction (`script_deploy.deployed`), as the node
+  may have moved on since; verify-batch the block that executes the batch, the first after the deploy's to make its
+  calls (`batch_execution.first_execution`). Each gives forge `-v` counted, then what follows `--`. Each runs
   the check contract named after the script, <Script>_Deploy or <Script>_Batch, wherever script/verify/ holds
   it. forge runs tests only from its configured test directory: a filter outside it, or one matching nothing,
   reports no tests and exits 0, a check that checks nothing and passes. So this points the test directory at
@@ -129,7 +132,7 @@ report would be partial.
   first, so the readings in it are this run's, and sorts after forge, for a person to compare; the batch file
   is BAO_CHECK_BATCH_FILE, for verify-script the last the deploy's run saved in the node's batch folder, none when
   it saved none. verify-batch first finds the batch's execution in the block (batch_execution),
-  stopping before forge when the block holds none or when it reverted, then names the block, BAO_CHECK_BLOCK;
+  stopping before forge when the block holds none or when it reverted; then it
   writes the Transfer logs of the execution to transfers.tsv and its RolesUpdated logs to role-updates.tsv; and
   names their parties, parties.tsv, BAO_CHECK_PARTIES, for the check to read their entries. Each run prints what it
   names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
@@ -154,7 +157,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from bao_base import anvil_fork, batch_execution, check_approval, deployment_snap, log, program, script_deploy
+from bao_base import (
+    anvil_fork,
+    batch_execution,
+    check_approval,
+    command_line,
+    deployment_snap,
+    log,
+    program,
+    script_deploy,
+)
 from bao_base.provider_failures import reads_as_the_providers
 
 LOGGER = logging.getLogger(__name__)
@@ -580,24 +592,29 @@ def _approve(
 
 
 def verify_script(argv: Sequence[str]) -> Verified:
-    """`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] <forge
-    arguments>`: the checks of the script's deploy, the contract `<Script>_Deploy`, read on the node at block n, the
-    one the deploy left the node at, or at its head, given the deploy's transactions (`script_deploy.deployed`). The
-    arguments it does not take are forge's, in their order. A node that holds no deploy of the script raises a
-    Failure. The run's exit status, with the step that acts on each failure (`_verify`)."""
+    """`verify-script <script path> --salt <salt> --network <net> [--local] [--block <n>] [--out <folder>] [-v...] [--
+    <forge arguments>]`: the checks of the script's deploy, the contract `<Script>_Deploy`, `<Script>` its file's name
+    without .s.sol, read on the node at block n, by default the deploy's, of its last transaction, given the deploy's
+    transactions (`script_deploy.deployed`). forge is given `-v` counted, then the arguments after `--`, in their order.
+    A node that holds no deploy of the script raises a Failure. The run's exit status, with the step that acts on each
+    failure (`_verify`)."""
+    own, forge = command_line.split_forge_arguments(argv)
     parser = argparse.ArgumentParser(prog="verify-script", allow_abbrev=False)
-    parser.add_argument("script")
-    parser.add_argument("--salt", required=True)
-    parser.add_argument("--network", required=True)
-    parser.add_argument("--local", action="store_true")
+    parser.add_argument("script", type=command_line.script_path)
+    command_line.add_node_options(parser, salt_required=True)
     parser.add_argument("--block", type=_block_number)
     parser.add_argument("--out", type=Path)
-    given, arguments = parser.parse_known_args(argv)
-    script = given.script
+    command_line.add_verbosity(parser)
+    given = parser.parse_args(own)
+    script = command_line.script_name(given.script)
     node, state_files = _node_state(given.network, given.local, given.salt)
     found, how = script_deploy.deployed(script, given.network, given.local)
     if found is None:
         raise log.Failure(f"{node} holds no deploy of {script}: {how}")
+    if given.block is not None:
+        block, which = given.block, "as --block gives it"
+    else:
+        block, which = found.block, "the deploy's block"
     contract = f"{script}_Deploy"
     folder = given.out if given.out is not None else Path("tmp") / "verify" / contract
     folder.mkdir(parents=True, exist_ok=True)
@@ -607,52 +624,59 @@ def verify_script(argv: Sequence[str]) -> Verified:
         **os.environ,
         **invariant_settings(os.environ),
         NODE_VARIABLE: node,
+        BLOCK_VARIABLE: str(block),
         TRANSACTIONS_VARIABLE: str(transactions),
     }
     LOGGER.info(f"verify-script {script}: {contract}, read on {node}")
     LOGGER.info(f"deploy:     {how}")
     LOGGER.info(f"transactions: {transactions}, {_some(len(found.transactions), 'transaction')}")
-    if given.block is not None:
-        environ[BLOCK_VARIABLE] = str(given.block)
-        LOGGER.info(f"block:      {given.block}")
-    else:
-        # the check reads the node's head; a block the caller's environment names is not the deploy's
-        environ.pop(BLOCK_VARIABLE, None)
+    LOGGER.info(f"block:      {block}, {which}")
     # the last batch the deploy's run saved, the one its transactions queued: a later dry run's are not the deploy's
     if found.saved:
         environ[BATCH_FILE_VARIABLE] = str(found.saved[-1])
         LOGGER.info(f"batch file: {found.saved[-1]}")
     else:
         LOGGER.info("batch file: none: the deploy's run saved none")
-    return _verify(contract, environ, folder, state_files, arguments, {})
+    return _verify(contract, environ, folder, state_files, [*command_line.verbosity_flag(given.verbosity), *forge], {})
 
 
 def verify_batch(argv: Sequence[str]) -> Verified:
-    """`verify-batch <batch file> --network <net> [--local] --block <n> [--out <folder>] <forge arguments>`: the checks
-    of the batch, the contract `<Script>_Batch`, read on the node just after its execution in block `<n>`. The
-    arguments it does not take are forge's, in their order. A file or a block that holds no such batch raises a
+    """`verify-batch <batch file> [--salt <salt>] --network <net> [--local] [--block <n>] [--out <folder>] [-v...] [--
+    <forge arguments>]`: the checks of the batch, the contract `<Script>_Batch`, read on the node just after its
+    execution in block `<n>`, by default the first block after its script's deploy that makes its calls
+    (`batch_execution.first_execution`). The salt is the one the file names, which `--salt` must be. forge is given `-v`
+    counted, then the arguments after `--`, in their order. A file, a node or a block that holds no such batch raises a
     Failure. The run's exit status, with the step that acts on each failure (`_verify`)."""
+    own, forge = command_line.split_forge_arguments(argv)
     parser = argparse.ArgumentParser(prog="verify-batch", allow_abbrev=False)
     parser.add_argument("file", type=Path)
-    parser.add_argument("--network", required=True)
-    parser.add_argument("--local", action="store_true")
-    parser.add_argument("--block", required=True, type=_block_number)
+    command_line.add_node_options(parser, salt_required=False)
+    parser.add_argument("--block", type=_block_number)
     parser.add_argument("--out", type=Path)
-    given, arguments = parser.parse_known_args(argv)
-    file, block = given.file, given.block
+    command_line.add_verbosity(parser)
+    given = parser.parse_args(own)
+    file = given.file
     if not file.is_file():
         raise log.Failure(f"{file}: no such file")
     script = batch_execution.script_of(file)
     if script is None:
         raise log.Failure(f"{file.name} is not named as run-script names a batch file: <Script>_<time>[_<suffix>].json")
-    content = json.loads(file.read_text())
-    salt = content.get("meta", {}).get("name")
-    if not salt:
-        raise log.Failure(f"{file} names no salt in meta.name")
+    salt = batch_execution.salt_of(file, given.salt)
     node, state_files = _node_state(given.network, given.local, salt)
     contract = f"{script}_Batch"
-    calls = batch_execution.batch_calls(content)
+    calls = batch_execution.batch_calls(json.loads(file.read_text()))
+    if given.block is not None:
+        block, which = given.block, "as --block gives it"
+    else:
+        found, how = script_deploy.deployed(script, given.network, given.local)
+        if found is None:
+            raise log.Failure(f"{node} holds no deploy of {script}: {how}")
+        executed_at, how = batch_execution.first_execution(file, found.block, node, given.local)
+        if executed_at is None:
+            raise log.Failure(f"{node} holds no execution of {file}: {how}")
+        block, which = executed_at, f"the batch's block: {how}"
     LOGGER.info(f"verify-batch {file}: {contract}, read on {node} at block {block}")
+    LOGGER.info(f"block:      {block}, {which}")
     transactions = batch_execution.block_transactions(node, block)
     executed = batch_execution.execution(transactions, calls)
     if executed is None:
@@ -710,7 +734,8 @@ def verify_batch(argv: Sequence[str]) -> Verified:
         "roles": (role_updates, batch_execution.ROLE_UPDATE_FIELDS),
         "ether": (ether, ETHER_FIELDS),
     }
-    return _verify(contract, environ, folder, state_files, arguments, execution)
+    forge_arguments = [*command_line.verbosity_flag(given.verbosity), *forge]
+    return _verify(contract, environ, folder, state_files, forge_arguments, execution)
 
 
 @log.entry_point

@@ -1,6 +1,7 @@
 """run-batch: a Safe batch file executed as its signer would, in one block, applied whole or not at all.
 
-`run-batch <file> --network <net> [--local]` mirrors run-script: the same switch names where the batch runs. On a
+`run-batch <file> [--salt <salt>] --network <net> [--local]` mirrors run-script (`command_line`): the same switch names
+where the batch runs, and `--salt` is a check of the salt the file names in meta.name. On a
 network a batch is one Safe transaction, which the Safe's signers execute from the file loaded in the Safe app, so
 without `--local` run-batch sends nothing and says so. Its calls land together in one block, or none of them does. On
 the local node, foundry.toml's `local`, run-batch stands in for the signers: it sends each call of the batch as its own
@@ -32,7 +33,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from bao_base import anvil_fork, bao_base_run, log
+from bao_base import anvil_fork, bao_base_run, batch_execution, command_line, log
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,16 +51,18 @@ class Call:
 
 @dataclass(frozen=True)
 class Batch:
-    """A batch file: its calls, in order."""
+    """A batch file: the salt it was built for, and its calls, in order."""
 
     path: Path
     description: str
     chain_id: str
+    salt: str
     calls: tuple[Call, ...]
 
 
-def read_batch(path: Path) -> Batch:
-    """The batch a Safe Transaction Builder file holds. A file that is not there, or holds no call, stops the run."""
+def read_batch(path: Path, salt: str | None) -> Batch:
+    """The batch a Safe Transaction Builder file holds, built for the salt it names, which `salt`, where given, must be
+    (`batch_execution.salt_of`). A file that is not there, holds no call, or names another salt stops the run."""
     if not path.is_file():
         raise log.Failure(f"{path}: no such file")
     content = json.loads(path.read_text())
@@ -73,6 +76,7 @@ def read_batch(path: Path) -> Batch:
         path=path,
         description=content.get("meta", {}).get("description", "-"),
         chain_id=content.get("chainId", "-"),
+        salt=batch_execution.salt_of(path, salt),
         calls=calls,
     )
 
@@ -123,12 +127,11 @@ def main(argv: list[str] | None = None) -> int:
         description="Execute a Safe batch file as its signer would, in one block: on the local node, with --local.",
     )
     parser.add_argument("file", type=Path, help="a Safe Transaction Builder batch file, as run-script saves")
-    parser.add_argument("--network", required=True, help="the network the batch is for, e.g. mainnet")
-    parser.add_argument("--local", action="store_true", help="execute it on the local node, forked from the network")
+    command_line.add_node_options(parser, salt_required=False)
     parser.add_argument("--from", dest="signer", help="the signer, when not owner() of the first call's target")
     arguments = parser.parse_args(argv)
 
-    batch = read_batch(arguments.file)
+    batch = read_batch(arguments.file, arguments.salt)
     if not arguments.local:
         raise log.Failure(
             f"on {arguments.network} the Safe's signers execute the batch, from {batch.path} loaded in the Safe app; "
@@ -141,7 +144,7 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
     """Execute the batch file `file`, for `network`, on the local node as `signer`, or as owner() of its first call's
     target when that is None, and return the block it landed in whole; None when nothing of it is applied, which is
     logged as an error. A refusal raises a Failure."""
-    batch = read_batch(file)
+    batch = read_batch(file, None)
     chain_id = _ask(["chain-id"])
     if chain_id != batch.chain_id:
         raise log.Failure(f"{batch.path} is for chain {batch.chain_id}, and the local node is chain {chain_id}")
@@ -227,7 +230,17 @@ def execute(file: Path, network: str, signer: str | None) -> int | None:
         LOGGER.error(f"{failure}\nNothing of the batch is applied: the node is back at block {before}.")
         return None
     calls = "1 call" if count == 1 else f"{count} calls"
-    check = ["verify-batch", str(batch.path), "--network", network, "--local", "--block", str(block)]
+    check = [
+        "verify-batch",
+        str(batch.path),
+        "--salt",
+        batch.salt,
+        "--network",
+        network,
+        "--local",
+        "--block",
+        str(block),
+    ]
     LOGGER.info(
         "\n".join(
             [

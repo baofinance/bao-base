@@ -12,11 +12,14 @@ A batch file holds the calls a batch makes, each a target, a value and data. It 
 
 The block a batch ran in is one its signer acted in. Its signer's count of actions never falls and rises in each such
 block: on a local node its transaction count, as run-batch sends each call from it; on a network its Safe's nonce,
-which each Safe transaction raises by one. So `first_block_above` finds each such block by bisection on that count.
+which each Safe transaction raises by one. So `first_block_above` finds each such block by bisection on that count, and
+`first_execution` searches them for the batch's execution.
 
-`script_of`, `saved_at`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `first_block_above`, `transfers`
-and `role_updates` decide without running anything; `head`, `block_transactions`, `receipt`, `owner`,
-`transaction_count` and `safe_nonce` ask the node through cast.
+A batch file names the salt it was built for in its `meta.name` (`salt_of`).
+
+`salt_of`, `script_of`, `saved_at`, `batch_calls`, `unpack_multisend`, `safe_calls`, `execution`, `first_block_above`,
+`transfers` and `role_updates` decide without running anything; `head`, `block_transactions`, `receipt`, `owner`,
+`transaction_count` and `safe_nonce` ask the node through cast, and `first_execution` asks it through them.
 """
 
 from __future__ import annotations
@@ -53,6 +56,17 @@ ROLE_UPDATE_FIELDS = "contract, holder, its roles after the update"
 
 # a call: its target and data in lowercase hex, and its value in wei
 Call = tuple[str, int, str]
+
+
+def salt_of(batch_file: Path, given: str | None) -> str:
+    """The salt `batch_file` names in meta.name, the one it was built for, which `given`, --salt where a command is given
+    it, must be. A file that names none, or names another, stops the run."""
+    named = json.loads(batch_file.read_text()).get("meta", {}).get("name")
+    if not named:
+        raise log.Failure(f"{batch_file} names no salt in meta.name")
+    if given is not None and given != named:
+        raise log.Failure(f"{batch_file} names the salt {named} in meta.name; --salt gives {given}")
+    return named
 
 
 def script_of(batch_file: Path) -> str | None:
@@ -154,6 +168,39 @@ def first_block_above(count: Callable[[int], int], above: int, low: int, high: i
         else:
             low = middle
     return high
+
+
+def first_execution(batch_file: Path, after: int, node: str, local: bool) -> tuple[int | None, str]:
+    """The first block after `after`, to the head of `node`, that makes the calls of `batch_file` as `execution` finds
+    them, and how that is known, a sentence; None when no block does. Only the blocks its signer acts in are searched,
+    the signer owner() of its first call's target at `after`: each is found by bisection on its count of actions
+    (`first_block_above`), its transaction count on the local node and its Safe's nonce on a network."""
+    calls = batch_calls(json.loads(batch_file.read_text()))
+    signer = owner(node, calls[0][0], after)
+    reading = transaction_count if local else safe_nonce
+    counted = "transaction count" if local else "Safe nonce"
+
+    def count(block: int) -> int:
+        return reading(node, signer, block)
+
+    last_block = head(node)
+    last = count(last_block)
+    low, seen = after, count(after)
+    acted: list[int] = []
+    while seen < last:
+        block = first_block_above(count, seen, low, last_block)
+        if execution(block_transactions(node, block), calls) is not None:
+            return block, (
+                f"block {block} makes the batch's calls: the first block after {after} that does, of those {signer}'s "
+                f"{counted} rises in"
+            )
+        acted.append(block)
+        low, seen = block, count(block)
+    rises = ", ".join(str(block) for block in acted) or "none"
+    return None, (
+        f"no block after {after}, up to the node's head at {last_block}, makes the batch's calls; {signer}'s {counted} "
+        f"rises in blocks: {rises}"
+    )
 
 
 def transfers(receipts: list[dict]) -> list[str]:

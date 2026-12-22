@@ -495,11 +495,15 @@ def test_a_clean_run_prints_no_summary(tmp_path):
 
 # ── verify-script and verify-batch ───────────────────────────────────────────────────────────────────
 # Each runs from a throwaway project with a stub forge and a stub cast on PATH. The stub cast answers
-# eth_blockNumber, eth_getBlockByNumber and eth_getTransactionReceipt from a node held in a file, as the real one prints
-# them: null for a block or a receipt the node does not hold.
+# eth_blockNumber, eth_getBlockByNumber, eth_getTransactionReceipt, eth_getTransactionCount, and eth_call of owner() and
+# of a Safe's nonce(), from a node held in a file, as the real one prints them: null for a block or a receipt the node
+# does not hold. A contract's owner() is the address the node's `owners` maps it to; an account's count of actions, its
+# transaction count and its Safe's nonce alike, rises by one at each block the node's `actions` lists for it.
 
 _STATE = {"proxies": {"GOLD::pool": {"address": "0x00000000000000000000000000000000000000A1"}}, "implementations": {}}
 _SCRIPT = "EmptyMarkets_SILVER_mainnet"
+# The script, by its path, as the checks are given it
+_SCRIPT_PATH = f"script/{_SCRIPT}.s.sol"
 _SILVER_BATCH = f"{_SCRIPT}_2026-11-26T16:23:07Z_SILVER@harbor_multisig.json"
 _SAFE_EXECUTION = pathlib.Path(__file__).resolve().parent / "fixtures" / "safe-execution"
 _MEASURED_BATCH = "Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json"
@@ -526,6 +530,18 @@ elif arguments[:2] == ["rpc", "eth_getBlockByNumber"]:
     print(json.dumps(node["blocks"].get(str(int(arguments[2], 16)))))
 elif arguments[:2] == ["rpc", "eth_getTransactionReceipt"]:
     print(json.dumps(node["receipts"].get(arguments[2])))
+elif arguments[:2] == ["rpc", "eth_getTransactionCount"]:
+    block = int(arguments[3], 16)
+    print(json.dumps(hex(sum(1 for rise in node["actions"][arguments[2].lower()] if rise <= block))))
+elif arguments[:2] == ["rpc", "eth_call"]:
+    call, block = json.loads(arguments[2]), int(arguments[3], 16)
+    if call["data"] == "0x8da5cb5b":
+        word = int(node["owners"][call["to"].lower()], 16)
+    elif call["data"] == "0xaffed0e0":
+        word = sum(1 for rise in node["actions"][call["to"].lower()] if rise <= block)
+    else:
+        sys.exit(f"stub cast: no view {call['data']}")
+    print(json.dumps(f"0x{word:064x}"))
 elif arguments[0] == "code":
     print(node.get("code", {}).get(arguments[1].lower(), "0x"))
 else:
@@ -584,7 +600,7 @@ def _verify_run(
     monkeypatch: pytest.MonkeyPatch | None = None,
 ) -> dict:
     """Run bin/<command>, or with `monkeypatch` its function in this process, for what it returns (`verified`), with
-    `arguments` in a project holding a state file of the salt harbor_v1 in its network's and
+    `arguments` in a project holding the script `_SCRIPT_PATH`, a state file of the salt harbor_v1 in its network's and
     its node's state folders (`local_state` in the node's), `batches` in the node's batch folder (name to content,
     saved in the order given), and bao-base's state files named in `bao_base_states` in its mainnet folder at
     lib/bao-base, the n-th recording the proxy `bao::<n>` at `_bao_base_proxy(n)`. forge holds a record
@@ -595,6 +611,7 @@ def _verify_run(
     block `_DEPLOY_BLOCK`. What forge and cast were called with, and the run's status, output and working directory."""
     work = tmp_path / "work"
     (work / "script" / "verify").mkdir(parents=True, exist_ok=True)
+    (work / _SCRIPT_PATH).write_text("")
     node = {"blocks": {}, "receipts": {}, **(node or {})}
     if sent is not None:
         record = work / "broadcast" / f"{_SCRIPT}.s.sol" / "1" / f"run-{_RECORDED_MS}.json"
@@ -689,14 +706,16 @@ def test_a_verify_run_has_its_own_build_and_paces_its_requests():
 
 def test_verify_script_prints_forges_output_and_writes_no_log(tmp_path):
     # the caller saves the output, as it does run-script's and run-batch's, the run's own messages with it
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE])
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE])
     assert "the stub forge ran" in seen["stdout"]
     assert list(seen["work"].rglob("*.log")) == []
 
 
 def test_verify_scripts_out_names_the_folder_its_files_go_in(tmp_path):
     # forge's results, the listing and the checks' readings, all in the one folder
-    (call,) = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE, "--out", "elsewhere/silver"])["calls"]
+    (call,) = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE, "--out", "elsewhere/silver"])[
+        "calls"
+    ]
     assert call["argv"][call["argv"].index("--json-file") + 1] == "elsewhere/silver/results.json"
     assert call["env"]["BAO_CHECK_LISTING"] == "elsewhere/silver/listing.tsv"
     assert call["env"]["BAO_CHECK_FOLDER"] == "elsewhere/silver/checks"
@@ -705,7 +724,7 @@ def test_verify_scripts_out_names_the_folder_its_files_go_in(tmp_path):
 def test_a_verify_run_names_forge_before_running_it(tmp_path, monkeypatch):
     # A line naming forge and the version its --version prints comes just before the command the check hands forge.
     monkeypatch.setenv("BAO_BASE_VERBOSITY", "0")
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE])
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE])
 
     lines = seen["stderr"].splitlines()
     started = next(index for index, line in enumerate(lines) if line.startswith("INFO  + forge "))
@@ -717,7 +736,7 @@ def test_verify_script_sorts_each_checks_readings_after_forge(tmp_path):
     folder = f"tmp/verify/{_SCRIPT}_Deploy"
     (tmp_path / "work" / folder / "checks" / "earlier").mkdir(parents=True)
     reads = {"before.tsv": ["b\t2", "a\t1"], "after.tsv": ["d\t4", "c\t3"], "changes.tsv": ["z", "y"]}
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=reads)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=reads)
 
     (call,) = seen["calls"]
     assert call["checks_left"] is None
@@ -733,7 +752,7 @@ def test_verify_script_reruns_a_provider_failure_once(tmp_path):
     failed = _results(**{suite: {"setUp()": _A_PROVIDERS_ERROR}})
     passed = _results(**{suite: {"test_a()": None}})
     seen = _verify_run(
-        tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results=failed, status=1, rerun_results=passed
+        tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], results=failed, status=1, rerun_results=passed
     )
 
     first, second = seen["calls"]
@@ -745,7 +764,7 @@ def test_verify_script_reruns_a_provider_failure_once(tmp_path):
 def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
     # every check folder of script/verify/, the contract named after the script, its own build; the node, the listing of
     # the node's state file, the folder of its readings, each named in the environment and printed
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE, "-vv"])
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE, "-vv"])
 
     assert seen["status"] == 0, seen["stderr"]
     (call,) = seen["calls"]
@@ -767,20 +786,49 @@ def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
     assert listing in lines, lines
 
 
-# verify-script names the block it is given to the check, the block the deploy is checked at, and prints it; without
-# one it names none, and the check reads the node's head. A block that is no number is refused before forge runs.
+# verify-script names the block it is given to the check, the block the deploy is checked at, and prints it. A block
+# that is no number is refused before forge runs.
 def test_verify_script_names_the_block_it_is_given_to_the_check(tmp_path):
-    named = _verify_run(tmp_path / "named", "verify-script", [_SCRIPT, *_ON_THE_NODE, "--block", "90"])
-    unnamed = _verify_run(tmp_path / "unnamed", "verify-script", [_SCRIPT, *_ON_THE_NODE])
-    refused = _verify_run(tmp_path / "refused", "verify-script", [_SCRIPT, *_ON_THE_NODE, "--block", "latest"])
+    named = _verify_run(tmp_path / "named", "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE, "--block", "95"])
+    refused = _verify_run(tmp_path / "refused", "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE, "--block", "latest"])
 
-    assert named["calls"][0]["env"]["BAO_CHECK_BLOCK"] == "90"
-    assert "INFO  block:      90" in named["stderr"].splitlines(), named["stderr"]
-    assert "BAO_CHECK_BLOCK" not in unnamed["calls"][0]["env"]
+    assert named["calls"][0]["env"]["BAO_CHECK_BLOCK"] == "95"
+    assert "INFO  block:      95, as --block gives it" in named["stderr"].splitlines(), named["stderr"]
     assert refused["calls"] == []
     assert refused["status"] == 2
     refusal = "verify-script: error: argument --block: takes a block number, not 'latest'"
     assert refusal in refused["stderr"].splitlines(), refused["stderr"]
+
+
+# Without --block, verify-script names the deploy's block to the check, the block of its last transaction, and prints
+# it: a block the caller's environment names is not the deploy's.
+def test_verify_script_reads_the_deploys_block_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAO_CHECK_BLOCK", "7")
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE])
+
+    assert seen["status"] == 0, seen["stderr"]
+    assert seen["calls"][0]["env"]["BAO_CHECK_BLOCK"] == str(_DEPLOY_BLOCK)
+    assert f"INFO  block:      {_DEPLOY_BLOCK}, the deploy's block" in seen["stderr"].splitlines(), seen["stderr"]
+
+
+# Each check gives forge its verbosity, `-v` counted, then what follows `--`, in its order, before the check's own
+# selection: an argument after `--` that a check takes itself is forge's.
+@pytest.mark.parametrize("command", ["verify-script", "verify-batch"])
+def test_each_check_gives_forge_its_verbosity_and_what_follows_double_dash(tmp_path, command):
+    batch, node = _local_execution()
+    if command == "verify-script":
+        subject, check = [_SCRIPT_PATH, *_ON_THE_NODE], f"{_SCRIPT}_Deploy"
+    else:
+        subject = [f"deployments/local/mainnet/batch/{_SILVER_BATCH}", *_ON_THE_NODE, "--block", "101"]
+        check = f"{_SCRIPT}_Batch"
+    forge = ["--fuzz-seed", "3", "-vvv", "--block", "5"]
+    seen = _verify_run(
+        tmp_path, command, [*subject, "-v", "-v", "--", *forge], batches={_SILVER_BATCH: batch}, node=node
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    assert call["argv"][-8:] == ["-vv", *forge, "--match-contract", f"^{check}$"]
 
 
 # A check on a node its state folder does not describe stops before forge runs, naming the contract the folder records
@@ -789,7 +837,7 @@ def test_verify_on_a_node_its_state_folder_does_not_describe_stops_before_forge(
     emptier = "0x0Dab60d41dB6F37e99f3e1c03a64EE0b76c0AF0C"
     local_state = {**_STATE, "proxies": {**_STATE["proxies"], "SILVER::emptier": {"address": emptier}}}
 
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], local_state=local_state)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], local_state=local_state)
 
     assert seen["status"] == 1
     assert f"        harbor_v1.state.json: the proxy SILVER::emptier at {emptier}" in seen["stderr"].splitlines(), seen[
@@ -810,7 +858,7 @@ def test_verify_script_on_a_network_lists_each_of_bao_bases_state_files(tmp_path
     # the order of their names: an older state.json, a <salt prefix>.state.json, or both, as bao-base's folder holds
     # them before, after and without the older file's merge.
     seen = _verify_run(
-        tmp_path, "verify-script", [_SCRIPT, "--salt", "harbor_v1", "--network", "mainnet"], bao_base_states=names
+        tmp_path, "verify-script", [_SCRIPT_PATH, "--salt", "harbor_v1", "--network", "mainnet"], bao_base_states=names
     )
 
     assert seen["status"] == 0, seen["stderr"]
@@ -836,7 +884,7 @@ def test_verify_script_names_the_last_batch_the_deploys_run_saved(tmp_path):
         _SILVER_BATCH: _batch([(_TARGET_A, "0x02")]),
         _LATER_DRY_RUN_BATCH: _batch([(_TARGET_A, "0x03")]),
     }
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches=batches)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], batches=batches)
 
     assert seen["status"] == 0, seen["stderr"]
     last = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
@@ -846,7 +894,7 @@ def test_verify_script_names_the_last_batch_the_deploys_run_saved(tmp_path):
 
 def test_verify_script_names_no_batch_when_the_deploys_run_saved_none(tmp_path):
     batches = {_LATER_DRY_RUN_BATCH: _batch([(_TARGET_A, "0x03")])}
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches=batches)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], batches=batches)
 
     assert seen["status"] == 0, seen["stderr"]
     assert "BAO_CHECK_BATCH_FILE" not in seen["calls"][0]["env"]
@@ -858,7 +906,7 @@ def test_verify_script_names_no_batch_when_the_deploys_run_saved_none(tmp_path):
 # prints how it knows the deploy, and the file.
 def test_verify_script_gives_the_check_the_deploys_transactions_in_the_order_sent(tmp_path):
     first, second = "0x" + "d1" * 32, "0x" + "d2" * 32
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], sent=(first, second))
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], sent=(first, second))
 
     assert seen["status"] == 0, seen["stderr"]
     (call,) = seen["calls"]
@@ -881,7 +929,7 @@ def test_verify_script_gives_the_check_no_transaction_for_a_deploy_that_sent_not
     node = {"head": hex(2), "blocks": {"1": {"timestamp": hex(built)}, "2": {"timestamp": hex(built + 12)}}}
     batch = {**_batch([(_TARGET_A, "0x01")]), "createdAt": built * 1000}
     seen = _verify_run(
-        tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], batches={_SILVER_BATCH: batch}, node=node, sent=None
+        tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], batches={_SILVER_BATCH: batch}, node=node, sent=None
     )
 
     assert seen["status"] == 0, seen["stderr"]
@@ -894,7 +942,7 @@ def test_verify_script_gives_the_check_no_transaction_for_a_deploy_that_sent_not
 # A node that holds no deploy of the script stops verify-script before forge runs, saying how that is known: a check of
 # the deploy reads what the deploy wrote.
 def test_verify_script_stops_before_forge_when_the_node_holds_no_deploy_of_the_script(tmp_path):
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], sent=None)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], sent=None)
 
     assert seen["status"] == 1
     assert (
@@ -905,7 +953,7 @@ def test_verify_script_stops_before_forge_when_the_node_holds_no_deploy_of_the_s
 
 
 def test_verify_script_that_ran_no_test_fails_naming_the_contract(tmp_path):
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results={})
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], results={})
 
     assert seen["status"] == 1
     lines = seen["stderr"].splitlines()
@@ -916,7 +964,7 @@ def test_verify_script_that_ran_no_test_fails_naming_the_contract(tmp_path):
 
 # A check run that ran no test gives its caller, as the step that acts on it, the check contract to write.
 def test_verify_script_that_ran_no_test_gives_the_contract_to_write_as_the_next_step(tmp_path, monkeypatch):
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], results={}, monkeypatch=monkeypatch)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], results={}, monkeypatch=monkeypatch)
 
     step = f"write: {_SCRIPT}_Deploy, a contract with a test, in script/verify/"
     assert seen["verified"] == forge_test_runs.Verified(1, [step])
@@ -925,16 +973,31 @@ def test_verify_script_that_ran_no_test_gives_the_contract_to_write_as_the_next_
 @pytest.mark.parametrize(
     "arguments, status, refusal",
     [
-        ([_SCRIPT, "--network", "mainnet"], 2, "verify-script: error: the following arguments are required: --salt"),
-        ([_SCRIPT, "--salt", "harbor_v1"], 2, "verify-script: error: the following arguments are required: --network"),
         (
-            [_SCRIPT, "--salt", "harbor_v2", "--network", "mainnet"],
+            [_SCRIPT_PATH, "--network", "mainnet"],
+            2,
+            "verify-script: error: the following arguments are required: --salt",
+        ),
+        (
+            [_SCRIPT_PATH, "--salt", "harbor_v1"],
+            2,
+            "verify-script: error: the following arguments are required: --network",
+        ),
+        (
+            [_SCRIPT_PATH, "--salt", "harbor_v2", "--network", "mainnet"],
             1,
             "      deployments/mainnet/harbor_v2.state.json: no such file",
         ),
+        (
+            ["script/Missing_mainnet.s.sol", *_ON_THE_NODE],
+            2,
+            "verify-script: error: argument script: script/Missing_mainnet.s.sol: no such file",
+        ),
     ],
 )
-def test_verify_script_without_its_salt_its_network_or_the_state_file_is_refused(tmp_path, arguments, status, refusal):
+def test_verify_script_without_its_salt_its_network_its_script_or_its_state_file_is_refused(
+    tmp_path, arguments, status, refusal
+):
     seen = _verify_run(tmp_path, "verify-script", arguments)
 
     assert seen["status"] == status
@@ -965,12 +1028,13 @@ def _local_execution(differing: bool = False) -> tuple[dict, dict]:
 
 
 def test_verify_batch_on_a_node_finds_the_batch_in_its_block_and_runs_its_check(tmp_path):
+    # the salt its file names, given, is taken
     batch, node = _local_execution()
     file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
     seen = _verify_run(
         tmp_path,
         "verify-batch",
-        [file, "--network", "mainnet", "--local", "--block", "101"],
+        [file, *_ON_THE_NODE, "--block", "101"],
         batches={_SILVER_BATCH: batch},
         node=node,
     )
@@ -1059,7 +1123,7 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
         "after-block.tsv": ["100\t200"],
         "names.tsv": [f"harbor_multisig\t{multisig}", f"the_pool\t{pool}"],
     }
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert received.read_text() == (
@@ -1075,7 +1139,7 @@ def test_verify_names_a_revert_by_the_checks_build(tmp_path):
     artifact.parent.mkdir(parents=True)
     artifact.write_text(json.dumps({"abi": [{"type": "error", "name": "GenesisIsNotEnded", "inputs": []}]}))
     readings = {**_GOLD_READINGS, "after.tsv": ["GOLD::pool\tcount()\treverted 0xb4309ee2"]}
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert "  ['GOLD::pool', 'count()', '5', 'reverted GenesisIsNotEnded()']," in received.read_text().splitlines(), (
@@ -1093,7 +1157,7 @@ def test_verify_writes_a_views_struct_answer_by_the_checks_build(tmp_path):
     view = {"type": "function", "name": "terms", "stateMutability": "view", "inputs": [], "outputs": outputs}
     artifact.write_text(json.dumps({"abi": [view]}))
     readings = {**_GOLD_READINGS, "after.tsv": [f"GOLD::pool\tterms()\t0x{5:064x}{9:064x}"]}
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
     assert "  ['GOLD::pool', 'terms().amount', '(absent)', '5']," in received.read_text().splitlines(), seen["stderr"]
@@ -1103,7 +1167,7 @@ def test_verify_writes_a_views_struct_answer_by_the_checks_build(tmp_path):
 def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     readings = {name: lines for name, lines in _GOLD_READINGS.items() if name != "names.tsv"}
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=readings)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
     assert seen["status"] == 1
     assert "gold: no names.tsv, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
@@ -1114,7 +1178,7 @@ def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
 # approved file, and names the move that approves the received text in place of a diff tool's review.
 def test_verify_fails_without_an_approved_file_naming_the_move_that_approves_it(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
@@ -1154,7 +1218,7 @@ def test_verify_gives_its_caller_the_step_that_acts_on_each_check_not_as_approve
         run = _verify_run(
             tmp_path / case,
             "verify-script",
-            [_SCRIPT, *_ON_THE_NODE],
+            [_SCRIPT_PATH, *_ON_THE_NODE],
             readings=_GOLD_READINGS,
             monkeypatch=monkeypatch,
         )
@@ -1177,7 +1241,7 @@ def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
         "  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
     )
 
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     assert seen["status"] == 0, seen["stderr"]
     assert not approved.with_name(f"{_SCRIPT}_Deploy.gold.received.toml").exists()
@@ -1189,7 +1253,7 @@ def test_verify_lists_the_changes_the_rules_took_in_the_check_folder(tmp_path):
     approved.parent.mkdir(parents=True)
     approved.write_text("names = [\n]\nrules = [\n  ['GOLD::pool', '.*', '.*', '.*', 2],\n]\nstate = [\n]\n")
 
-    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT, *_ON_THE_NODE], readings=_GOLD_READINGS)
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     assert seen["status"] == 0, seen["stderr"]
     ruled = f"tmp/verify/{_SCRIPT}_Deploy/checks/gold/ruled.tsv"
@@ -1366,11 +1430,81 @@ def test_verify_batch_stops_when_the_execution_reverted(tmp_path):
     assert seen["calls"] == []
 
 
+def _signer_acts_in(node: dict, blocks: list[int]) -> dict:
+    """`node`, at its head at block 102, where owner() of the SILVER batch's first target is `_SIGNER`, whose
+    transaction count rises in `blocks`."""
+    return {**node, "head": hex(102), "owners": {_TARGET_A: _SIGNER}, "actions": {_SIGNER: blocks}}
+
+
+# Without --block, verify-batch reads the block that executes the batch: the first after the deploy's block that makes
+# its calls, of those its signer acts in (`batch_execution.first_execution`). It prints how that is known.
+def test_verify_batch_reads_the_block_that_executes_the_batch_by_default(tmp_path):
+    batch, node = _local_execution()
+    file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [file, *_ON_THE_NODE],
+        batches={_SILVER_BATCH: batch},
+        node=_signer_acts_in(node, [101]),
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    assert seen["calls"][0]["env"]["BAO_CHECK_BLOCK"] == "101"
+    assert (
+        f"INFO  block:      101, the batch's block: block 101 makes the batch's calls: the first block after "
+        f"{_DEPLOY_BLOCK} that does, of those {_SIGNER}'s transaction count rises in"
+    ) in seen["stderr"].splitlines(), seen["stderr"]
+
+
+# Without --block, a node that holds no execution of the batch after its deploy stops verify-batch before forge runs,
+# saying how that is known; so does a node that holds no deploy of the batch's script.
+def test_verify_batch_without_a_block_stops_when_the_node_holds_no_execution_of_the_batch(tmp_path):
+    batch, node = _local_execution()
+    file = f"deployments/local/mainnet/batch/{_SILVER_BATCH}"
+    seen = _verify_run(
+        tmp_path, "verify-batch", [file, *_ON_THE_NODE], batches={_SILVER_BATCH: batch}, node=_signer_acts_in(node, [])
+    )
+
+    assert seen["status"] == 1
+    assert (
+        f"      local holds no execution of {file}: no block after {_DEPLOY_BLOCK}, up to the node's head at 102, makes "
+        f"the batch's calls; {_SIGNER}'s transaction count rises in blocks: none"
+    ) in seen["stderr"].splitlines(), seen["stderr"]
+    assert seen["calls"] == []
+
+
+def test_verify_batch_without_a_block_stops_when_the_node_holds_no_deploy_of_its_script(tmp_path):
+    batch, node = _local_execution()
+    file = tmp_path / "work" / "elsewhere" / _SILVER_BATCH
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps(batch))
+    seen = _verify_run(
+        tmp_path,
+        "verify-batch",
+        [f"elsewhere/{_SILVER_BATCH}", *_ON_THE_NODE],
+        node=_signer_acts_in(node, [101]),
+        sent=None,
+    )
+
+    assert seen["status"] == 1
+    assert (
+        f"      local holds no deploy of {_SCRIPT}: forge holds no record of the script in broadcast/{_SCRIPT}.s.sol, "
+        "a broadcast or a dry run, and deployments/local/mainnet/batch holds no batch it saved"
+    ) in seen["stderr"].splitlines(), seen["stderr"]
+    assert seen["calls"] == []
+
+
 @pytest.mark.parametrize(
     "arguments, status, refusal",
     [
-        (["--network", "mainnet", "--local"], 2, "verify-batch: error: the following arguments are required: --block"),
         (["--local", "--block", "101"], 2, "verify-batch: error: the following arguments are required: --network"),
+        (
+            ["--salt", "harbor_v2", "--network", "mainnet", "--local", "--block", "101"],
+            1,
+            f"deployments/local/mainnet/batch/{_SILVER_BATCH} names the salt harbor_v1 in meta.name; --salt gives "
+            "harbor_v2",
+        ),
         (
             ["--network", "mainnet", "--local", "--block", "latest"],
             2,
@@ -1379,7 +1513,7 @@ def test_verify_batch_stops_when_the_execution_reverted(tmp_path):
         (["--network", "mainnet", "--local", "--block", "102"], 1, "local holds no block 102"),
     ],
 )
-def test_verify_batch_without_a_block_or_a_network_or_at_a_block_not_held_is_refused(
+def test_verify_batch_without_a_network_given_a_salt_its_file_does_not_name_or_a_block_not_held_is_refused(
     tmp_path, arguments, status, refusal
 ):
     batch, node = _local_execution()

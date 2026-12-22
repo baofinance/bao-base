@@ -57,12 +57,14 @@ Upgrade testing has two halves:
   installed and each library linked with the build's (`DeployedCodeLib`), except an implementation that restores
   what each proxy it goes into ran at the registered block the check names for a restore.
 - **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's
-  `script/verify/README.md` gives the steps): `run-script ... --broadcast` deploys and saves the batch,
-  executing nothing; `verify-script` checks the deploy at the head, or at `--block <n>`, the block the deploy left
-  the node at; the signers execute the batch (`run-batch` on a local node); `verify-batch <file> --block <n>` checks
-  it. `run-and-verify` runs the four in one command, `--local` the same difference, not again what the node holds; on
-  mainnet it stops at each batch the signers have not executed. Output goes in `--out`, by default
-  `tmp/verify/<check>/`; tee each command's output.
+  `script/verify/README.md` gives the steps): `run-script <script path> ... --broadcast` deploys and saves the
+  batch, executing nothing; `verify-script <script path>` checks the deploy at its block, the block of its last
+  transaction; the signers execute the batch (`run-batch <file>` on a local node); `verify-batch <file>` checks it at
+  the block that executes it. `--block <n>` names another block. Each takes `--salt <salt> --network <net>
+  [--local]`, `-v` as forge's verbosity, and forge's other arguments after `--`. `run-and-verify <script path>` runs
+  the four in one command, `--local` the same difference, not again what the node holds; on mainnet it stops at each
+  batch the signers have not executed. Output goes in `--out`, by default `tmp/verify/<check>/`; tee each command's
+  output.
 
 ## Tests verify intended behavior
 A test verifies what the code is supposed to do. Open each test with a comment saying which behavior.

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from bao_base import batch_execution
+from bao_base import batch_execution, log
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "safe-execution"
 BATCH_FILE = FIXTURES / "Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json"
@@ -272,6 +272,94 @@ def test_a_network_block_whose_safe_execution_differs_in_one_call_is_no_executio
     block = [_transaction("0x2", SENDER, "0x9babfc1a1952a6ed2cac1922bffe80c0506364a2", 0, MEASURED_INPUT)]
 
     assert batch_execution.execution(block, changed) is None
+
+
+# ── the block that executes the batch ─────────────────────────────────────────────────────────────
+
+SIGNER = "0x" + "99" * 20
+
+
+def _signer_acts(monkeypatch, rises, blocks, head=100):
+    """A node whose head is `head`, whose blocks hold the transactions `blocks` maps them to (`batch` where a block makes
+    the batch's calls), and where owner() of the batch's first target is `SIGNER`, whose count of actions rises by one
+    at each of `rises`: its transaction count and its Safe nonce alike. Each count read is recorded in `asked`, by the
+    reading."""
+    asked = []
+    monkeypatch.setattr(batch_execution, "head", lambda node: head)
+    monkeypatch.setattr(batch_execution, "owner", lambda node, contract, block: SIGNER)
+    for reading in ("transaction_count", "safe_nonce"):
+
+        def count(node, address, block, reading=reading):
+            assert address == SIGNER
+            asked.append(reading)
+            return sum(1 for rise in rises if rise <= block)
+
+        monkeypatch.setattr(batch_execution, reading, count)
+    monkeypatch.setattr(batch_execution, "block_transactions", lambda node, block: blocks.get(block, []))
+    monkeypatch.setattr(
+        batch_execution,
+        "execution",
+        lambda transactions, calls: ["0xe"] if transactions == ["batch"] else None,
+    )
+    return asked
+
+
+# A batch is executed in the first block after the one given, up to the node's head, that makes its calls as
+# verify-batch finds an execution. Only the blocks its signer acts in are searched, found by its count of actions: on
+# the local node its transaction count, as run-batch sends each call from it; on a network its Safe's nonce. None when
+# no such block makes the calls. How that is known names the blocks the signer acted in.
+def test_the_first_execution_is_the_first_block_the_signer_acts_in_that_makes_the_batchs_calls(tmp_path, monkeypatch):
+    file = tmp_path / "EmptyMarkets_SILVER_mainnet_2026-12-04T10:00:00Z_SILVER@harbor_multisig.json"
+    file.write_text(json.dumps({"transactions": [{"to": TARGET, "value": "0", "data": "0x12345678"}]}))
+
+    asked = _signer_acts(monkeypatch, [85, 92, 95], {92: ["other"], 95: ["batch"]})
+    assert batch_execution.first_execution(file, 90, "local", True) == (
+        95,
+        f"block 95 makes the batch's calls: the first block after 90 that does, of those {SIGNER}'s transaction count "
+        "rises in",
+    )
+    assert set(asked) == {"transaction_count"}
+
+    asked = _signer_acts(monkeypatch, [93], {93: ["batch"]})
+    assert batch_execution.first_execution(file, 90, "mainnet", False) == (
+        93,
+        f"block 93 makes the batch's calls: the first block after 90 that does, of those {SIGNER}'s Safe nonce rises in",
+    )
+    assert set(asked) == {"safe_nonce"}
+
+    _signer_acts(monkeypatch, [85], {})
+    assert batch_execution.first_execution(file, 90, "local", True) == (
+        None,
+        f"no block after 90, up to the node's head at 100, makes the batch's calls; {SIGNER}'s transaction count rises "
+        "in blocks: none",
+    )
+
+    _signer_acts(monkeypatch, [92, 96], {92: ["other"], 96: ["other"]})
+    assert batch_execution.first_execution(file, 90, "mainnet", False) == (
+        None,
+        f"no block after 90, up to the node's head at 100, makes the batch's calls; {SIGNER}'s Safe nonce rises in "
+        "blocks: 92, 96",
+    )
+
+
+# ── the salt ──────────────────────────────────────────────────────────────────────────────────────
+
+
+# A batch file names the salt it was built for in meta.name. --salt, where given, is a check of it: a salt the file does
+# not name stops the run, naming both; so does a file that names none.
+def test_a_batch_files_salt_is_its_meta_name_which_a_salt_given_must_match(tmp_path):
+    file, unnamed = tmp_path / "named.json", tmp_path / "unnamed.json"
+    file.write_text(json.dumps({"meta": {"name": "harbor_v1"}, "transactions": []}))
+    unnamed.write_text(json.dumps({"meta": {}, "transactions": []}))
+
+    assert batch_execution.salt_of(file, None) == "harbor_v1"
+    assert batch_execution.salt_of(file, "harbor_v1") == "harbor_v1"
+    with pytest.raises(log.Failure) as differs:
+        batch_execution.salt_of(file, "harbor_v2")
+    assert str(differs.value) == f"{file} names the salt harbor_v1 in meta.name; --salt gives harbor_v2"
+    with pytest.raises(log.Failure) as none:
+        batch_execution.salt_of(unnamed, None)
+    assert str(none.value) == f"{unnamed} names no salt in meta.name"
 
 
 # ── the transfers ─────────────────────────────────────────────────────────────────────────────────

@@ -114,7 +114,7 @@ abstract contract Deployer is FactoryDeployer {
     /// @notice Override to define transactions. No-op by default.
     function build() internal virtual {}
 
-    /// @notice Main entry point. Run with: script/run-script <contract> --salt <salt> --network <net>
+    /// @notice Main entry point. Run with: run-script <script path> --salt <salt> --network <net>
     /// @param salt_ The salt prefix (e.g., "harbor_v1")
     function run(string memory salt_) public {
         _setSaltPrefix(salt_);

@@ -30,7 +30,7 @@ HEAD = "0123456789abcdef0123456789abcdef01234567"
 def _invocation(**overrides):
     """A minimal valid invocation, with the field under test overridden."""
     return run_script.Invocation(
-        script_name=overrides.pop("script_name", "Deploy_Thing_mainnet"),
+        script_path=overrides.pop("script_path", pathlib.Path("script/Deploy_Thing_mainnet.s.sol")),
         salt=overrides.pop("salt", "harbor_v1"),
         network=overrides.pop("network", "mainnet"),
         **overrides,
@@ -58,13 +58,18 @@ def test_default_entry_point_passes_the_salt():
     assert command[signature + 3] == "--rpc-url", command
 
 
-def test_the_contract_and_the_file_are_named_the_same():
-    # forge is given the path and the contract separately, so the two have to agree: a rename of one
-    # is a rename of both, and disagreeing produces "source file not found" rather than anything
-    # that points at the cause.
-    command = run_script.forge_command(_invocation(script_name="Deploy_ETH_HarborYield_mainnet"))
-    assert "script/Deploy_ETH_HarborYield_mainnet.s.sol" in command
-    assert _pair_index(command, "--tc", "Deploy_ETH_HarborYield_mainnet") != -1
+def test_run_script_runs_the_contract_its_path_names():
+    # forge is given the script's path, in any folder, and the contract its file's name names: the file and the contract
+    # it holds are named the same, as forge's records and the batch files name the script by its contract.
+    path = pathlib.Path("script/sub/Deploy_ETH_HarborYield_mainnet.s.sol")
+    command = run_script.forge_command(_invocation(script_path=path))
+    assert command[:5] == ["forge", "script", str(path), "--tc", "Deploy_ETH_HarborYield_mainnet"]
+
+
+def test_forge_is_given_the_verbosity_the_run_is_given():
+    # -v, counted, is forge's verbosity: none without it
+    assert "-vv" in run_script.forge_command(_invocation(verbosity=2))
+    assert not any(argument.startswith("-v") for argument in run_script.forge_command(_invocation()))
 
 
 def test_a_passthrough_replaces_the_default_entry_point():
@@ -307,16 +312,28 @@ def test_nothing_is_settled_when_the_script_wrote_no_state(tmp_path):
 # ── The argument contract ─────────────────────────────────────────────────────────────────────────
 
 
+# The script the parsing tests name, by its path, which each finds in its working folder
+THING = "script/Deploy_Thing_mainnet.s.sol"
+
+
+@pytest.fixture
+def a_script(tmp_path, monkeypatch):
+    """A working folder holding the script `THING`."""
+    (tmp_path / "script").mkdir()
+    (tmp_path / THING).write_text("")
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.mark.parametrize(
     "argv, expected",
     [
-        (["Deploy_Thing_mainnet", "--salt", "s"], "--network"),
-        (["Deploy_Thing_mainnet", "--network", "mainnet"], "--salt"),
-        (["--salt", "s", "--network", "mainnet"], "script_name"),
+        ([THING, "--salt", "s"], "--network"),
+        ([THING, "--network", "mainnet"], "--salt"),
+        (["--salt", "s", "--network", "mainnet"], "script"),
     ],
-    ids=["network missing", "salt missing", "script name missing"],
+    ids=["network missing", "salt missing", "script missing"],
 )
-def test_a_missing_requirement_names_itself(argv, expected, capsys):
+def test_a_missing_requirement_names_itself(a_script, argv, expected, capsys):
     # --network names the RPC, the state folder and the script's NETWORK: without it the deployment would target
     # whatever the RPC defaulted to.
     with pytest.raises(SystemExit) as raised:
@@ -325,53 +342,53 @@ def test_a_missing_requirement_names_itself(argv, expected, capsys):
     assert expected in capsys.readouterr().err
 
 
-def test_a_broadcast_not_on_a_local_node_needs_an_account(capsys):
+def test_a_broadcast_not_on_a_local_node_needs_an_account(a_script, capsys):
     # A broadcast that is not local is signed with a keystore account; a dry run sends nothing, and a local node's
     # sender is impersonated.
     with pytest.raises(SystemExit) as raised:
-        run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--broadcast"])
+        run_script.parse_arguments([THING, "--salt", "s", "--network", "mainnet", "--broadcast"])
     assert raised.value.code == 2
     assert (
         "run-script: error: --account required: a broadcast that is not --local signs with a keystore account"
         in capsys.readouterr().err.splitlines()
     )
     for accepted in (["--broadcast", "--account", "deployer"], [], ["--local", "--broadcast"]):
-        run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", *accepted])
+        run_script.parse_arguments([THING, "--salt", "s", "--network", "mainnet", *accepted])
 
 
-def test_timestamp_without_local_is_refused(capsys):
+def test_timestamp_without_local_is_refused(a_script, capsys):
     # It names a subdirectory of the local state directory, which only exists in local mode; accepted
     # silently it would write state somewhere no later run reads.
     with pytest.raises(SystemExit) as raised:
-        run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--timestamp"])
+        run_script.parse_arguments([THING, "--salt", "s", "--network", "mainnet", "--timestamp"])
     assert raised.value.code == 2
     assert "run-script: error: --timestamp requires --local" in capsys.readouterr().err.splitlines()
 
 
-def test_an_unknown_option_is_refused_rather_than_forwarded_to_forge(capsys):
+def test_an_unknown_option_is_refused_rather_than_forwarded_to_forge(a_script, capsys):
     # Forwarding it would surface as a forge error about a flag the caller never typed at forge.
     with pytest.raises(SystemExit) as raised:
-        run_script.parse_arguments(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--wat"])
+        run_script.parse_arguments([THING, "--salt", "s", "--network", "mainnet", "--wat"])
     assert raised.value.code == 2
     assert "run-script: error: unrecognized arguments: --wat" in capsys.readouterr().err.splitlines()
 
 
-def test_everything_after_the_separator_is_left_for_forge():
+def test_everything_after_the_separator_is_left_for_forge(a_script):
     # Including things that look like the runner's own flags: past `--` they are forge's.
     invocation = run_script.parse_arguments(
-        ["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--", "--sig", "run()", "--local"]
+        [THING, "--salt", "s", "--network", "mainnet", "--", "--sig", "run()", "--local", "-vv"]
     )
-    assert invocation.passthrough == ("--sig", "run()", "--local")
-    assert invocation.local is False
+    assert invocation.passthrough == ("--sig", "run()", "--local", "-vv")
+    assert (invocation.local, invocation.verbosity) == (False, 0)
 
 
-def test_the_runner_s_own_flags_are_read_wherever_they_appear():
-    # The script name is positional, so a flag after it must still be the runner's — argparse's
+def test_the_runner_s_own_flags_are_read_wherever_they_appear(a_script):
+    # The script is positional, so a flag after it must still be the runner's — argparse's
     # REMAINDER would have swallowed these, which is why `--` is split off before it runs.
     invocation = run_script.parse_arguments(
-        ["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet", "--broadcast", "--account", "deployer"]
+        [THING, "--salt", "s", "--network", "mainnet", "--broadcast", "-v", "--account", "deployer", "-v"]
     )
-    assert invocation.broadcast is True
+    assert (invocation.broadcast, invocation.verbosity) == (True, 2)
 
 
 # ── main: the order things happen in ──────────────────────────────────────────────────────────────
@@ -549,7 +566,7 @@ def project(tmp_path, monkeypatch):
 
 
 def _invoke(*arguments):
-    return run_script.main(["Deploy_Thing_mainnet", *arguments])
+    return run_script.main([THING, *arguments])
 
 
 def _state_files(tmp_path):
@@ -777,10 +794,12 @@ def test_an_unreachable_rpc_stops_before_forge_runs(project, monkeypatch):
     assert not any(command[0] == "forge" for command in project.calls)
 
 
-def test_a_script_that_does_not_exist_stops_before_any_process_starts(project):
-    with pytest.raises(log.Failure) as raised:
-        run_script.main(["Deploy_Missing_mainnet", "--salt", "s", "--network", "mainnet"])
-    assert str(raised.value) == "Script not found: script/Deploy_Missing_mainnet.s.sol"
+def test_run_script_refuses_a_path_with_no_script_before_any_process_starts(project, capsys):
+    with pytest.raises(SystemExit) as raised:
+        run_script.main(["script/Deploy_Missing_mainnet.s.sol", "--salt", "s", "--network", "mainnet"])
+    assert raised.value.code == 2
+    refusal = "run-script: error: argument script: script/Deploy_Missing_mainnet.s.sol: no such file"
+    assert refusal in capsys.readouterr().err.splitlines()
     assert project.calls == []
 
 
@@ -789,7 +808,7 @@ def test_running_outside_a_project_root_is_refused(tmp_path, monkeypatch):
     # compose a command that is wrong rather than one that fails.
     monkeypatch.chdir(tmp_path)
     with pytest.raises(log.Failure) as raised:
-        run_script.main(["Deploy_Thing_mainnet", "--salt", "s", "--network", "mainnet"])
+        run_script.main([THING, "--salt", "s", "--network", "mainnet"])
     assert str(raised.value) == "Run from project root"
 
 
@@ -1010,7 +1029,7 @@ def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_s
 ):
     # Two batches, saved in an order their names do not sort in. An earlier run's batch of the same script and another
     # script's are in the folder too, and are not named. Each command is bao-base's run-batch, by its path from here,
-    # for the run's network on the node.
+    # with the run's salt, for the run's network on the node.
     folder = tmp_path / "deployments" / "local" / "mainnet" / "batch"
     folder.mkdir(parents=True)
     (folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json").write_text("{}")
@@ -1028,6 +1047,8 @@ def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_s
         assert arguments == [
             "run-batch",
             f"deployments/local/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_{batch}@harbor_multisig.json",
+            "--salt",
+            "harbor_v1",
             "--network",
             "mainnet",
             "--local",

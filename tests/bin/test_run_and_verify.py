@@ -6,19 +6,20 @@ batch_execution, replaced here by what each test says the node holds. A command 
 writes it, replaced here by `$` and its arguments."""
 
 import itertools
-import json
 from pathlib import Path
 
 import pytest
 
 from bao_base import forge_test_runs, log, run_and_verify, script_deploy
 
-SCRIPT = "EmptyMarkets_SILVER_mainnet"
+# The script's contract, and the script by its path, as the command is given it
+NAME = "EmptyMarkets_SILVER_mainnet"
+SCRIPT = f"script/{NAME}.s.sol"
 FIRST, SECOND = (
-    Path(f"deployments/local/mainnet/batch/{SCRIPT}_2026-12-04T00:00:00Z_{suffix}@harbor_multisig.json")
+    Path(f"deployments/local/mainnet/batch/{NAME}_2026-12-04T00:00:00Z_{suffix}@harbor_multisig.json")
     for suffix in ("SILVER", "GOLD")
 )
-RECORD = Path(f"broadcast/{SCRIPT}.s.sol/1/run-1796378430000.json")
+RECORD = Path(f"broadcast/{NAME}.s.sol/1/run-1796378430000.json")
 # The transaction the record names
 SENT = ["0x" + "aa" * 32]
 OPTIONS = [SCRIPT, "--salt", "harbor_v1", "--network", "mainnet"]
@@ -38,6 +39,14 @@ LANDS = object()
 
 # What a check that passes answers
 PASSES = forge_test_runs.Verified(0, [])
+
+
+@pytest.fixture(autouse=True)
+def _a_project(tmp_path, monkeypatch):
+    """Each test runs in a project holding the script `SCRIPT`."""
+    (tmp_path / "script").mkdir()
+    (tmp_path / SCRIPT).write_text("")
+    monkeypatch.chdir(tmp_path)
 
 
 class _Steps:
@@ -75,7 +84,7 @@ class _Steps:
         monkeypatch.setattr(run_and_verify.run_batch, "execute", self.execute)
         monkeypatch.setattr(run_and_verify.forge_test_runs, "verify_batch", self.verify_batch)
         monkeypatch.setattr(run_and_verify.script_deploy, "deployed", self.deployed)
-        monkeypatch.setattr(run_and_verify, "_executed", self.executed)
+        monkeypatch.setattr(run_and_verify.batch_execution, "first_execution", self.executed)
         monkeypatch.setattr(run_and_verify.batch_execution, "head", lambda node: DEPLOYED)
         monkeypatch.setattr(run_and_verify.bao_base_run, "typed", lambda arguments: "$ " + " ".join(arguments))
 
@@ -87,6 +96,8 @@ class _Steps:
         return self.saved
 
     def deployed(self, script, network, local):
+        # forge's records of a script name it by its contract
+        assert script == NAME
         return (self.landed if self.ran else self.found), DEPLOY_HOW
 
     def verify_script(self, argv):
@@ -115,7 +126,18 @@ def _deploy_check(block):
 
 
 def _check(file, block):
-    return ("verify-batch", str(file), "--network", "mainnet", "--local", "--block", str(block), "-vv")
+    return (
+        "verify-batch",
+        str(file),
+        "--salt",
+        "harbor_v1",
+        "--network",
+        "mainnet",
+        "--local",
+        "--block",
+        str(block),
+        "-vv",
+    )
 
 
 def _summary(printed, where="the local node"):
@@ -126,14 +148,15 @@ def _summary(printed, where="the local node"):
     return [line[6:] for line in itertools.takewhile(lambda line: line.startswith(" " * 6), lines[start + 1 :])]
 
 
-# On a node that holds neither: the deploy, broadcast; its check at the block it left the node at, the forge arguments
-# after; the batch it saved, executed as owner() of its first target; the batch's check at the block it landed in.
+# On a node that holds neither: the deploy, broadcast, forge's verbosity after; its check at the block it left the node
+# at, forge's verbosity after; the batch it saved, executed as owner() of its first target; the batch's check at the
+# block it landed in.
 def test_runs_the_four_steps_in_order_handing_each_what_the_last_produced(monkeypatch):
     steps = _Steps(monkeypatch, saved=[FIRST], blocks=[DEPLOYED + 1])
 
     assert run_and_verify.main(LOCAL) == 0
     assert steps.steps() == [
-        ("run-script", *OPTIONS, "--local", "--broadcast"),
+        ("run-script", *OPTIONS, "--local", "--broadcast", "-vv"),
         _deploy_check(DEPLOYED),
         ("run-batch", str(FIRST), "mainnet", None),
         _check(FIRST, DEPLOYED + 1),
@@ -206,7 +229,7 @@ def test_each_step_is_a_section_naming_its_command_whether_it_ran_and_how_that_i
 
     expected = [
         f"INFO  run-script {SCRIPT}",
-        f"      Command: $ run-script {' '.join(OPTIONS)} --local --broadcast",
+        f"      Command: $ run-script {' '.join(OPTIONS)} --local --broadcast -vv",
         "      Skipped: the local node holds this deploy already.",
         f"      How it knows: {DEPLOY_HOW}",
         "      The batches that run saved, in order:",
@@ -218,16 +241,16 @@ def test_each_step_is_a_section_naming_its_command_whether_it_ran_and_how_that_i
         "      It reads block 80, the deploy's block.",
         "INFO  Result: passed",
         f"INFO  run-batch {FIRST}",
-        f"      Command: $ run-batch {FIRST} --network mainnet --local",
+        f"      Command: $ run-batch {FIRST} --salt harbor_v1 --network mainnet --local",
         "      Skipped: the local node holds this batch already.",
         f"      How it knows: {BATCH_HOW}",
         f"INFO  verify-batch {FIRST} --block 84",
-        f"      Command: $ verify-batch {FIRST} --network mainnet --local --block 84 -vv",
+        f"      Command: $ verify-batch {FIRST} --salt harbor_v1 --network mainnet --local --block 84 -vv",
         f"      {ALWAYS}",
         "      It reads block 84, the batch's block.",
         "INFO  Result: passed",
         f"INFO  run-batch {SECOND}",
-        f"      Command: $ run-batch {SECOND} --network mainnet --local",
+        f"      Command: $ run-batch {SECOND} --salt harbor_v1 --network mainnet --local",
         "      Run: the local node does not hold this batch.",
         f"      How it knows: {BATCH_HOW}",
         "INFO  Result: landed in block 85",
@@ -243,7 +266,7 @@ def test_a_deploy_run_says_why_and_ends_with_its_result(monkeypatch, capsys):
 
     expected = [
         f"INFO  run-script {SCRIPT}",
-        f"      Command: $ run-script {' '.join(OPTIONS)} --local --broadcast",
+        f"      Command: $ run-script {' '.join(OPTIONS)} --local --broadcast -vv",
         "      Run: the local node does not hold this deploy.",
         f"      How it knows: {DEPLOY_HOW}",
         f"INFO  Result: deployed, its last transaction in block {DEPLOYED}; batches saved: 1",
@@ -341,7 +364,7 @@ def test_a_run_without_broadcast_is_a_dry_run_of_the_deploy_and_stops_after_it(m
     steps = _Steps(monkeypatch, saved=[FIRST], blocks=[101])
 
     assert run_and_verify.main([*OPTIONS, "--local", "-vv"]) == 0
-    assert steps.steps() == [("run-script", *OPTIONS, "--local")]
+    assert steps.steps() == [("run-script", *OPTIONS, "--local", "-vv")]
     assert _summary(capsys.readouterr().err)[0] == (
         f"⏸ run-script {SCRIPT}: a dry run, which deploys nothing, so nothing to check; batches saved for review: 1"
     )
@@ -367,12 +390,12 @@ def test_on_a_network_each_step_reads_the_network_and_no_batch_is_run(monkeypatc
 
     assert run_and_verify.main(NETWORK) == 0
     assert steps.calls == [
-        ("run-script", *OPTIONS, "--broadcast", "--account", "deployer"),
+        ("run-script", *OPTIONS, "--broadcast", "--account", "deployer", "-vv"),
         ("verify-script", *OPTIONS, "--block", "88", "-vv"),
         ("search", str(FIRST), 88, "mainnet", False),
-        ("verify-batch", str(FIRST), "--network", "mainnet", "--block", "95", "-vv"),
+        ("verify-batch", str(FIRST), "--salt", "harbor_v1", "--network", "mainnet", "--block", "95", "-vv"),
         ("search", str(SECOND), 95, "mainnet", False),
-        ("verify-batch", str(SECOND), "--network", "mainnet", "--block", "97", "-vv"),
+        ("verify-batch", str(SECOND), "--salt", "harbor_v1", "--network", "mainnet", "--block", "97", "-vv"),
     ]
     assert f"      Command: none: on mainnet the Safe's signers execute it, from {FIRST} loaded in the Safe app" in (
         capsys.readouterr().err.splitlines()
@@ -416,67 +439,19 @@ def test_a_local_run_ends_with_the_command_that_does_the_same_on_the_network(mon
     assert not any("On mainnet" in line for line in _summary(capsys.readouterr().err, "mainnet"))
 
 
-SIGNER = "0x" + "99" * 20
+# forge's arguments after `--` go to both checks, after the verbosity, and not to the deploy: after `--` run-script
+# takes the script's entry point. The command that does the same on the network carries them.
+def test_forges_arguments_after_double_dash_go_to_both_checks(monkeypatch, capsys):
+    forge = ["--", "--fuzz-seed", "3"]
+    steps = _Steps(monkeypatch, saved=[FIRST], blocks=[DEPLOYED + 1])
 
-
-def _signer_acts(monkeypatch, rises, blocks, head=100):
-    """A node whose head is `head`, whose blocks hold the transactions `blocks` maps them to (`batch` where a block makes
-    the batch's calls), and where owner() of the batch's first target is `SIGNER`, whose count of actions rises by one
-    at each of `rises`: its transaction count and its Safe nonce alike. Each count read is recorded in `asked`, by the
-    reading."""
-    asked = []
-    monkeypatch.setattr(run_and_verify.batch_execution, "head", lambda node: head)
-    monkeypatch.setattr(run_and_verify.batch_execution, "owner", lambda node, contract, block: SIGNER)
-    for reading in ("transaction_count", "safe_nonce"):
-
-        def count(node, address, block, reading=reading):
-            assert address == SIGNER
-            asked.append(reading)
-            return sum(1 for rise in rises if rise <= block)
-
-        monkeypatch.setattr(run_and_verify.batch_execution, reading, count)
-    monkeypatch.setattr(run_and_verify.batch_execution, "block_transactions", lambda node, block: blocks.get(block, []))
-    monkeypatch.setattr(
-        run_and_verify.batch_execution,
-        "execution",
-        lambda transactions, calls: ["0xe"] if transactions == ["batch"] else None,
-    )
-    return asked
-
-
-# A batch is executed in the first block after the one given, up to the node's head, that makes its calls as
-# verify-batch finds an execution. Only the blocks its signer acts in are searched, found by its count of actions: on
-# the local node its transaction count, as run-batch sends each call from it; on a network its Safe's nonce. None when
-# no such block makes the calls. How that is known names the blocks the signer acted in.
-def test_executed_is_the_first_block_the_signer_acts_in_that_makes_the_batchs_calls(tmp_path, monkeypatch):
-    file = tmp_path / f"{SCRIPT}_2026-12-04T10:00:00Z_SILVER@harbor_multisig.json"
-    file.write_text(json.dumps({"transactions": [{"to": "0x" + "11" * 20, "value": "0", "data": "0x12345678"}]}))
-
-    asked = _signer_acts(monkeypatch, [85, 92, 95], {92: ["other"], 95: ["batch"]})
-    assert run_and_verify._executed(file, 90, "local", True) == (
-        95,
-        f"block 95 makes the batch's calls: the first block after 90 that does, of those {SIGNER}'s transaction count "
-        "rises in",
-    )
-    assert set(asked) == {"transaction_count"}
-
-    asked = _signer_acts(monkeypatch, [93], {93: ["batch"]})
-    assert run_and_verify._executed(file, 90, "mainnet", False) == (
-        93,
-        f"block 93 makes the batch's calls: the first block after 90 that does, of those {SIGNER}'s Safe nonce rises in",
-    )
-    assert set(asked) == {"safe_nonce"}
-
-    _signer_acts(monkeypatch, [85], {})
-    assert run_and_verify._executed(file, 90, "local", True) == (
-        None,
-        f"no block after 90, up to the node's head at 100, makes the batch's calls; {SIGNER}'s transaction count rises "
-        "in blocks: none",
-    )
-
-    _signer_acts(monkeypatch, [92, 96], {92: ["other"], 96: ["other"]})
-    assert run_and_verify._executed(file, 90, "mainnet", False) == (
-        None,
-        f"no block after 90, up to the node's head at 100, makes the batch's calls; {SIGNER}'s Safe nonce rises in "
-        "blocks: 92, 96",
+    assert run_and_verify.main([*LOCAL, *forge]) == 0
+    assert steps.steps() == [
+        ("run-script", *OPTIONS, "--local", "--broadcast", "-vv"),
+        (*_deploy_check(DEPLOYED), *forge),
+        ("run-batch", str(FIRST), "mainnet", None),
+        (*_check(FIRST, DEPLOYED + 1), *forge),
+    ]
+    assert _summary(capsys.readouterr().err)[-1] == (
+        f"On mainnet, the same: $ run-and-verify {' '.join(OPTIONS)} --broadcast --account <name> -vv -- --fuzz-seed 3"
     )

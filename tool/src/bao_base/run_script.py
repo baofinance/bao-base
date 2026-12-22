@@ -13,9 +13,10 @@ Nothing here is specific to one repo's contracts — a repo adds its own argumen
 that delegates here (see harbor's script/deploy, which adds --peg/--collateral). That is why it lives
 in bao-base rather than in any one consumer: a second copy would drift from the first.
 
-Default entry point: run(string), the salt prefix, which is bao-base's own `Deployer.run`. The script
-reads the network from its environment. A script on a signature of its own takes it through `--`,
-which replaces the default --sig.
+The script is named by its path (`command_line`); the contract it runs is the one its file's name names. Default entry
+point: run(string), the salt prefix, which is bao-base's own `Deployer.run`. The script reads the network from its
+environment. A script on a signature of its own takes it through `--`, which replaces the default --sig. `-v`, counted,
+is forge's verbosity.
 
 On a local node the runner first refuses a local state folder that does not describe the node
 (`anvil_fork.local_state_refusal`), then prepares the node for the run: it has the node stamp each new block a slot after
@@ -52,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bao_base import anvil_fork, bao_base_run, etherscan_report, log, program, state_findings
+from bao_base import anvil_fork, bao_base_run, command_line, etherscan_report, log, program, state_findings
 from bao_base.forge_config import forge_config
 
 LOGGER = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ MAX_DESCRIPTION = 256
 class Invocation:
     """One invocation of the runner, as the command line described it."""
 
-    script_name: str
+    script_path: Path
     salt: str
     network: str
     local: bool = False
@@ -92,15 +93,16 @@ class Invocation:
     resume: bool = False
     account: str | None = None
     message: str | None = None
+    # forge's verbosity, `-v` counted
+    verbosity: int = 0
     # Everything after `--`, handed to forge verbatim. When it is non-empty the caller owns the
     # entry point and the default --sig is not applied.
     passthrough: tuple[str, ...] = ()
 
     @property
-    def script_path(self) -> Path:
-        """Where the script must live. The runner passes the same name to forge as `--tc`, so the
-        file and the contract it holds have to agree — a rename of one is a rename of both."""
-        return Path("script") / f"{self.script_name}.s.sol"
+    def script_name(self) -> str:
+        """The contract the script holds, which forge runs (`--tc`) and its records and batch files are named by."""
+        return command_line.script_name(self.script_path)
 
     @property
     def rpc_url(self) -> str:
@@ -108,45 +110,39 @@ class Invocation:
 
 
 def parse_arguments(argv: list[str]) -> Invocation:
-    """The command line, as an `Invocation`.
-
-    `--` is split off before argparse sees it: argparse's own REMAINDER handling is order-sensitive
-    and would swallow flags meant for the runner when they follow the script name."""
-    if "--" in argv:
-        split = argv.index("--")
-        argv, passthrough = argv[:split], tuple(argv[split + 1 :])
-    else:
-        passthrough = ()
+    """The command line, as an `Invocation`. A script path that names no file is refused (`command_line`)."""
+    own, passthrough = command_line.split_forge_arguments(argv)
 
     parser = argparse.ArgumentParser(
         prog="run-script",
         description="Run a Solidity script with standardised environment and forge arguments.",
         epilog=(
             "Examples:\n"
-            "  run-script Deploy_ETH_mainnet --salt harbor_v1 --network mainnet --broadcast\n"
-            "  run-script Deploy_Legacy_mainnet --salt harbor_v1 --network mainnet "
+            "  run-script script/Deploy_ETH_mainnet.s.sol --salt harbor_v1 --network mainnet --broadcast\n"
+            "  run-script script/Deploy_Legacy_mainnet.s.sol --salt harbor_v1 --network mainnet "
             "-- --sig 'run(string,bool)' harbor_v1 false"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("script_name", help="Solidity script contract name, e.g. Deploy_ETH_mainnet")
-    parser.add_argument("--network", required=True, help="Network name (mainnet, arbitrum, base)")
-    parser.add_argument("--salt", required=True, help="Salt prefix, e.g. harbor_v1")
+    parser.add_argument(
+        "script", type=command_line.script_path, help="the script's path, e.g. script/Deploy_ETH_mainnet.s.sol"
+    )
+    command_line.add_node_options(parser, salt_required=True)
     parser.add_argument("--broadcast", action="store_true", help="Broadcast transactions on-chain")
     parser.add_argument("--account", help="Foundry keystore account name (required for non-local broadcast)")
-    parser.add_argument("--local", action="store_true", help="Use a local anvil node, impersonating the sender")
     parser.add_argument("--timestamp", action="store_true", help="Timestamp the local state directory")
     parser.add_argument("--resume", action="store_true", help="Resume a previous broadcast")
     parser.add_argument("-m", "--message", help=f"Safe batch description (max {MAX_DESCRIPTION} chars)")
+    command_line.add_verbosity(parser)
 
-    parsed = parser.parse_args(argv)
+    parsed = parser.parse_args(own)
     if parsed.timestamp and not parsed.local:
         parser.error("--timestamp requires --local")
     if parsed.broadcast and not parsed.local and not parsed.account:
         parser.error("--account required: a broadcast that is not --local signs with a keystore account")
 
     return Invocation(
-        script_name=parsed.script_name,
+        script_path=parsed.script,
         salt=parsed.salt,
         network=parsed.network,
         local=parsed.local,
@@ -155,7 +151,8 @@ def parse_arguments(argv: list[str]) -> Invocation:
         resume=parsed.resume,
         account=parsed.account,
         message=parsed.message,
-        passthrough=passthrough,
+        verbosity=parsed.verbosity,
+        passthrough=tuple(passthrough),
     )
 
 
@@ -202,6 +199,7 @@ def forge_arguments(invocation: Invocation) -> list[str]:
     if invocation.resume:
         arguments.append("--resume")
 
+    arguments += command_line.verbosity_flag(invocation.verbosity)
     arguments.append("--ffi")
     return arguments
 
@@ -326,8 +324,6 @@ def main(argv: list[str]) -> list[Path]:
         raise log.Failure("Run from project root")
 
     invocation = parse_arguments(argv)
-    if not invocation.script_path.is_file():
-        raise log.Failure(f"Script not found: {invocation.script_path}")
 
     status = _git(["status", "--porcelain", "--ignore-submodules=none"])
     refusal = tree_refusal(invocation, status)
@@ -399,7 +395,7 @@ def main(argv: list[str]) -> list[Path]:
     LOGGER.info(
         "\n".join(
             [
-                f"RUN SCRIPT: {invocation.script_name}",
+                f"RUN SCRIPT: {invocation.script_path}",
                 f"Salt:       {invocation.salt}",
                 f"Network:    {invocation.network} ({invocation.rpc_url}, chainId: {chain_id})",
                 f"Broadcast:  {invocation.broadcast}",
@@ -509,7 +505,10 @@ def main(argv: list[str]) -> list[Path]:
         )
     if files and invocation.broadcast and invocation.local:
         commands = [
-            bao_base_run.typed(["run-batch", file, "--network", invocation.network, "--local"]) for file in files
+            bao_base_run.typed(
+                ["run-batch", file, "--salt", invocation.salt, "--network", invocation.network, "--local"]
+            )
+            for file in files
         ]
         LOGGER.info(
             "\n".join(["Next, on the node, as each batch's signer, in this order:", *(f"  {run}" for run in commands)])

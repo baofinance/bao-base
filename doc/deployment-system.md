@@ -113,8 +113,8 @@ The three worked flows:
 
 A script run saves its batches and executes none of them, on mainnet and on a local node alike. It ends by
 naming each, in the order saved. On mainnet the signers execute each in the Safe app. On a local node
-`run-batch <file> --network <net> --local` stands in for them, as the run's last lines print it: it sends each
-call as the batch's signer and mines the batch into one block, applied whole or not at all, as a Safe
+`run-batch <file> --salt <salt> --network <net> --local` stands in for them, as the run's last lines print it: it sends
+each call as the batch's signer and mines the batch into one block, applied whole or not at all, as a Safe
 transaction is. It prints the batch's block, its transactions, and the `verify-batch` command that checks it at
 that block. Without `--local` it sends nothing: on the network the Safe's signers execute the batch. A local run and
 run-batch each first have the node stamp each new block 12 seconds after the last (`anvil_fork.stamp_blocks_apart`):
@@ -123,16 +123,21 @@ each feed past its heartbeat.
 
 ## Checking a Deploy and a Batch
 
-`verify-script <Script> --salt <salt> --network <net> [--local] [--block <n>]` and `verify-batch <batch file> --network
-<net> [--local] --block <n>` run the checks of a deploy and of a batch, read on the node they ran on: the contracts
-named after the script, `<Script>_Deploy` and `<Script>_Batch`, wherever `script/verify/` holds them, failing when
-none ran. They name for the check, in the environment, the node, the listing of the node's state files, and the
-batch file: for verify-script the last the deploy's run saved, for verify-batch the one given. Each names the block
-checked: verify-script the one `--block` gives, the block the deploy left the node at, needed once a batch has run
-after it; without, the check reads the node's head. verify-script first finds the deploy the node holds, as
-run-and-verify finds it (`tool/src/bao_base/script_deploy.py`, below), and stops when there is none; it names the deploy's
-transactions (`transactions.tsv`, none for a deploy that sent none), which a check may replay. verify-batch first
-finds the batch's execution in block n: on a node, the block's transactions making the file's calls in order from
+`verify-script <script path> --salt <salt> --network <net> [--local] [--block <n>]` and `verify-batch <batch file>
+[--salt <salt>] --network <net> [--local] [--block <n>]` run the checks of a deploy and of a batch, read on the node
+they ran on: the contracts named after the script, `<Script>_Deploy` and `<Script>_Batch`, `<Script>` the script's
+file name without `.s.sol`, wherever `script/verify/` holds them, failing when none ran. The five commands share one
+command line (`tool/src/bao_base/command_line.py`): a script by its path; `--salt`, `--network` and `--local` on
+each, `--salt` a check of the salt a batch file names; `-v` as forge's verbosity, and forge's other arguments after
+`--`; any other argument refused before anything runs. They name for the check, in the environment, the node, the
+listing of the node's state files, and the batch file: for verify-script the last the deploy's run saved, for
+verify-batch the one given. Each names the block checked, the one `--block` gives, or else its subject's:
+verify-script the deploy's, the block of its last transaction, as a batch may have run after it; verify-batch the
+first block after the deploy's that makes the batch's calls, searched as run-and-verify searches it. verify-script
+first finds the deploy the node holds, as run-and-verify finds it (`tool/src/bao_base/script_deploy.py`, below), and
+stops when there is none; it names the deploy's transactions (`transactions.tsv`, none for a deploy that sent none),
+which a check may replay. verify-batch first finds the batch's execution in block n: on a node, the block's
+transactions making the file's calls in order from
 one sender; on a network, the Safe's `execTransaction` of them through MultiSend, or of a batch of one directly.
 It names the block; writes the `Transfer` and `RolesUpdated` logs of that execution to `transfers.tsv` and
 `role-updates.tsv`; and names their parties (`parties.tsv`) and the execution's transactions (`transactions.tsv`),
@@ -140,12 +145,14 @@ which the check replays. The listing, forge's results and the checks' readings g
 by default `tmp/verify/<check>/`.
 The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
-`run-and-verify <Script> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [<forge
-arguments>]` runs the four in one command, on the local node with `--local`: the deploy; its check at the deploy's
-block; then each batch the deploy saved, in order, and its check at the block it landed in. On the local node run-batch
+`run-and-verify <script path> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [-v...]
+[-- <forge arguments>]` runs the four in one command, on the local node with `--local`: the deploy; its check at the
+deploy's block; then each batch the deploy saved, in order, and its check at the block it landed in. On the local node
+run-batch
 executes each batch; on a network the Safe's signers do, so the command stops at the first batch the network does not
 hold, naming the command to run again once they have. Nothing is sent without `--broadcast`: the deploy is a dry run,
-and the command stops after it. The forge arguments go to both checks. Each step's section opens with the command that
+and the command stops after it. `-v` goes to the deploy and both checks; forge's arguments after `--` go to both
+checks, as after `--` run-script takes the script's entry point. Each step's section opens with the command that
 does it alone. A failed deploy or batch stops it; a failed check does not, so one run leaves both received files to
 review. It ends with each step's result, and fails when any step did; a local run ends with the command that does the
 same on the network. What the node holds already is not run again, read from the node: the deploy, when it holds a
