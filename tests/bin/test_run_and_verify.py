@@ -351,6 +351,27 @@ def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
     ]
 
 
+# A check that waits for the reviewer's approval of its received file, on the local node, is no failure: its result is
+# marked waiting, the move that approves the file under it, and the run passes.
+def test_a_check_waiting_for_approval_is_marked_waiting_and_the_run_passes(monkeypatch, capsys):
+    approve = "approve, once reviewed: mv a.received.toml a.approved.toml"
+    _Steps(
+        monkeypatch,
+        saved=[FIRST],
+        blocks=[101],
+        batch_checks=[forge_test_runs.Verified(0, [approve], waiting=True)],
+    )
+
+    assert run_and_verify.main(LOCAL) == 0
+    on_the_node = "--salt harbor_v1 --network mainnet --local"
+    printed = capsys.readouterr().err
+    assert "INFO  Result: received file written, waiting for your approval" in printed.splitlines()
+    assert _summary(printed)[3:5] == [
+        f"⏸ $ verify-batch {FIRST} {on_the_node} --block 101 -vv: received file written, waiting for your approval",
+        f"  {approve}",
+    ]
+
+
 # A run without its script, its salt or its network is refused before any step, naming what is missing.
 def test_refuses_without_its_salt_or_network(monkeypatch, capsys):
     steps = _Steps(monkeypatch, saved=[FIRST], blocks=[101])

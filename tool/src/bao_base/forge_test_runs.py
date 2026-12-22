@@ -138,8 +138,11 @@ report would be partial.
   names. Its files go in --out <folder>, by default tmp/verify/ and the check's name: forge writes each
   test's result there (results.json), and a failure the provider caused is re-run once, as the test run's are.
   Each failure a step acts on is printed with it: a check contract to write, the move that approves a received file,
-  the diff tool's review of a received file and its approved file, or an approved file to fix. The run returns the
-  steps with its exit status (`Verified`), for run-and-verify's summary.
+  the diff tool's review of a received file and its approved file, or an approved file to fix. A received file with
+  no approved file is no failure on the local node, where a check's first file is approved: it waits for approval,
+  printed with the move that approves it. On a network it fails, as the network's check compares with the file
+  approved on the local node. The run returns the steps with its exit status and whether a received file waits
+  (`Verified`), for run-and-verify's summary.
 """
 
 from __future__ import annotations
@@ -213,11 +216,13 @@ ETHER_FIELDS = "from, to, amount in wei"
 
 @dataclass(frozen=True)
 class Verified:
-    """What a check's run ends with: its exit status, and the step that acts on each failure that has one, a line each,
-    in the order found, as printed beside the failure."""
+    """What a check's run ends with: its exit status; the step that acts on each failure that has one, or on a received
+    file that waits for approval, a line each, in the order found, as printed beside it; and whether a received file
+    waits for approval, which on the local node is no failure."""
 
     status: int
     next_steps: list[str]
+    waiting: bool = False
 
 
 def verbosity(environ: Mapping[str, str], quiet: str) -> str:
@@ -475,12 +480,14 @@ def _verify(
     state_files: Sequence[Path],
     arguments: Sequence[str],
     execution: Mapping[str, tuple[Path, str]],
+    local: bool,
 ) -> Verified:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
     files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
     each check folder forge wrote, its changes and the lines of `execution` (each kind's section word to its file, as
-    forge leaves it, and what its fields hold). The run's exit status, a failure when no test ran or a check folder is
-    not as approved, with the step that acts on each: the contract to write, or the approval's (`_approve`)."""
+    forge leaves it, and what its fields hold), on the local node when `local`. The run's exit status, a failure when no
+    test ran or a check folder is not as approved, with the step that acts on each: the contract to write, or the
+    approval's (`_approve`), which also says whether a received file waits for approval."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -497,7 +504,7 @@ def _verify(
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
     _sort_readings(checks)
     named = deployment_snap.state_names(states)
-    approval = _approve(contract, folder, results, execution, named) if checks.is_dir() else Verified(0, [])
+    approval = _approve(contract, folder, results, execution, named, local) if checks.is_dir() else Verified(0, [])
     if status != 0:
         return Verified(status, approval.next_steps)
     if _tests_ran(results) == 0:
@@ -513,9 +520,12 @@ def _approve(
     results: Path,
     execution: Mapping[str, tuple[Path, str]],
     named: Mapping[str, str],
+    local: bool,
 ) -> Verified:
     """Compare each check folder in `folder`/checks with its approved file, `<contract>.<check>.approved.toml` beside
-    the check's source (which forge's `results` name), a folder with none failing until a reviewer approves: the changes
+    the check's source (which forge's `results` name), a folder with none waiting for a reviewer's approval on the local
+    node (`local`), where a check's first file is approved, and failing on a network, whose check compares with the file
+    approved on the local node: the changes
     from the folder's before state to its after state, and the lines of each of `execution`'s files in a section of
     their own, named by the kind and opened by what its fields hold. Every
     address is named as the approved file names it, or proposed a name: an implementation's by the proxies the check
@@ -526,7 +536,7 @@ def _approve(
     are listed in the folder's `ruled.tsv`. A folder not as
     approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
     file has a problem, with the step that acts on each, printed beside it: the move that approves the received file,
-    the diff tool's review of the two, or the approved file to fix."""
+    the diff tool's review of the two, or the approved file to fix; and whether a received file waits for approval."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
     suites = [key for key in ran if key.endswith(f":{contract}")]
     if not suites:
@@ -541,6 +551,7 @@ def _approve(
     views = check_approval.build_views(Path(VERIFY_BUILD))
     status = 0
     steps: list[str] = []
+    waiting = False
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
         written = ("before.tsv", "after.tsv", "after-block.tsv", "names.tsv", "implementations.tsv")
         missing = [name for name in written if not (check / name).is_file()]
@@ -576,16 +587,15 @@ def _approve(
             continue
         except check_approval.NoApprovedFile as unapproved:
             steps.append(f"approve, once reviewed: mv {unapproved.received} {approved}")
-            LOGGER.error(
-                "\n".join(
-                    [
-                        f"{check}: no approved file {approved}; this run's is {unapproved.received}",
-                        *unapproved.diff.splitlines(),
-                        steps[-1],
-                    ]
+            found = f"{check}: no approved file {approved}; this run's is {unapproved.received}"
+            if local:
+                waiting = True
+                LOGGER.info(
+                    "\n".join([f"{found}, waiting for your approval", *unapproved.diff.splitlines(), steps[-1]])
                 )
-            )
-            status = 1
+            else:
+                LOGGER.error("\n".join([found, *unapproved.diff.splitlines(), steps[-1]]))
+                status = 1
         except check_approval.NotApproved as differs:
             # the reviewer's own diff tool, as git is set to open it, on the files themselves
             steps.append(f"review: git difftool --no-index --no-prompt {differs.received} {approved}")
@@ -602,7 +612,7 @@ def _approve(
         else:
             LOGGER.info(f"approved:   {approved}")
         LOGGER.info(f"ruled:      {ruled}")
-    return Verified(status, steps)
+    return Verified(status, steps, waiting)
 
 
 def verify_script(argv: Sequence[str]) -> Verified:
@@ -651,7 +661,8 @@ def verify_script(argv: Sequence[str]) -> Verified:
         LOGGER.info(f"batch file: {found.saved[-1]}")
     else:
         LOGGER.info("batch file: none: the deploy's run saved none")
-    return _verify(contract, environ, folder, state_files, [*command_line.verbosity_flag(given.verbosity), *forge], {})
+    forge_arguments = [*command_line.verbosity_flag(given.verbosity), *forge]
+    return _verify(contract, environ, folder, state_files, forge_arguments, {}, given.local)
 
 
 def verify_batch(argv: Sequence[str]) -> Verified:
@@ -749,7 +760,7 @@ def verify_batch(argv: Sequence[str]) -> Verified:
         "ether": (ether, ETHER_FIELDS),
     }
     forge_arguments = [*command_line.verbosity_flag(given.verbosity), *forge]
-    return _verify(contract, environ, folder, state_files, forge_arguments, execution)
+    return _verify(contract, environ, folder, state_files, forge_arguments, execution, given.local)
 
 
 @log.entry_point

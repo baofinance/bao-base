@@ -226,8 +226,10 @@ the listing names. It fits a deploy of implementations only. The code check read
   that is not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted,
   with how its entry is written. A difference fails the command, prints the unified diff, and leaves
   `<Check>.<folder>.received.toml` beside the approved file for the reviewer's diff tool; git ignores it, which
-  `yarn doctor` checks. With no approved file the command fails, even when the check read no change, and leaves the
-  received file to approve by moving it to the approved file's name: nothing writes an approved file. Its `rules`
+  `yarn doctor` checks. With no approved file the command leaves the received file, even when the check read no
+  change, to approve by moving it to the approved file's name: nothing writes an approved file. On the local node,
+  where a check's first file is approved, the check then waits for that approval and does not fail; on a network it
+  fails, as the network's check compares with the file approved on the local node. Its `rules`
   section then proposes a rule, marked `# proposed`, for each set of two or more changes that differ only in a part of
   the contract's name (the market in `BTC::fxUSD::minter`) or in an address the reading names, as a rule written by
   hand: each field escaped only where re treats a character as special, the varying text `.*`, and where it occurs

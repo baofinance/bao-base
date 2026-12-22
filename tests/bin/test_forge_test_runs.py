@@ -1242,16 +1242,18 @@ def test_verify_fails_on_a_check_folder_without_a_file_its_check_writes(tmp_path
     assert f"gold: no {written}, which a check writes\n" in seen["stderr"], seen["stderr"]
 
 
-# With no approved file beside the check's source, verify fails, leaving the received text beside where it goes: the
-# changes from the check folder's before state to its after state, the block's time as its placeholder. It writes no
-# approved file, and names the move that approves the received text in place of a diff tool's review.
-def test_verify_fails_without_an_approved_file_naming_the_move_that_approves_it(tmp_path):
+# On the local node, where a check's first file is approved, a check folder with no approved file beside the check's
+# source is no failure: it waits for the reviewer's approval. verify passes, leaving the received text beside where it
+# goes: the changes from the check folder's before state to its after state, the block's time as its placeholder. It
+# writes no approved file, and prints, as information and not as an error, the received text and the move that
+# approves it, in place of a diff tool's review.
+def test_verify_on_the_local_node_waits_for_approval_without_an_approved_file(tmp_path):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=_GOLD_READINGS)
 
     approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
     received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
-    assert seen["status"] == 1
+    assert seen["status"] == 0, seen["stderr"]
     assert not approved.exists()
     assert received.read_text() == (
         f"{_NAMES_LINE}\n]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n  ['GOLD::pool', 'count()', '5', '7'],\n"
@@ -1259,14 +1261,40 @@ def test_verify_fails_without_an_approved_file_naming_the_move_that_approves_it(
     )
     lines = seen["stderr"].splitlines()
     shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
+    check = f"tmp/verify/{_SCRIPT}_Deploy/checks/gold"
+    waits = f"INFO  {check}: no approved file {shown[1]}; this run's is {shown[0]}, waiting for your approval"
+    assert waits in lines, seen["stderr"]
     assert "      +  ['GOLD::pool', 'count()', '5', '7']," in lines, seen["stderr"]
     assert f"      approve, once reviewed: mv {shown[0]} {shown[1]}" in lines, seen["stderr"]
     assert not [line for line in lines if "difftool" in line], seen["stderr"]
+    assert not [line for line in lines if line.startswith("ERROR")], seen["stderr"]
+
+
+# On a network a check folder with no approved file fails: the network's check compares with the file approved on the
+# local node, so none there means the check was not run on the local node first. The received text is left as on the
+# local node, and the error names the move that approves it.
+def test_verify_on_a_network_fails_without_an_approved_file(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    on_the_network = ["--salt", "harbor_v1", "--network", "mainnet"]
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *on_the_network], readings=_GOLD_READINGS)
+
+    approved = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
+    assert seen["status"] == 1, seen["stderr"]
+    assert not approved.exists()
+    assert received.is_file()
+    lines = seen["stderr"].splitlines()
+    shown = [str(path.relative_to(seen["work"])) for path in (received, approved)]
+    check = f"tmp/verify/{_SCRIPT}_Deploy/checks/gold"
+    assert f"      {check}: no approved file {shown[1]}; this run's is {shown[0]}" in lines, seen["stderr"]
+    assert f"      approve, once reviewed: mv {shown[0]} {shown[1]}" in lines, seen["stderr"]
+    assert [line for line in lines if line.startswith("ERROR")], seen["stderr"]
 
 
 # Each check folder not as approved gives verify's caller the step that acts on it, as printed beside it: with no
-# approved file, the move that approves the received file once reviewed; with one that holds other changes, the diff
-# tool's review of the two; with one refused, the approved file to fix. A run that passes gives none.
+# approved file, on the local node, the move that approves the received file once reviewed, the run passing and
+# waiting for it; with one that holds other changes, the diff tool's review of the two; with one refused, the approved
+# file to fix. A run that passes gives none.
 def test_verify_gives_its_caller_the_step_that_acts_on_each_check_not_as_approved(tmp_path, monkeypatch):
     held = {
         "none": None,
@@ -1294,7 +1322,7 @@ def test_verify_gives_its_caller_the_step_that_acts_on_each_check_not_as_approve
         verified[case] = run["verified"]
 
     assert verified == {
-        "none": forge_test_runs.Verified(1, [f"approve, once reviewed: mv {received} {approved}"]),
+        "none": forge_test_runs.Verified(0, [f"approve, once reviewed: mv {received} {approved}"], waiting=True),
         "other": forge_test_runs.Verified(1, [f"review: git difftool --no-index --no-prompt {received} {approved}"]),
         "refused": forge_test_runs.Verified(1, [f"fix: {approved}"]),
         "same": forge_test_runs.Verified(0, []),

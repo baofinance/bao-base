@@ -35,7 +35,9 @@ it; a local run's ends with the command that does the same on the network.
 
 A step that changes the node stops the run when it fails, as what follows needs it: the deploy, a deploy the node does
 not hold after its run, or a batch of which nothing is applied. A check that fails does not: the batch still runs and
-its check writes its received file, so one run leaves every file to review. The exit status fails when any step did.
+its check writes its received file, so one run leaves every file to review. A check whose received file has no
+approved file to compare with, on the local node, waits for approval and is no failure (`forge_test_runs`). The exit
+status fails when any step did.
 """
 
 from __future__ import annotations
@@ -78,12 +80,18 @@ def _result(summary: list[str], title: str, mark: str, result: str) -> None:
 
 
 def _checked(summary: list[str], title: str, verified: forge_test_runs.Verified) -> bool:
-    """A check's result, from its run, said and added to `summary`, each step that acts on a failure under it:
-    whether it failed."""
-    passed = verified.status == 0
-    _result(summary, title, PASSED if passed else FAILED, "passed" if passed else "failed, as printed above")
+    """A check's result, from its run, said and added to `summary`, each step that acts on a failure, or on a received
+    file that waits for approval, under it: whether it failed."""
+    failed = verified.status != 0
+    if failed:
+        mark, result = FAILED, "failed, as printed above"
+    elif verified.waiting:
+        mark, result = WAITING, "received file written, waiting for your approval"
+    else:
+        mark, result = PASSED, "passed"
+    _result(summary, title, mark, result)
     summary.extend(f"  {step}" for step in verified.next_steps)
-    return not passed
+    return failed
 
 
 def _end(script: str, where: str, lines: list[str], failed: bool) -> int:
