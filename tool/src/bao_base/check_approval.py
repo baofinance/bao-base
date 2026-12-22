@@ -437,10 +437,11 @@ def render(
     number of changes it took, which `ruled` lists. With `propose_rules`, a rule is proposed after the approved ones,
     noted `# proposed`, for each set of two or more changes no approved rule takes that the same patterns describe
     (`_described`) where one thing varies: a part of the contract's name; or the name of an address the reading as read
-    holds. The set of the most changes is proposed first, then by its first change;
-    a change goes to the first set proposed that holds it. The approved and the proposed rules take the changes in one
-    pass. Each kind of execution line follows in a section of its own. Each section's opening line is followed by what
-    its entries' fields hold (`FIELDS`, an execution kind's its own), whatever note the approved file holds after it."""
+    holds. The set of the most changes is considered first, then by its first change; its rule is proposed while its
+    patterns match two or more changes that no rule proposed before it matches, the changes it will take. The approved
+    and the proposed rules take the changes in one pass. Each kind of execution line follows in a section of its own.
+    Each section's opening line is followed by what its entries' fields hold (`FIELDS`, an execution kind's its own),
+    whatever note the approved file holds after it."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
 
@@ -505,11 +506,15 @@ def render(
         for key, before, after in changes
     ]
 
+    def matching(rule: Sequence[str]) -> re.Pattern[str]:
+        """The regular expression of `rule`'s patterns, matching a change's fields joined by line breaks. A field holds
+        no line break, each reading being a line, so each pattern matches its field alone, `^` and `$` its ends."""
+        return re.compile("\n".join(f"(?:{pattern})" for pattern in rule), re.MULTILINE)
+
     def taking(rules: Sequence[Sequence[str]]) -> tuple[list[list[tuple[str, ...]]], list[tuple[str, tuple[str, ...]]]]:
-        """The changes each of `rules` takes, a change going to the first whose patterns match its fields; and the
-        changes none takes, each its key and its fields. A field holds no line break, each reading being a line, so
-        each pattern matches its field alone, `^` and `$` its ends."""
-        matchers = [re.compile("\n".join(f"(?:{pattern})" for pattern in rule), re.MULTILINE) for rule in rules]
+        """The changes each of `rules` takes, a change going to the first whose patterns match its fields
+        (`matching`); and the changes none takes, each its key and its fields."""
+        matchers = [matching(rule) for rule in rules]
         taken: list[list[tuple[str, ...]]] = [[] for _ in rules]
         kept: list[tuple[str, tuple[str, ...]]] = []
         for key, fields in written:
@@ -524,16 +529,22 @@ def render(
     approved_rules = [line.entries[0] for line in approved_lines if line.section == "rules" and line.entries]
     proposed: list[tuple[str, ...]] = []
     if propose_rules:
+        unruled = taking([rule[:-1] for rule in approved_rules])[1]
         groups: dict[tuple[str, ...], list[int]] = {}
-        for index, (key, fields) in enumerate(taking([rule[:-1] for rule in approved_rules])[1]):
+        for index, (key, fields) in enumerate(unruled):
             parts = fields[0].split("::")
             varying = [part for part in parts if len(parts) > 1]
             varying += [name_of[address.lower()] for address in ADDRESS.findall(key.split("\t", 1)[1])]
             for patterns in dict.fromkeys(_described(fields, text) for text in varying):
                 groups.setdefault(patterns, []).append(index)
         grouped: set[int] = set()
-        for patterns, members in sorted(groups.items(), key=lambda group: (-len(group[1]), group[1][0])):
-            free = [member for member in members if member not in grouped]
+        for patterns, _ in sorted(groups.items(), key=lambda group: (-len(group[1]), group[1][0])):
+            matcher = matching(patterns)
+            free = [
+                index
+                for index, (_, fields) in enumerate(unruled)
+                if index not in grouped and matcher.fullmatch("\n".join(fields))
+            ]
             if len(free) >= 2:
                 proposed.append(patterns)
                 grouped.update(free)

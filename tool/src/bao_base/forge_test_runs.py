@@ -177,6 +177,9 @@ _TEST_RESULTS = "tmp/forge-test-results.json"
 GAS_BUILD = "out/_gas"
 # the build the checks of a deploy and a batch run from, its errors the ones a revert is named by
 VERIFY_BUILD = "out/_verify"
+# the most memory a check's EVM execution may take, 1 GiB, past forge's 128 MiB: a check holds its readings of both
+# points until it ends, which grow with the contracts it reads
+VERIFY_MEMORY_LIMIT = str(1 << 30)
 
 _LIFTED = [
     "--gas-limit",
@@ -240,6 +243,8 @@ def command(run: str, environ: Mapping[str, str], arguments: Sequence[str], resu
             f"cache/_{run}",
             "--compute-units-per-second",
             "50",
+            "--memory-limit",
+            VERIFY_MEMORY_LIMIT,
             "--json-file",
             results,
         ]
@@ -537,10 +542,10 @@ def _approve(
     status = 0
     steps: list[str] = []
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
-        written = ("after-block.tsv", "names.tsv", "implementations.tsv")
+        written = ("before.tsv", "after.tsv", "after-block.tsv", "names.tsv", "implementations.tsv")
         missing = [name for name in written if not (check / name).is_file()]
         if missing:
-            LOGGER.error(f"{check}: no {' or '.join(missing)}, which a check writes beside its readings")
+            LOGGER.error(f"{check}: no {' or '.join(missing)}, which a check writes")
             status = 1
             continue
         number, time = (check / "after-block.tsv").read_text().split()

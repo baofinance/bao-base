@@ -1077,6 +1077,26 @@ def test_a_change_two_proposals_describe_goes_to_the_larger():
     assert _section(text, "state") == [_entry("P::b::pool", "balanceOf(address(3c3c))", "5", "0")]
 
 
+# A change an earlier proposed rule's patterns match is that rule's, though its set did not hold it: each pool's rule,
+# `balanceOf\(.*\)`, takes the pool's read of its own balance too, so the set those reads make, `(.*)` and
+# `balanceOf\(\1\)`, is left no change, and no rule is proposed for it.
+def test_no_rule_is_proposed_for_changes_an_earlier_proposed_rule_takes():
+    pools = {MINTER: "P::a::pool", OTHER: "P::b::pool"}
+    names = "".join(f"{_entry(pool, address)}\n" for address, pool in pools.items())
+    held = [f"{pool}\tbalanceOf({holder})" for pool in pools for holder in (HOLDER, KEEPER, NEAR_HOLDER, pool)]
+    text = check_approval.render(
+        _readings([f"{line}\t5" for line in held], [f"{line}\t0" for line in held]),
+        approved=f"names = [\n{names}]\n\nrules = [\n]\n\nstate = [\n]\n",
+        propose_rules=True,
+    ).text
+
+    assert _section(text, "rules") == [
+        _rule("P::a::pool", r"balanceOf\(.*\)", "5", "0", 4) + " # proposed",
+        _rule("P::b::pool", r"balanceOf\(.*\)", "5", "0", 4) + " # proposed",
+    ]
+    assert _section(text, "state") == []
+
+
 # A change to a value the config names gets that name as a note, unless the approved file holds a note for it; values
 # that many settings share (0, 1, true, false, 1e18) get none.
 def test_a_changed_line_whose_value_the_config_names_gets_that_note():

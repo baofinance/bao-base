@@ -693,15 +693,16 @@ def _verify_run(
 _ON_THE_NODE = ["--salt", "harbor_v1", "--network", "mainnet", "--local"]
 
 
-def test_a_verify_run_has_its_own_build_and_paces_its_requests():
+def test_a_verify_run_has_its_own_build_paces_its_requests_and_raises_the_memory_limit():
     # its own build: forge's cache starts afresh when the test directory differs, so a shared one would recompile
-    # every file on each switch; requests are paced for a provider that refuses a burst; the tests under script/ are
-    # left in, as the checks are there
+    # every file on each switch; requests are paced for a provider that refuses a burst; a check's memory may reach
+    # 1 GiB, past forge's 128 MiB; the tests under script/ are left in, as the checks are there
     results = f"tmp/verify/{_SCRIPT}_Deploy/results.json"
     assert forge_test_runs.command("verify", {}, ["--match-contract", "X"], results=results) == [
         "forge", "test", "-v", "--gas-limit", "18446744073709551615", "--disable-block-gas-limit",
         "--no-dynamic-test-linking", "--deny", "never", "--out", "out/_verify", "--cache-path", "cache/_verify",
-        "--compute-units-per-second", "50", "--json-file", results, "--match-contract", "X",
+        "--compute-units-per-second", "50", "--memory-limit", "1073741824", "--json-file", results,
+        "--match-contract", "X",
     ]  # fmt: skip
 
 
@@ -1229,15 +1230,16 @@ def test_verify_writes_a_views_struct_answer_by_the_checks_build(tmp_path):
     assert "  ['GOLD::pool', 'terms().amount', '(absent)', '5']," in received.read_text().splitlines(), seen["stderr"]
 
 
-# A check folder without either file of names its check writes fails the command, naming the file.
-@pytest.mark.parametrize("names", ["names.tsv", "implementations.tsv"])
-def test_verify_fails_on_a_check_folder_without_its_names(tmp_path, names):
+# A check folder without a file its check writes, as a check that failed part way leaves it, fails the command, naming
+# the file.
+@pytest.mark.parametrize("written", ["before.tsv", "after.tsv", "after-block.tsv", "names.tsv", "implementations.tsv"])
+def test_verify_fails_on_a_check_folder_without_a_file_its_check_writes(tmp_path, written):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
-    readings = {name: lines for name, lines in _GOLD_READINGS.items() if name != names}
+    readings = {name: lines for name, lines in _GOLD_READINGS.items() if name != written}
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
     assert seen["status"] == 1
-    assert f"gold: no {names}, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
+    assert f"gold: no {written}, which a check writes\n" in seen["stderr"], seen["stderr"]
 
 
 # With no approved file beside the check's source, verify fails, leaving the received text beside where it goes: the
