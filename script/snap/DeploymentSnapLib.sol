@@ -17,6 +17,8 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 ///   the proxies read, then each extra one not among them, then each address a view with no argument returns.
 /// - each storage value of the type at a fixed slot, labelled by its field, and each value of a mapping keyed by an
 ///   address, at each known address.
+/// - each slot a check gives as written that no field or entry names: by the values of an array's element it holds,
+///   or as its word, labelled by the view that reads it alone (`slot of <view>`) or by itself (`slot <slot>`).
 /// A type the build lacks (a pauser no longer in the source) has no view and no layout in the listing: its proxy is
 /// read for its account facts and its implementation only.
 /// A value is decoded by its kind: an address checksummed, a bool, a number in decimal, fixed bytes in hex, a string
@@ -34,6 +36,11 @@ library DeploymentSnapLib {
     uint256 internal constant VIEW_GAS = 30_000_000;
 
     string private constant NOT_ITS_OUTPUTS = " (not its declared outputs)";
+
+    /// The elements a dynamic array is taken to hold at most: a slot within that many elements past the hash of the
+    /// array's slot is read as an element. Another hashed slot falls there with a chance of 2^-192 for each slot an
+    /// element takes: solc's layout takes no two hashed slots to meet on the same ground.
+    uint256 private constant ELEMENTS_BOUND = 1 << 64;
 
     struct Reading {
         string contractKey;
@@ -236,18 +243,18 @@ library DeploymentSnapLib {
         string memory listing,
         string memory prefix,
         address[] memory extraKnown
-    ) internal view returns (Reading[] memory) {
+    ) internal returns (Reading[] memory) {
         return read(listing, prefix, extraKnown, new Slot[](0));
     }
 
     /// The readings of every proxy under `prefix`, storage included, and each slot of `written` on one of them that no
-    /// layout names, by its slot.
+    /// layout names.
     function read(
         string memory listing,
         string memory prefix,
         address[] memory extraKnown,
         Slot[] memory written
-    ) internal view returns (Reading[] memory) {
+    ) internal returns (Reading[] memory) {
         Listing memory parsed = parse(listing);
         Target[] memory found = targets(parsed, prefix);
         address[] memory known = union(proxiesOf(found), extraKnown);
@@ -355,15 +362,15 @@ library DeploymentSnapLib {
     /// their storage by the layout of each type `layouts` names for them, at the same index. A check reads a proxy whose
     /// type changes between two points by both types' layouts at both. A label the layouts define alike is read once;
     /// one they define differently is read by each, its type after it in brackets. Each slot of `written` on a target
-    /// that none of its layouts names at a known address, nor is its implementation slot, is read as its word, labelled
-    /// `slot <slot>`.
+    /// that none of its layouts names at a known address, nor is its implementation slot, is read as `_writtenReadings`
+    /// reads it.
     function readings(
         Listing memory parsed,
         Target[] memory found,
         address[] memory known,
         string[][] memory layouts,
         Slot[] memory written
-    ) internal view returns (Reading[] memory) {
+    ) internal returns (Reading[] memory) {
         Readings memory read_ = Readings(new Reading[](64), 0);
         for (uint256 i = 0; i < found.length; ++i) {
             _accountReadings(found[i], read_);
@@ -377,7 +384,7 @@ library DeploymentSnapLib {
         }
         for (uint256 i = 0; i < found.length; ++i) {
             _storageReadings(parsed, found[i].proxy, layouts[i], known, read_);
-            _writtenReadings(parsed, found[i].proxy, layouts[i], known, written, read_);
+            _writtenReadings(parsed, found[i], layouts[i], known, written, read_);
         }
         Reading[] memory items = read_.items;
         uint256 length = read_.length;
@@ -448,16 +455,21 @@ library DeploymentSnapLib {
         }
     }
 
-    /// Each slot of `written` on `proxy` that is not its implementation slot and that no field or entry of `types`'
-    /// layouts names at a known address: read as its word, labelled `slot <slot>`.
+    /// Each slot of `written` on the target that is not its implementation slot and that no field or entry of `types`'
+    /// layouts names at a known address. One that holds values of an element of a dynamic array the layouts list is
+    /// read as those values (`_readElement`). Any other is read as its word, labelled `slot of <view>` by the reading's
+    /// label of the view of the target's type that reads it alone (`_soleReaders`), or else `slot <slot>`.
     function _writtenReadings(
         Listing memory parsed,
-        Proxy memory proxy,
+        Target memory target,
         string[] memory types,
         address[] memory known,
         Slot[] memory written,
         Readings memory read_
-    ) private view {
+    ) private {
+        Proxy memory proxy = target.proxy;
+        bytes32[] memory unlabelled = new bytes32[](written.length);
+        uint256 count;
         for (uint256 w = 0; w < written.length; ++w) {
             bytes32 slot = written[w].slot;
             if (written[w].account != proxy.proxy || slot == ERC1967Utils.IMPLEMENTATION_SLOT) {
@@ -466,9 +478,151 @@ library DeploymentSnapLib {
             if (_named(parsed, types, known, uint256(slot))) {
                 continue;
             }
-            string memory label = string.concat("slot ", vm.toString(slot));
-            _add(read_, proxy.key, label, vm.toString(vm.load(proxy.proxy, slot)), false);
+            if (_elementReadings(parsed, proxy, types, uint256(slot), read_)) {
+                continue;
+            }
+            unlabelled[count++] = slot;
         }
+        if (count == 0) {
+            return;
+        }
+        assembly ("memory-safe") {
+            mstore(unlabelled, count)
+        }
+        string[] memory readers = _soleReaders(parsed, target, known, unlabelled);
+        for (uint256 u = 0; u < count; ++u) {
+            string memory label = bytes(readers[u]).length == 0
+                ? string.concat("slot ", vm.toString(unlabelled[u]))
+                : string.concat("slot of ", readers[u]);
+            _add(read_, proxy.key, label, vm.toString(vm.load(proxy.proxy, unlabelled[u])), false);
+        }
+    }
+
+    /// The readings of the values that elements of the dynamic arrays of `types`' layouts have in `slot`, each by
+    /// `_readElement`; whether there is one. A label the layouts define alike is read once; one they define
+    /// differently is read by each, its type after it in brackets.
+    function _elementReadings(
+        Listing memory parsed,
+        Proxy memory proxy,
+        string[] memory types,
+        uint256 slot,
+        Readings memory read_
+    ) private view returns (bool readAny) {
+        uint256[][] memory elementsOf = _elementsOfEachType(parsed, types);
+        for (uint256 t = 0; t < types.length; ++t) {
+            for (uint256 j = 0; j < elementsOf[t].length; ++j) {
+                Element memory element = parsed.elements[elementsOf[t][j]];
+                (bool readBefore, bool definedOtherwise) = _elementElsewhere(parsed.elements, elementsOf, element, t);
+                if (readBefore && !definedOtherwise) {
+                    continue;
+                }
+                string memory marker = definedOtherwise ? string.concat(" (", types[t], ")") : "";
+                readAny = _readElement(proxy, element, slot, marker, read_) || readAny;
+            }
+        }
+    }
+
+    /// The readings of the values `element`'s line gives in `slot` (`_elementsAt`), labelled by the line's label with
+    /// the element's index for its `{}`, then `marker`; whether there is one. The `k`th element in the slot has its
+    /// value `k` elements' bytes past the line's offset: only an element under 32 bytes shares a slot.
+    function _readElement(
+        Proxy memory proxy,
+        Element memory element,
+        uint256 slot,
+        string memory marker,
+        Readings memory read_
+    ) private view returns (bool) {
+        (uint256 firstIndex, uint256 count) = _elementsAt(element, slot);
+        bytes32 word = vm.load(proxy.proxy, bytes32(slot));
+        for (uint256 k = 0; k < count; ++k) {
+            string memory label = vm.replace(element.label, "{}", vm.toString(firstIndex + k));
+            string memory value = valueAt(word, element.offset + k * element.elementBytes, element.size, element.kind);
+            _add(read_, proxy.key, string.concat(label, marker), value, false);
+        }
+        return count != 0;
+    }
+
+    /// The index of the first element of `element`'s array whose value of the line is in `slot`, and how many are:
+    /// none when the slot is not in one of the array's first `ELEMENTS_BOUND` elements. An element of 32 bytes or more
+    /// starts a slot and takes whole slots, and the line's value is in the slot the line counts from the element's
+    /// first. Smaller elements pack, as many to a slot as fit. Split from `_readElement`, which is otherwise too deep
+    /// for the stack.
+    function _elementsAt(
+        Element memory element,
+        uint256 slot
+    ) private pure returns (uint256 firstIndex, uint256 count) {
+        uint256 first = uint256(keccak256(abi.encode(element.arraySlot)));
+        if (slot < first) {
+            return (0, 0);
+        }
+        uint256 distance = slot - first;
+        if (element.elementBytes >= 32) {
+            uint256 slotsEach = (element.elementBytes + 31) / 32;
+            if (distance / slotsEach >= ELEMENTS_BOUND || distance % slotsEach != element.slot) {
+                return (0, 0);
+            }
+            return (distance / slotsEach, 1);
+        }
+        uint256 perSlot = 32 / element.elementBytes;
+        if (distance >= ELEMENTS_BOUND / perSlot) {
+            return (0, 0);
+        }
+        return (distance * perSlot, perSlot);
+    }
+
+    /// For each of `slots`, the reading's label of the first view of the target's type, in the listing's order, that
+    /// answers having read the slot and no other of the proxy's but its implementation slot, however many times: with
+    /// no argument, or at each known address in turn. "" for a slot no view reads alone.
+    function _soleReaders(
+        Listing memory parsed,
+        Target memory target,
+        address[] memory known,
+        bytes32[] memory slots
+    ) private returns (string[] memory readers) {
+        readers = new string[](slots.length);
+        for (uint256 j = 0; j < parsed.views.length; ++j) {
+            View memory view_ = parsed.views[j];
+            if (!same(view_.contractType, target.contractType)) {
+                continue;
+            }
+            uint256 calls = view_.takesAddress ? known.length : 1;
+            for (uint256 i = 0; i < calls; ++i) {
+                bytes memory data = view_.takesAddress
+                    ? abi.encodeWithSelector(view_.selector, known[i])
+                    : abi.encodePacked(view_.selector);
+                (bool alone, bytes32 slot) = _readAlone(target.proxy.proxy, data);
+                for (uint256 u = 0; u < slots.length; ++u) {
+                    if (alone && slots[u] == slot && bytes(readers[u]).length == 0) {
+                        readers[u] = view_.takesAddress
+                            ? string.concat(_nameOf(view_.signature), "(", vm.toString(known[i]), ")")
+                            : view_.signature;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the view call `data` to `proxy` answers having read one slot of the proxy, its implementation slot
+    /// aside, however many times; and that slot. Split from `_soleReaders`, which is otherwise too deep for the stack.
+    function _readAlone(address proxy, bytes memory data) private returns (bool alone, bytes32 slot) {
+        vm.startStateDiffRecording();
+        (bool answered, ) = proxy.staticcall{gas: VIEW_GAS}(data);
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        bool found;
+        alone = answered;
+        for (uint256 a = 0; a < accesses.length; ++a) {
+            Vm.StorageAccess[] memory storageAccesses = accesses[a].storageAccesses;
+            for (uint256 s = 0; s < storageAccesses.length; ++s) {
+                Vm.StorageAccess memory access = storageAccesses[s];
+                if (access.account != proxy || access.slot == ERC1967Utils.IMPLEMENTATION_SLOT) {
+                    continue;
+                }
+                alone = alone && (!found || access.slot == slot);
+                slot = access.slot;
+                found = true;
+            }
+        }
+        alone = alone && found;
     }
 
     /// Whether a field of `types`' layouts, or an entry of them at one of `known`, is at `slot`.
@@ -583,6 +737,56 @@ library DeploymentSnapLib {
                     other.offset == entry.offset &&
                     other.size == entry.size &&
                     same(other.kind, entry.kind);
+                readBefore = readBefore || (alike && u < t);
+                definedOtherwise = definedOtherwise || !alike;
+            }
+        }
+    }
+
+    /// For each of `types`, the indices of the listing's element lines of its layout.
+    function _elementsOfEachType(
+        Listing memory parsed,
+        string[] memory types
+    ) private pure returns (uint256[][] memory elementsOf) {
+        elementsOf = new uint256[][](types.length);
+        for (uint256 t = 0; t < types.length; ++t) {
+            uint256[] memory elements = new uint256[](parsed.elements.length);
+            uint256 count;
+            for (uint256 j = 0; j < parsed.elements.length; ++j) {
+                if (same(parsed.elements[j].contractType, types[t])) {
+                    elements[count++] = j;
+                }
+            }
+            assembly ("memory-safe") {
+                mstore(elements, count)
+            }
+            elementsOf[t] = elements;
+        }
+    }
+
+    /// Whether a type before the `t`th defines `element`'s label as `element` does, so it was read already, and whether
+    /// another of the types defines it otherwise.
+    function _elementElsewhere(
+        Element[] memory elements,
+        uint256[][] memory elementsOf,
+        Element memory element,
+        uint256 t
+    ) private pure returns (bool readBefore, bool definedOtherwise) {
+        for (uint256 u = 0; u < elementsOf.length; ++u) {
+            if (u == t) {
+                continue;
+            }
+            for (uint256 j = 0; j < elementsOf[u].length; ++j) {
+                Element memory other = elements[elementsOf[u][j]];
+                if (!same(other.label, element.label)) {
+                    continue;
+                }
+                bool alike = other.arraySlot == element.arraySlot &&
+                    other.elementBytes == element.elementBytes &&
+                    other.slot == element.slot &&
+                    other.offset == element.offset &&
+                    other.size == element.size &&
+                    same(other.kind, element.kind);
                 readBefore = readBefore || (alike && u < t);
                 definedOtherwise = definedOtherwise || !alike;
             }

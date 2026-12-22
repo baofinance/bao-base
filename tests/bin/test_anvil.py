@@ -571,10 +571,10 @@ def test_a_local_folder_recording_contracts_the_node_lacks_is_refused_naming_eac
     assert command == ["anvil", "--network", "mainnet", "--block", "<block>", "--state", "copy"], start
 
 
-# The node stamps each new block 12 seconds after the last, as mainnet's slots are, whatever the wall clock, asked through
-# cast: its clock then moves by its blocks, and a price feed the fork holds, which nothing updates on the node, goes stale
-# only after its heartbeat's worth of blocks.
-def test_stamp_blocks_apart_asks_the_node_for_a_block_every_12_seconds(monkeypatch):
+# The node stamps each new block 1 second after the last, whatever the wall clock, asked through cast: its clock then
+# moves by its blocks, by the least that keeps each block's time after the last's, and a price feed the fork holds,
+# which nothing updates on the node, stays as fresh as the fork found it for as long as it can.
+def test_stamp_blocks_apart_asks_the_node_for_a_block_every_second(monkeypatch):
     asked = []
 
     def answer(command, **_):
@@ -585,4 +585,4 @@ def test_stamp_blocks_apart_asks_the_node_for_a_block_every_12_seconds(monkeypat
 
     anvil_fork.stamp_blocks_apart("local")
 
-    assert asked == [["cast", "rpc", "anvil_setBlockTimestampInterval", "12", "--rpc-url", "local"]]
+    assert asked == [["cast", "rpc", "anvil_setBlockTimestampInterval", "1", "--rpc-url", "local"]]

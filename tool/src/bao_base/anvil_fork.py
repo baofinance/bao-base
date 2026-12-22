@@ -29,8 +29,8 @@ A node that mines on a timer is never started: run-batch mines each batch into o
 anvil stamps a new block with the wall clock, and a fork gets no price feed updates: a node left between runs would
 find each feed past its heartbeat, and every view that reads one would revert. The commands that send to the node have
 it stamp each new block `BLOCK_SECONDS` after the last before they send (`stamp_blocks_apart`), so its clock moves by
-its blocks, as mainnet's does. anvil takes this only as a request to a running node, which this command, ending as anvil
-itself, does not make.
+its blocks alone. anvil takes this only as a request to a running node, which this command, ending as anvil itself, does
+not make.
 """
 
 from __future__ import annotations
@@ -65,8 +65,9 @@ PACING = ("--retries", "100", "--fork-retry-backoff", "5000", "--compute-units-p
 PACING_OPTIONS = {"--retries", "--fork-retry-backoff", "--compute-units-per-second", "--no-rate-limit"}
 TIMER_OPTIONS = {"--block-time", "-b"}
 
-# The seconds between a node's blocks: mainnet's slot
-BLOCK_SECONDS = 12
+# The seconds between a node's blocks: the fewest that keep each block's time after the last's, as mainnet's are. A
+# price feed the fork holds stays as fresh as the fork found it for as many blocks as its heartbeat has seconds.
+BLOCK_SECONDS = 1
 
 
 def _cast(arguments: list[str]) -> str:

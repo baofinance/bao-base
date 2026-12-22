@@ -7,6 +7,10 @@ import {ERC1967ProxyLeftUninitialized} from "@bao-test/mocks/ERC1967ProxyLeftUni
 import {HarborPauser_v1} from "@bao/HarborPauser_v1.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
+// The seed of a holder's role slot in Solady's OwnableRoles: the slot is the hash of the holder's 20 bytes then the
+// seed's 12.
+uint256 constant ROLE_SLOT_SEED = 0x8b78c6d8;
+
 /// The implementation the snapped proxies run: a view of each kind a reading decodes.
 contract SnapTarget {
     error Refused(uint256 code);
@@ -83,6 +87,22 @@ contract SnapTarget {
     function fails() external pure returns (uint256) {
         revert Refused(9);
     }
+
+    /// The holder's roles, kept in a slot computed in assembly, as Solady's OwnableRoles keeps them.
+    function rolesOf(address holder) external view returns (uint256 roles) {
+        assembly {
+            mstore(0x0c, ROLE_SLOT_SEED)
+            mstore(0x00, holder)
+            roles := sload(keccak256(0x0c, 0x20))
+        }
+    }
+
+    /// The proxy's slots 3 and 4 added: a view that reads two slots.
+    function total() external view returns (uint256 sum) {
+        assembly {
+            sum := add(sload(3), sload(4))
+        }
+    }
 }
 
 /// Calls the library externally, so a test can expect its reverts.
@@ -91,7 +111,7 @@ contract SnapHarness {
         string memory listing,
         string memory prefix,
         address[] memory extraKnown
-    ) external view returns (DeploymentSnapLib.Reading[] memory) {
+    ) external returns (DeploymentSnapLib.Reading[] memory) {
         return DeploymentSnapLib.read(listing, prefix, extraKnown);
     }
 
@@ -100,7 +120,7 @@ contract SnapHarness {
         string memory prefix,
         address[] memory extraKnown,
         DeploymentSnapLib.Slot[] memory written
-    ) external view returns (DeploymentSnapLib.Reading[] memory) {
+    ) external returns (DeploymentSnapLib.Reading[] memory) {
         return DeploymentSnapLib.read(listing, prefix, extraKnown, written);
     }
 
@@ -192,6 +212,8 @@ contract DeploymentSnapLibTest is Test {
         views = string.concat(views, _view("balanceOf(address)", SnapTarget.balanceOf.selector, "address", "uint"));
         views = string.concat(views, _view("fails()", SnapTarget.fails.selector, "none", "uint"));
         views = string.concat(views, _view("peerCount()", SnapTarget.peerCount.selector, "none", "uint"));
+        views = string.concat(views, _view("rolesOf(address)", SnapTarget.rolesOf.selector, "address", "uint"));
+        views = string.concat(views, _view("total()", SnapTarget.total.selector, "none", "uint"));
     }
 
     function _place(uint256 offset, uint256 size, string memory kind) private pure returns (string memory) {
@@ -221,10 +243,36 @@ contract DeploymentSnapLibTest is Test {
         return string.concat(head, "\t", keyKinds, "\t", slots, "\t", _place(0, size, kind));
     }
 
+    function _element(
+        string memory label,
+        uint256 arraySlot,
+        uint256 elementBytes,
+        uint256 slot,
+        uint256 offset,
+        uint256 size,
+        string memory kind
+    ) private pure returns (string memory) {
+        string memory head = string.concat("element\tSnapTarget\t", label, "\t", vm.toString(bytes32(arraySlot)));
+        return
+            string.concat(
+                head,
+                "\t",
+                vm.toString(elementBytes),
+                "\t",
+                vm.toString(slot),
+                "\t",
+                _place(offset, size, kind)
+            );
+    }
+
     uint256 private constant BALANCES_SLOT = 7;
     uint256 private constant DEPOSITS_SLOT = 8;
     uint256 private constant HISTORY_SLOT = 9;
     uint256 private constant MARKS_SLOT = 10;
+    /// A dynamic array of a struct of two slots: an address, then a uint64.
+    uint256 private constant POSITIONS_SLOT = 11;
+    /// A dynamic array of uint128, two to a slot.
+    uint256 private constant AMOUNTS_SLOT = 12;
 
     function _fields() private pure returns (string memory fields) {
         fields = _field("count", 0, 0, 8, "uint");
@@ -238,6 +286,9 @@ contract DeploymentSnapLibTest is Test {
         fields = string.concat(fields, _entry("deposits[{}].since", DEPOSITS_SLOT, "address", "1", 8, "uint"));
         fields = string.concat(fields, _entry("history[{}]", HISTORY_SLOT, "uint", "0", 32, "uint"));
         fields = string.concat(fields, _entry("marks[{}][{}]", MARKS_SLOT, "address,uint", "0,0", 32, "uint"));
+        fields = string.concat(fields, _element("positions[{}].owner", POSITIONS_SLOT, 64, 0, 0, 20, "address"));
+        fields = string.concat(fields, _element("positions[{}].since", POSITIONS_SLOT, 64, 1, 0, 8, "uint"));
+        fields = string.concat(fields, _element("amounts[{}]", AMOUNTS_SLOT, 16, 0, 0, 16, "uint"));
     }
 
     function _listing() private view returns (string memory) {
@@ -247,7 +298,7 @@ contract DeploymentSnapLibTest is Test {
     function _read(
         string memory prefix,
         address[] memory extraKnown
-    ) private view returns (DeploymentSnapLib.Reading[] memory) {
+    ) private returns (DeploymentSnapLib.Reading[] memory) {
         return SnapHarness(harness).read(_listing(), prefix, extraKnown);
     }
 
@@ -308,7 +359,7 @@ contract DeploymentSnapLibTest is Test {
 
     // ── the proxies read ──────────────────────────────────────────────────────────────────────────
 
-    function test_readsEveryProxyUnderThePrefixAndNoOther() public view {
+    function test_readsEveryProxyUnderThePrefixAndNoOther() public {
         // The prefix picks the proxies by their key: both GOLD proxies are read, and SILVER's is not.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
 
@@ -344,7 +395,7 @@ contract DeploymentSnapLibTest is Test {
         );
     }
 
-    function test_eachReadingSaysWhetherItIsAViewsAnswer() public view {
+    function test_eachReadingSaysWhetherItIsAViewsAnswer() public {
         // A view's answer is marked, with no argument and at a known address. An account fact, the implementation, a
         // value at a fixed slot and a mapping's entry are not.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
@@ -363,7 +414,7 @@ contract DeploymentSnapLibTest is Test {
 
     // ── views ─────────────────────────────────────────────────────────────────────────────────────
 
-    function test_readsEachViewDecodedByItsKind() public view {
+    function test_readsEachViewDecodedByItsKind() public {
         // Each output decoded by its kind; strings quoted, their quotes and control characters escaped; several
         // outputs in brackets.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
@@ -379,7 +430,7 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", "nothing()"), "()");
     }
 
-    function test_aRevertIsTheAnswer() public view {
+    function test_aRevertIsTheAnswer() public {
         // A view that reverts is read as its revert data: it is the contract's answer at that block.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
 
@@ -389,7 +440,7 @@ contract DeploymentSnapLibTest is Test {
         );
     }
 
-    function test_rawOutputsAndShortAnswersAreHex() public view {
+    function test_rawOutputsAndShortAnswersAreHex() public {
         // An output that is not elementary is read as the answer's bytes; so is an answer shorter than its outputs,
         // marked as such.
         uint256[] memory values = new uint256[](2);
@@ -402,7 +453,7 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", "short()"), "0x11223344 (not its declared outputs)");
     }
 
-    function test_readsEachAddressViewAtEveryKnownAddress() public view {
+    function test_readsEachAddressViewAtEveryKnownAddress() public {
         // The known addresses are the proxies under the prefix, then each extra one not among them: none, one, two,
         // and one that is a proxy, read once; then the two addresses the views with no argument return.
         address[] memory one = new address[](1);
@@ -427,7 +478,7 @@ contract DeploymentSnapLibTest is Test {
         }
     }
 
-    function test_readsAddressViewsAtEachAddressANoArgumentViewReturns() public view {
+    function test_readsAddressViewsAtEachAddressANoArgumentViewReturns() public {
         // The views with no argument add each address they return to the known ones: none, the one token() returns,
         // and with pair() a second among its outputs; an address already known is read once.
         string memory balanceOf = _view("balanceOf(address)", SnapTarget.balanceOf.selector, "address", "uint");
@@ -514,7 +565,102 @@ contract DeploymentSnapLibTest is Test {
         assertEq(_value(readings, "GOLD::pool", string.concat("slot ", vm.toString(unnamed))), vm.toString(word));
     }
 
-    function test_aWrittenSlotALayoutNamesIsNotReadAgain() public view {
+    function test_aWrittenSlotAViewReadsAloneIsLabelledByTheView() public {
+        // A written slot no layout names, that a view reads with no other slot of the proxy but its implementation
+        // slot, is labelled by that view and read as its word: at a known address (a holder's role slot, in Solady's
+        // form) and with no argument.
+        bytes32 aliceRoles = keccak256(abi.encodePacked(alice, uint96(ROLE_SLOT_SEED)));
+        bytes32 storedSlot = bytes32(uint256(5));
+        vm.store(pool, aliceRoles, bytes32(uint256(3)));
+        vm.store(pool, storedSlot, bytes32(uint256(4)));
+        address[] memory one = new address[](1);
+        one[0] = alice;
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](2);
+        written[0] = DeploymentSnapLib.Slot(pool, aliceRoles);
+        written[1] = DeploymentSnapLib.Slot(pool, storedSlot);
+
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readWritten(
+            _listing(),
+            "GOLD::",
+            one,
+            written
+        );
+
+        string memory aliceLabel = string.concat("slot of rolesOf(", vm.toString(alice), ")");
+        assertEq(_value(readings, "GOLD::pool", aliceLabel), vm.toString(bytes32(uint256(3))));
+        assertEq(_value(readings, "GOLD::pool", "slot of stored()"), vm.toString(bytes32(uint256(4))));
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "slot 0x"), 0);
+    }
+
+    function test_aWrittenSlotAViewReadsWithAnotherKeepsItsSlotLabel() public {
+        // A written slot that a view reads only with another slot of the proxy is not labelled by it: total() reads
+        // slots 3 and 4, so each keeps its own label.
+        bytes32 three = bytes32(uint256(3));
+        bytes32 four = bytes32(uint256(4));
+        vm.store(pool, three, bytes32(uint256(0xbeef)));
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](2);
+        written[0] = DeploymentSnapLib.Slot(pool, three);
+        written[1] = DeploymentSnapLib.Slot(pool, four);
+
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readWritten(
+            _listing(),
+            "GOLD::",
+            _none(),
+            written
+        );
+
+        assertEq(
+            _value(readings, "GOLD::pool", string.concat("slot ", vm.toString(three))),
+            vm.toString(bytes32(uint256(0xbeef)))
+        );
+        assertEq(_value(readings, "GOLD::pool", string.concat("slot ", vm.toString(four))), vm.toString(bytes32(0)));
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "slot of "), 0);
+    }
+
+    function test_aWrittenElementIsReadByItsLabel() public {
+        // A written slot of a dynamic array's element is read by the element's label, its index in place of `{}`, by
+        // its kind: element 1's second slot holds positions[1].since. The array's length is 0, shorter than the index:
+        // the element is read all the same.
+        uint256 elements = uint256(keccak256(abi.encode(POSITIONS_SLOT)));
+        bytes32 secondSlotOfElementOne = bytes32(elements + 1 * 2 + 1);
+        vm.store(pool, secondSlotOfElementOne, bytes32(uint256(77)));
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](1);
+        written[0] = DeploymentSnapLib.Slot(pool, secondSlotOfElementOne);
+
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readWritten(
+            _listing(),
+            "GOLD::",
+            _none(),
+            written
+        );
+
+        assertEq(_value(readings, "GOLD::pool", "positions[1].since"), "77");
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "positions["), 1, "only the values in the slot written");
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "slot "), 0);
+    }
+
+    function test_aWrittenElementSlotIsReadByEachValueInIt() public {
+        // A written slot that holds two elements of an array of uint128, packed two to a slot, gives a reading for
+        // each: the elements' second slot holds amounts[2] in its low bytes and amounts[3] in its high bytes.
+        bytes32 secondSlot = bytes32(uint256(keccak256(abi.encode(AMOUNTS_SLOT))) + 1);
+        vm.store(pool, secondSlot, bytes32((uint256(9) << 128) | 8));
+        DeploymentSnapLib.Slot[] memory written = new DeploymentSnapLib.Slot[](1);
+        written[0] = DeploymentSnapLib.Slot(pool, secondSlot);
+
+        DeploymentSnapLib.Reading[] memory readings = SnapHarness(harness).readWritten(
+            _listing(),
+            "GOLD::",
+            _none(),
+            written
+        );
+
+        assertEq(_value(readings, "GOLD::pool", "amounts[2]"), "8");
+        assertEq(_value(readings, "GOLD::pool", "amounts[3]"), "9");
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "amounts["), 2);
+        assertEq(_labelsStartingWith(readings, "GOLD::pool", "slot "), 0);
+    }
+
+    function test_aWrittenSlotALayoutNamesIsNotReadAgain() public {
         // A written slot that a field names, that an entry names at a known address, or that is the implementation
         // slot, is read by its name only.
         address[] memory one = new address[](1);
@@ -561,7 +707,7 @@ contract DeploymentSnapLibTest is Test {
         SnapHarness(harness).fieldValue(noFields, pool, "SnapTarget", "count");
     }
 
-    function test_readsEntriesOfAnAddressKeyedMappingOnly() public view {
+    function test_readsEntriesOfAnAddressKeyedMappingOnly() public {
         // A mapping keyed by anything but an address, and a mapping through two keys, have no known keys to read at.
         DeploymentSnapLib.Reading[] memory readings = _read("GOLD::", _none());
 
@@ -584,7 +730,7 @@ contract DeploymentSnapLibTest is Test {
         SnapHarness(harness).read(listing, "GOLD::", extraKnown);
     }
 
-    function test_aTypeTheBuildLacksIsReadForItsAccountFactsAndImplementationOnly() public view {
+    function test_aTypeTheBuildLacksIsReadForItsAccountFactsAndImplementationOnly() public {
         // A type the build lacks (a pauser no longer in the source) has no view and no layout in the listing: its
         // proxy is read for its account facts and the implementation its slot holds, and nothing more.
         string memory listing = string.concat(_proxies(), "absent\tSnapTarget\n");

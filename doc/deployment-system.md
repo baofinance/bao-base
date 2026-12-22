@@ -118,7 +118,7 @@ execute each in the Safe app. On a local node
 each call as the batch's signer and mines the batch into one block, applied whole or not at all, as a Safe
 transaction is. It prints the batch's block, its transactions, and the `verify-batch` command that checks it at
 that block. Without `--local` it sends nothing: on the network the Safe's signers execute the batch. A local run and
-run-batch each first have the node stamp each new block 12 seconds after the last (`anvil_fork.stamp_blocks_apart`):
+run-batch each first have the node stamp each new block 1 second after the last (`anvil_fork.stamp_blocks_apart`):
 anvil stamps with the wall clock and a fork gets no price feed updates, so a node left between runs would otherwise find
 each feed past its heartbeat.
 
