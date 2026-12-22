@@ -1020,7 +1020,7 @@ def _record(printed, start):
 
 
 def _next_steps(printed):
-    """The record that says what comes next, a line each."""
+    """The record that says which batches come next, a line each."""
     return _record(printed, "Next")
 
 
@@ -1083,15 +1083,36 @@ def test_main_returns_the_batch_files_the_run_saved_in_order(project, tmp_path):
     ]
 
 
-def test_a_run_that_saved_no_batch_names_no_next_step(project, monkeypatch, logged):
+def test_a_run_that_saved_no_batch_names_its_check_and_no_batch_to_execute(project, monkeypatch, logged):
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
-    assert _next_steps(logged.readouterr().err) == []
+    printed = logged.readouterr().err
+    assert _next_steps(printed) == []
+    assert len(_record(printed, "The deploy's check: ")) == 1, printed
+
+
+# A broadcast ends by naming the command that checks its deploy, whole, as typed from here: bao-base's verify-script,
+# the script by its path, with the run's salt and network, on the node for a local run. It comes before the batches,
+# which are executed once the deploy is checked.
+@pytest.mark.parametrize("where, on", [(["--local"], ["--local"]), (["--account", "deployer"], [])])
+def test_a_broadcast_names_the_command_that_checks_its_deploy_before_its_batches(
+    project, tmp_path, monkeypatch, logged, where, on
+):
+    project.batches = ("GOLD@harbor_multisig",)
+    _invoke("--salt", "harbor_v1", "--network", "mainnet", "--broadcast", *where)
+
+    printed = logged.readouterr().err
+    (check,) = _record(printed, "The deploy's check: ")
+    run, *command = check.removeprefix("The deploy's check: ").split()
+    assert (tmp_path / run).resolve() == _BAO_BASE / "run", run
+    assert command == ["verify-script", THING, "--salt", "harbor_v1", "--network", "mainnet", *on], check
+    assert printed.index("INFO  The deploy's check: ") < printed.index("INFO  Next"), printed
 
 
 def test_a_dry_run_lists_its_batches_for_review_with_no_next_step(project, monkeypatch, logged):
     # A dry run deploys nothing, but its script saves its batches all the same: they can call contracts that were never
-    # deployed, so they are listed to be read, not to be executed. On a local node and on a network.
+    # deployed, so they are listed to be read, not to be executed, and no check of a deploy is named. On a local node
+    # and on a network.
     for case, arguments in enumerate((["--local"], [])):
         project.batches = (f"case{case}@harbor_multisig",)
         _invoke("--salt", "harbor_v1", "--network", "mainnet", *arguments)
@@ -1100,6 +1121,7 @@ def test_a_dry_run_lists_its_batches_for_review_with_no_next_step(project, monke
         timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
         folder = "deployments/local/mainnet" if arguments else "deployments/mainnet"
         assert _next_steps(printed) == [], printed
+        assert _record(printed, "The deploy's check: ") == [], printed
         assert _record(printed, "Saved by a dry run") == [
             "Saved by a dry run, for review: nothing was deployed",
             f"  {folder}/batch/Deploy_Thing_mainnet_{timestamp}_case{case}@harbor_multisig.json",

@@ -24,7 +24,8 @@ the last (`anvil_fork.stamp_blocks_apart`), funds BaoFactory's owner by a transf
 default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
-forge's record of the run, comma-separated as a check of the deploy takes them. A live broadcast that deployed then
+forge's record of the run, comma-separated as a check of the deploy takes them, and, before the batches, the
+verify-script command that checks the deploy, whole (`bao_base_run.typed`). A live broadcast that deployed then
 writes the report of what the explorer holds verified (`etherscan_report`), beside the state file; a report the
 explorer refuses fails the run, the deploy kept.
 
@@ -492,6 +493,19 @@ def main(argv: list[str]) -> list[Path]:
             LOGGER.info(f"Verification report: {report}")
         except (etherscan_report.ReportRefused, state_findings.EtherscanRefused) as refused:
             failures.append(f"the verification report is not written: {refused}")
+
+    # The command that checks a broadcast's deploy, which reads the deploy's block unless it is given another
+    if invocation.broadcast:
+        check = [
+            "verify-script",
+            str(invocation.script_path),
+            "--salt",
+            invocation.salt,
+            "--network",
+            invocation.network,
+            *(["--local"] if invocation.local else []),
+        ]
+        LOGGER.info(f"The deploy's check: {bao_base_run.typed(check)}")
 
     # The batches this run saved, each named <script>_<this run's timestamp>_<suffix>.json, in the
     # order the run wrote them. A dry run's can call contracts that were never deployed: they are

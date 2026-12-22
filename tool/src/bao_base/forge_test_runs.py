@@ -439,13 +439,15 @@ def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
     """The node a check reads, by its foundry.toml alias, and the state files a check's listing is written from: the
     node's of the salt, and each of bao-base's for the network that the project's bao-base holds, an older `state.json`
     and each `<salt prefix>.state.json`, in the order of their names. A node
-    state file that is not there stops the run, and so does a local state folder that does not describe the local node
-    (`anvil_fork.local_state_refusal`)."""
+    state file that is not there stops the run, naming each salt its folder holds a state file of, and so does a local
+    state folder that does not describe the local node (`anvil_fork.local_state_refusal`)."""
     node = "local" if local else network
     folder = Path("deployments") / "local" / network if local else Path("deployments") / network
     state = folder / f"{salt}.state.json"
     if not state.is_file():
-        raise log.Failure(f"{state}: no such file")
+        salts = sorted(path.name.removesuffix(".state.json") for path in folder.glob("*.state.json"))
+        held = f"a state file for each of these salts: {', '.join(salts)}" if salts else "no state file"
+        raise log.Failure(f"{state}: no such file\n{folder}/ holds {held}")
     if local:
         refusal = anvil_fork.local_state_refusal(folder, Path("deployments") / network)
         if refusal is not None:

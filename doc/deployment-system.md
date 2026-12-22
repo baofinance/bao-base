@@ -111,8 +111,9 @@ The three worked flows:
 3. **Maintenance script on a live system** (e.g. harbor's `UpdateVolatility_*`, `Pause_*`): everything is a
    Safe transaction — override `build()` to queue, and the inherited `run(salt)` saves it.
 
-A script run saves its batches and executes none of them, on mainnet and on a local node alike. It ends by
-naming each, in the order saved. On mainnet the signers execute each in the Safe app. On a local node
+A script run saves its batches and executes none of them, on mainnet and on a local node alike. A broadcast ends by
+naming the `verify-script` command that checks its deploy, then each batch, in the order saved. On mainnet the signers
+execute each in the Safe app. On a local node
 `run-batch <file> --salt <salt> --network <net> --local` stands in for them, as the run's last lines print it: it sends
 each call as the batch's signer and mines the batch into one block, applied whole or not at all, as a Safe
 transaction is. It prints the batch's block, its transactions, and the `verify-batch` command that checks it at

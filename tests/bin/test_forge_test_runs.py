@@ -1005,6 +1005,37 @@ def test_verify_script_without_its_salt_its_network_its_script_or_its_state_file
     assert seen["calls"] == []
 
 
+# A check given a salt the node's state folder holds no state file of is refused naming, under the file it looked for,
+# each salt the folder does hold a state file of; for a folder that holds none, or is not there, that it holds none.
+@pytest.mark.parametrize(
+    "where, looked_for, held",
+    [
+        (
+            ["--salt", "harbor", "--network", "mainnet", "--local"],
+            "deployments/local/mainnet/harbor.state.json",
+            "deployments/local/mainnet/ holds a state file for each of these salts: harbor_v1, pre1_3",
+        ),
+        (
+            ["--salt", "harbor_v1", "--network", "sepolia"],
+            "deployments/sepolia/harbor_v1.state.json",
+            "deployments/sepolia/ holds no state file",
+        ),
+    ],
+)
+def test_a_check_given_a_salt_with_no_state_file_names_the_salts_its_folder_holds(tmp_path, where, looked_for, held):
+    local = tmp_path / "work" / "deployments" / "local" / "mainnet"
+    local.mkdir(parents=True)
+    (local / "pre1_3.state.json").write_text(json.dumps(_STATE))
+
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *where])
+
+    assert seen["status"] == 1
+    lines = seen["stderr"].splitlines()
+    refusal = lines.index(f"      {looked_for}: no such file")
+    assert lines[refusal + 1] == f"      {held}", seen["stderr"]
+    assert seen["calls"] == []
+
+
 def _local_execution(differing: bool = False) -> tuple[dict, dict]:
     """The SILVER batch of two calls, and a node whose block 101 holds them from one signer, the second's data changed
     when `differing`, each transaction's receipt logging one transfer."""

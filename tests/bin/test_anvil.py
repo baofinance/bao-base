@@ -551,19 +551,24 @@ def test_a_local_folder_describes_the_node_that_holds_each_contract_only_it_reco
 
 
 # A local folder recording contracts the node holds no code at is refused, naming the folder by its full path, each
-# contract by its file, its kind, its key or label (its type where it has no label) and its address, and how to start
-# a node the folder describes.
+# contract by its file, its kind, its key or label (its type where it has no label) and its address, and the command
+# that starts a node the folder describes, whole, as typed from here, the block to fork at for the person to name.
 def test_a_local_folder_recording_contracts_the_node_lacks_is_refused_naming_each(tmp_path, monkeypatch):
     refusal, local, _ = _describes(tmp_path, monkeypatch, set())
 
-    assert refusal == (
-        f"{local}/ does not describe the local node, which holds no code at these contracts it records:\n"
-        f"  harbor_v1.state.json: the proxy SILVER::emptier at {EMPTIER_PROXY}\n"
-        f"  harbor_v1.state.json: the implementation Minter_v2_Emptier(2026-12) at {EMPTIER}\n"
-        f"  harbor_v1.state.json: the library EmptierLib at {EMPTIER_LIBRARY}\n"
-        f"  To start a node this folder describes: from {tmp_path}, bao-base's `run anvil --network mainnet ... "
-        "--state copy`"
-    )
+    assert refusal is not None
+    *found, start = refusal.splitlines()
+    assert found == [
+        f"{local}/ does not describe the local node, which holds no code at these contracts it records:",
+        f"  harbor_v1.state.json: the proxy SILVER::emptier at {EMPTIER_PROXY}",
+        f"  harbor_v1.state.json: the implementation Minter_v2_Emptier(2026-12) at {EMPTIER}",
+        f"  harbor_v1.state.json: the library EmptierLib at {EMPTIER_LIBRARY}",
+    ]
+    said = "  To start a node this folder describes: "
+    assert start.startswith(said), start
+    run, *command = start.removeprefix(said).split()
+    assert (tmp_path / run).resolve() == Path(__file__).resolve().parents[2] / "run", run
+    assert command == ["anvil", "--network", "mainnet", "--block", "<block>", "--state", "copy"], start
 
 
 # The node stamps each new block 12 seconds after the last, as mainnet's slots are, whatever the wall clock, asked through

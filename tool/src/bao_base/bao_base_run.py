@@ -1,5 +1,5 @@
 """bao-base's command runner, `run`, and a command through it as a person types it from the folder they are in: the
-form in which run-script, run-batch and run-and-verify print the next command to run."""
+form in which a tool prints a command for a person to run."""
 
 from __future__ import annotations
 

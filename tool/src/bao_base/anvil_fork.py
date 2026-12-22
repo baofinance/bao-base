@@ -47,7 +47,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from bao_base import log
+from bao_base import bao_base_run, log
 
 LOGGER = logging.getLogger(__name__)
 
@@ -101,7 +101,9 @@ def _recorded(folder: Path) -> dict[str, tuple[str, str, str]]:
 def local_state_refusal(local: Path, source: Path) -> str | None:
     """What makes the local state folder `local` not describe the local node, foundry.toml's `local`: each contract its
     state files record, and the network's state files in `source` do not, that the node holds no code at. Only those
-    contracts are asked about: the fork holds the network's. None when the node holds code at each."""
+    contracts are asked about: the fork holds the network's. None when the node holds code at each. It ends with the
+    command that starts a node the folder describes, as typed from here (`bao_base_run.typed`), the block to fork at
+    left for its reader to name."""
     known = _recorded(source)
     missing = [
         f"  {file}: {what} at {address}"
@@ -110,12 +112,12 @@ def local_state_refusal(local: Path, source: Path) -> str | None:
     ]
     if not missing:
         return None
+    start = bao_base_run.typed(["anvil", "--network", local.name])
     return "\n".join(
         [
             f"{local.resolve()}/ does not describe the local node, which holds no code at these contracts it records:",
             *missing,
-            f"  To start a node this folder describes: from {Path.cwd()}, bao-base's `run anvil --network {local.name} "
-            "... --state copy`",
+            f"  To start a node this folder describes: {start} --block <block> --state copy",
         ]
     )
 
