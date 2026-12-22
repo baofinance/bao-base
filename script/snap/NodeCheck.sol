@@ -18,12 +18,12 @@ import {DeployedCodeLib} from "@bao-script/snap/DeployedCodeLib.sol";
 ///         that users act on is checked by its own transactions instead: replayed, they write no listed proxy. A check
 ///         deploys, builds and executes nothing.
 /// @dev verify-script runs a script's `<Script>_Deploy`, and verify-batch a batch's `<Script>_Batch`
-///      (bin/forge_test_runs.py), each in `script/verify/`, each naming in the environment what the check reads. A
-///      check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls `checkTheDeploy`,
-///      `checkTheDeployWroteNoListedProxy`, `checkTheBatch` or `checkTheBatchAgainstTheNodeBefore` with what to read
-///      (DeploymentCheckLib's `PointCheck`). The check ends on the state it checked, for the test to read more there. A
-///      test that reads the node itself selects that state first: `selectTheDeployBlock` for a deploy,
-///      `selectAfterTheBatch` for a batch.
+///      (tool/src/bao_base/forge_test_runs.py), each in `script/verify/`, each naming in the environment what the check
+///      reads. A check is `<Script>_Deploy is NodeCheck, <its repo's blocks contract>`, and a test of it calls
+///      `checkTheDeploy`, `checkTheDeployWroteNoListedProxy`, `checkTheBatch` or `checkTheBatchAgainstTheNodeBefore`
+///      with what to read (DeploymentCheckLib's `PointCheck`). The check ends on the state it checked, for the test to
+///      read more there. A test that reads the node itself selects that state first: `selectTheDeployBlock` for a
+///      deploy, `selectAfterTheBatch` for a batch.
 ///      The node's fork is at a block no registry holds, so it is taken by the cheatcode. Each code a check compares
 ///      with the build's is asked of the node: a fork holds forge's own copy of each library of the build at its
 ///      deterministic address, whatever the node holds there.
@@ -31,8 +31,8 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     using DynamicBufferLib for DynamicBufferLib.DynamicBuffer;
 
     /// What verify-script and verify-batch name in the environment besides the listing and the folder
-    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block checked, the one a batch
-    /// ran in, or the one a deploy left the node at when verify-script names one; the parties of a batch's execution,
+    /// (DeploymentCheckLib's): the node, by its foundry.toml alias; the batch file; the block checked, the one the
+    /// deploy left the node at or the one the batch ran in; the parties of a batch's execution,
     /// an address a line; the transactions the check replays, a hash a line, a batch's execution's in its block's
     /// order or a deploy's in the order sent; the transaction that follows a batch's execution in its block, when one
     /// does; and the file the check writes the ether the replay moved to.
@@ -82,18 +82,9 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return vm.envExists(BATCH_FILE);
     }
 
-    /// The block the batch ran in.
-    function _batchBlock() internal view virtual returns (uint256) {
+    /// The block checked: the one the deploy left the node at, or the one the batch ran in.
+    function _checkedBlock() internal view virtual returns (uint256) {
         return vm.envUint(BLOCK);
-    }
-
-    /// The block a deploy is checked at, the one it left the node at, when verify-script names one: `named` false when
-    /// it names none.
-    function _deployBlock() internal view virtual returns (bool named, uint256 number) {
-        named = vm.envExists(BLOCK);
-        if (named) {
-            number = vm.envUint(BLOCK);
-        }
     }
 
     /// The accounts the batch's execution moved tokens between and whose roles it updated.
@@ -241,14 +232,10 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     // ── the blocks checked ────────────────────────────────────────────────────────────────────────
 
-    /// Selects the node where a deploy is checked: at the block verify-script names, the one the deploy left the node
-    /// at, so a batch run after it is not read; at its head when it names none. Returns the fork.
+    /// Selects the node where a deploy is checked: at the block it left the node at, so a batch run after it is not
+    /// read. Returns the fork.
     function selectTheDeployBlock() internal returns (uint256 forkId) {
-        (bool named, uint256 number) = _deployBlock();
-        if (named) {
-            return vm.createSelectFork(_node(), number);
-        }
-        return vm.createSelectFork(_node());
+        return vm.createSelectFork(_node(), _checkedBlock());
     }
 
     /// A fork of the node just before the transactions the check replays, not selected: at the first, the transactions
@@ -264,7 +251,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         if (named) {
             return vm.createSelectFork(_node(), following);
         }
-        return vm.createSelectFork(_node(), _batchBlock());
+        return vm.createSelectFork(_node(), _checkedBlock());
     }
 
     // ── the checks ────────────────────────────────────────────────────────────────────────────────

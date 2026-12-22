@@ -166,8 +166,8 @@ signers executed a batch, runs what is left.
 
 Their checks read, and run nothing: the deploy and the batch are on the node already. A check is
 `<Script>_Deploy is NodeCheck, <the repo's blocks contract>`, or `<Script>_Batch` (`script/snap/NodeCheck.sol`). Its
-test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at the block verify-script's
-`--block` names, the one the deploy left the node at, or at its head without (`selectTheDeployBlock`), or
+test calls `checkTheDeploy(check, restoredFrom, comparedWith)`, which reads the node at the block verify-script names,
+the one the deploy left the node at (`selectTheDeployBlock`), or
 `checkTheBatch(check, restoredFrom, comparedWith)`, which reads it just after the batch's execution
 (`selectAfterTheBatch`): forked at the transaction that follows the execution in its block, which verify-batch names,
 or at its block when the execution ends it. Each reads mainnet at a block of the fork-block registry it compares with

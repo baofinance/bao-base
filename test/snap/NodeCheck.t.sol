@@ -96,18 +96,25 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     bytes32[] private _replayed;
     bool private _namesOthers;
 
+    /// The block checked read as the verify commands give it, from the environment, which no test sets.
+    bool private _readsTheEnvironmentsBlock;
+
     /// The replay's node, block and transactions: the Safe execution's, on mainnet.
     function _node() internal pure override returns (string memory) {
         return "mainnet";
     }
 
-    function _batchBlock() internal pure override returns (uint256) {
+    /// The block checked: the Safe execution's, unless a test reads the environment's.
+    function _checkedBlock() internal view override returns (uint256) {
+        if (_readsTheEnvironmentsBlock) {
+            return super._checkedBlock();
+        }
         return SAFE_EXECUTION_BLOCK;
     }
 
-    /// The block a deploy is checked at, named: the Safe execution's.
-    function _deployBlock() internal pure override returns (bool named, uint256 number) {
-        return (true, SAFE_EXECUTION_BLOCK);
+    /// `selectTheDeployBlock`, called from outside, for a test to expect its revert.
+    function selectTheDeployBlockFromOutside() external returns (uint256 forkId) {
+        return selectTheDeployBlock();
     }
 
     /// The Safe execution, unless a test names other transactions.
@@ -470,6 +477,14 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         selectTheDeployBlock();
 
         assertEq(block.number, SAFE_EXECUTION_BLOCK, "the block named");
+    }
+
+    /// A deploy is checked at the block the verify commands name, and at no other: given none, the check fails, naming
+    /// the variable it reads, rather than read the node's head, where a batch run after the deploy would be read too.
+    function test_selectTheDeployBlock_failsWhenNoBlockIsNamed() public {
+        _readsTheEnvironmentsBlock = true;
+        vm.expectRevert(bytes('vm.envUint: environment variable "BAO_CHECK_BLOCK" not found'));
+        this.selectTheDeployBlockFromOutside();
     }
 
     /// The node just before the transactions replayed, a batch's execution, has its block's earlier transactions
