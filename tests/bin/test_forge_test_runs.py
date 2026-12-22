@@ -43,6 +43,7 @@ _EVERY_RUN = [
 _STUB_FORGE = """#!/usr/bin/env bash
 if [[ "$1 $2" == "config --json" ]]; then echo '{"broadcast": "broadcast"}'; exit 0; fi
 if [[ "$*" == "--version" ]]; then echo "forge Version: 1.10.1"; exit 0; fi
+if [[ "$1" == "inspect" ]]; then printf 'Error: No contract found with the name `%s`\\n' "$2" >&2; exit 1; fi
 python3 - "$@" <<'EOF'
 import json, os, shutil, sys
 argv = sys.argv[1:]
@@ -1132,6 +1133,7 @@ _GOLD_READINGS = {
     "after.tsv": ["GOLD::pool\tcount()\t7", "GOLD::pool\tupdatedAt\t200"],
     "after-block.tsv": ["100\t200"],
     "names.tsv": [],
+    "implementations.tsv": [],
 }
 
 # The lines opening a received text's names, rules and state sections: each word, then what its entries' fields hold
@@ -1153,6 +1155,7 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
         "after.tsv": [f"GOLD::pool\towner()\t{multisig}"],
         "after-block.tsv": ["100\t200"],
         "names.tsv": [f"harbor_multisig\t{multisig}", f"the_pool\t{pool}"],
+        "implementations.tsv": [],
     }
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
@@ -1160,6 +1163,38 @@ def test_verify_proposes_the_state_files_names_and_the_checks_own(tmp_path):
     assert received.read_text() == (
         f"{_NAMES_LINE}\n  ['GOLD::pool', '{pool}'], # proposed\n  ['harbor_multisig', '{multisig}'], # proposed\n"
         f"]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n  ['GOLD::pool', 'owner()', 'GOLD::pool', 'harbor_multisig'],\n]\n"
+    ), seen["stderr"]
+
+
+# The received text proposes an implementation's name from the proxies the check read running it, which the check
+# wrote beside its readings, over the state files' label, made from every proxy they record running it.
+def test_verify_proposes_the_checks_implementation_names_over_the_state_files_labels(tmp_path):
+    (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
+    implementation = "0x" + "c1" * 20
+    local_state = {
+        **_STATE,
+        "implementations": {implementation: {"label": "CheckPool(*::*::pool)", "contractType": "CheckPool"}},
+    }
+    readings = {
+        **_GOLD_READINGS,
+        "before.tsv": [],
+        "after.tsv": [f"GOLD::pool\tERC-1967 implementation\t{implementation} (CheckPool)"],
+        "implementations.tsv": [f"CheckPool(GOLD::*::pool)\t{implementation}"],
+    }
+    seen = _verify_run(
+        tmp_path,
+        "verify-script",
+        [_SCRIPT_PATH, *_ON_THE_NODE],
+        node={"code": {implementation: "0x60"}},
+        readings=readings,
+        local_state=local_state,
+    )
+
+    received = seen["work"] / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.received.toml"
+    assert received.read_text() == (
+        f"{_NAMES_LINE}\n  ['CheckPool(GOLD::*::pool)', '{implementation}'], # proposed\n"
+        f"]\n\n{_RULES_LINE}\n]\n\n{_STATE_LINE}\n"
+        "  ['GOLD::pool', 'ERC-1967 implementation', '(absent)', 'CheckPool(GOLD::*::pool) (CheckPool)'],\n]\n"
     ), seen["stderr"]
 
 
@@ -1194,14 +1229,15 @@ def test_verify_writes_a_views_struct_answer_by_the_checks_build(tmp_path):
     assert "  ['GOLD::pool', 'terms().amount', '(absent)', '5']," in received.read_text().splitlines(), seen["stderr"]
 
 
-# A check folder without the names its check writes fails the command, naming the file.
-def test_verify_fails_on_a_check_folder_without_its_names(tmp_path):
+# A check folder without either file of names its check writes fails the command, naming the file.
+@pytest.mark.parametrize("names", ["names.tsv", "implementations.tsv"])
+def test_verify_fails_on_a_check_folder_without_its_names(tmp_path, names):
     (tmp_path / "work" / _APPROVED_FOLDER).mkdir(parents=True)
-    readings = {name: lines for name, lines in _GOLD_READINGS.items() if name != "names.tsv"}
+    readings = {name: lines for name, lines in _GOLD_READINGS.items() if name != names}
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=readings)
 
     assert seen["status"] == 1
-    assert "gold: no names.tsv, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
+    assert f"gold: no {names}, which a check writes beside its readings" in seen["stderr"], seen["stderr"]
 
 
 # With no approved file beside the check's source, verify fails, leaving the received text beside where it goes: the

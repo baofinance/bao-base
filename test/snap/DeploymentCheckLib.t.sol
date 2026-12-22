@@ -233,7 +233,7 @@ contract DeploymentCheckLibTest is Test {
     ) private returns (DeploymentCheckLib.PointCheck memory) {
         string memory folder = string.concat(FOLDERS, name);
         vm.createDir(folder, true);
-        string[4] memory files = ["before.tsv", "after.tsv", "after-block.tsv", "names.tsv"];
+        string[5] memory files = ["before.tsv", "after.tsv", "after-block.tsv", "names.tsv", "implementations.tsv"];
         for (uint256 i = 0; i < files.length; ++i) {
             vm.writeFile(string.concat(folder, "/", files[i]), "marker");
         }
@@ -491,5 +491,53 @@ contract DeploymentCheckLibTest is Test {
 
         assertFalse(vm.contains(_file("created", "before.tsv"), "GOLD::created"), "no reading before");
         assertTrue(_holds(_file("created", "after.tsv"), "GOLD::created", "count()", "9"), "the view after");
+    }
+
+    // ── the implementations' names ────────────────────────────────────────────────────────────────
+
+    function test_checkAt_namesAnImplementationByTheKeysOfTheProxiesItReadsRunningIt() public {
+        // Two pools under GOLD:: and one under SILVER:: run one implementation. The check names it by the keys of the
+        // proxies it reads running it, with `*` in each field where they differ: the SILVER:: pool, which it does not
+        // read, takes no part, so the name is CheckPool(GOLD::*::pool), not CheckPool(*::*::pool).
+        address first = address(new ERC1967ProxyLeftUninitialized(poolImplementation));
+        address second = address(new ERC1967ProxyLeftUninitialized(poolImplementation));
+        address outside = address(new ERC1967ProxyLeftUninitialized(poolImplementation));
+        string memory listing = string.concat(
+            _line("proxy\tGOLD::a::pool", vm.toString(first)),
+            _line("proxy\tGOLD::b::pool", vm.toString(second)),
+            _line("proxy\tSILVER::a::pool", vm.toString(outside)),
+            _line(string.concat("implementation\t", vm.toString(poolImplementation)), "CheckPool")
+        );
+        uint256 point = vm.snapshotState();
+
+        _check(_pointCheck(listing, "shared"), point, point);
+
+        assertEq(
+            _file("shared", "implementations.tsv"),
+            string.concat("CheckPool(GOLD::*::pool)\t", vm.toString(poolImplementation), "\n"),
+            "the implementation, by the keys of the proxies under the prefix running it"
+        );
+    }
+
+    function test_checkAt_namesTheImplementationsRunAtEitherPoint() public {
+        // The pool moves to its next version between the points. The version it runs at the reference and the one it
+        // runs at the point checked are each named by its key, the token's by the token's, a name and an address a
+        // line, those run at the reference first.
+        address next = address(new CheckPoolNext());
+        uint256 referencePoint = vm.snapshotState();
+        CheckPool(pool).upgradeTo(next);
+        uint256 checked = vm.snapshotState();
+
+        _check(_pointCheck(_withTheNextVersion(next), "upgraded"), referencePoint, checked);
+
+        assertEq(
+            _file("upgraded", "implementations.tsv"),
+            string.concat(
+                string.concat("CheckPool(GOLD::pool)\t", vm.toString(poolImplementation), "\n"),
+                string.concat("CheckToken(GOLD::token)\t", vm.toString(tokenImplementation), "\n"),
+                string.concat("CheckPoolNext(GOLD::pool)\t", vm.toString(next), "\n")
+            ),
+            "each implementation, by the key of the proxy running it at either point"
+        );
     }
 }

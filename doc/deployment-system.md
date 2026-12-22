@@ -204,7 +204,10 @@ the listing names. It fits a deploy of implementations only. The code check read
   by its outputs in that build, with eth-abi, and written an entry a field, named by its path after the reading:
   `config().redeemPeggedIncentiveConfig.incentiveRatios[0]`, a dynamic array by its `.length` and its elements. An
   answer that does not decode as the build's outputs stays in hex. An address the approved file does not name is
-  proposed one, marked `# proposed`: a state file's (a proxy's key, an implementation's label), else the check's own
+  proposed one, marked `# proposed`. An implementation a proxy the check reads runs is named by its type and the
+  keys of the proxies the check reads running it, `*` in each field where they differ: `CheckPool(GOLD::*::pool)`,
+  written to `implementations.tsv`. So its name does not depend on the proxies outside the check that run it, as a
+  state file's label does. Else a state file's name (a proxy's key, an implementation's label), else the check's own
   (`PointCheck.named`, written to `names.tsv`), `address(0)` for the zero address, else `address(` and its first four
   hex digits `)`, a digit more while that name is taken. It compares the changes with the file a reviewer approved,
   `<Check>.<folder>.approved.toml` beside the check: a TOML array for each section, `names`, `rules`, `state`, then

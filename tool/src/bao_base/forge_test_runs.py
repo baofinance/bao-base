@@ -513,8 +513,10 @@ def _approve(
     the check's source (which forge's `results` name), a folder with none failing until a reviewer approves: the changes
     from the folder's before state to its after state, and the lines of each of `execution`'s files in a section of
     their own, named by the kind and opened by what its fields hold. Every
-    address is named as the approved file names it, or proposed a name: the state files' (`named`, by lowercase
-    address), else the one the check wrote beside its readings; the block checked is a placeholder; a revert is
+    address is named as the approved file names it, or proposed a name: an implementation's by the proxies the check
+    read running it, as the check wrote it beside its readings (`implementations.tsv`); else the state files' (`named`,
+    by lowercase address); else the check's own, written beside its readings (`names.tsv`); the block checked is a
+    placeholder; a revert is
     written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
     are listed in the folder's `ruled.tsv`. A folder not as
     approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
@@ -535,16 +537,21 @@ def _approve(
     status = 0
     steps: list[str] = []
     for check in sorted(path for path in (folder / "checks").iterdir() if path.is_dir()):
-        missing = [name for name in ("after-block.tsv", "names.tsv") if not (check / name).is_file()]
+        written = ("after-block.tsv", "names.tsv", "implementations.tsv")
+        missing = [name for name in written if not (check / name).is_file()]
         if missing:
             LOGGER.error(f"{check}: no {' or '.join(missing)}, which a check writes beside its readings")
             status = 1
             continue
         number, time = (check / "after-block.tsv").read_text().split()
-        before, after, names = (
-            (check / name).read_text().splitlines() for name in ("before.tsv", "after.tsv", "names.tsv")
+        before, after, names, implementations = (
+            (check / name).read_text().splitlines()
+            for name in ("before.tsv", "after.tsv", "names.tsv", "implementations.tsv")
         )
-        own = {address.lower(): name for name, address in (line.split("\t") for line in names if line)}
+        own, running = (
+            {address.lower(): name for name, address in (line.split("\t") for line in lines if line)}
+            for lines in (names, implementations)
+        )
         approved = source.parent / f"{contract}.{check.name}.approved.toml"
         ruled = check / "ruled.tsv"
         try:
@@ -552,7 +559,7 @@ def _approve(
                 check_approval.Readings(before, after, kinds),
                 approved,
                 ruled,
-                {**own, **named},
+                {**own, **named, **running},
                 {number: "<block>", time: "<block time>"},
                 errors,
                 views,

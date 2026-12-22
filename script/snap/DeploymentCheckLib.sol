@@ -4,6 +4,8 @@ pragma solidity >=0.8.28 <0.9.0;
 import {Vm} from "forge-std/Vm.sol";
 import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {WellKnownAddress} from "@bao-script/deployment/FactoryDeployer.sol";
+import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
+import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {DeploymentSnapLib} from "@bao-script/snap/DeploymentSnapLib.sol";
 
 /// @title DeploymentCheckLib
@@ -47,9 +49,11 @@ library DeploymentCheckLib {
     /// prefix, views and storage, at the check's addresses, the proxies', those the proxies' views return at either
     /// point and the parties of `execution`; and each slot `execution` wrote on one of them that no layout names. A proxy
     /// that holds no code at `referencePoint`, one a deploy created, is read at `checked` alone. Writes the readings,
-    /// `before.tsv` and `after.tsv`, a reading a line, the block checked, `after-block.tsv` (its number and time), and
-    /// the check's names, `names.tsv`, a name and an address a line, for the runner to propose, to the check's folder.
-    /// Ends at the point checked.
+    /// `before.tsv` and `after.tsv`, a reading a line, the block checked, `after-block.tsv` (its number and time), the
+    /// check's names, `names.tsv`, and the name of each implementation a proxy under the prefix runs at either point,
+    /// `implementations.tsv`, each a name and an address a line, for the runner to propose, to the check's folder. An
+    /// implementation is named by its type and the keys of the proxies under the prefix running it, as a state records
+    /// it (`DeploymentState.recordImplementation`): `CheckPool(GOLD::*::pool)`. Ends at the point checked.
     function checkAt(
         PointCheck memory check,
         uint256 referencePoint,
@@ -77,6 +81,7 @@ library DeploymentCheckLib {
             names.p(bytes(string.concat(check.named[i].label, "\t", vm.toString(check.named[i].addr), "\n")));
         }
         vm.writeFile(string.concat(check.folder, "/names.tsv"), names.s());
+        vm.writeFile(string.concat(check.folder, "/implementations.tsv"), _implementationNames(atReference, atChecked));
         _write(
             string.concat(check.folder, "/after.tsv"),
             DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference), execution.written)
@@ -87,6 +92,33 @@ library DeploymentCheckLib {
             DeploymentSnapLib.readings(parsed, atReference, known, _layouts(atReference, atChecked), execution.written)
         );
         select(checked);
+    }
+
+    /// The name of each implementation the proxies `atReference` and `atChecked` run, a name and an address a line, in
+    /// the order first run: its type and the keys of the proxies running it, as a state records it. Split from
+    /// `checkAt`, which is otherwise too deep for the stack.
+    function _implementationNames(
+        DeploymentSnapLib.Target[] memory atReference,
+        DeploymentSnapLib.Target[] memory atChecked
+    ) private pure returns (string memory) {
+        DeploymentTypes.State memory running;
+        DeploymentSnapLib.Target[][2] memory points = [atReference, atChecked];
+        for (uint256 p = 0; p < points.length; ++p) {
+            for (uint256 i = 0; i < points[p].length; ++i) {
+                DeploymentTypes.ImplementationRecord memory record;
+                record.proxy = points[p][i].proxy.key;
+                record.contractType = points[p][i].contractType;
+                record.implementation = points[p][i].implementation;
+                DeploymentState.recordImplementation(running, record);
+            }
+        }
+        DynamicBufferLib.DynamicBuffer memory names;
+        for (uint256 i = 0; i < running.implementations.length; ++i) {
+            DeploymentTypes.ImplementationRecord memory record = running.implementations[i];
+            string memory name = string.concat(record.contractType, "(", record.proxy, ")");
+            names.p(bytes(string.concat(name, "\t", vm.toString(record.implementation), "\n")));
+        }
+        return names.s();
     }
 
     /// For each of `found`, the types whose layouts its storage is read by: its own, and the type it is read as in
