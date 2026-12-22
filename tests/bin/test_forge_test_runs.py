@@ -781,7 +781,7 @@ def test_verify_script_runs_the_scripts_deploy_check_on_the_node(tmp_path):
     assert call["listing"].splitlines()[0] == "proxy\tGOLD::pool\t0x00000000000000000000000000000000000000A1"
     assert call["env"]["BAO_CHECK_FOLDER"] == f"{folder}/checks"
     lines = seen["stderr"].splitlines()
-    assert f"INFO  verify-script {_SCRIPT}: {_SCRIPT}_Deploy, read on local" in lines, lines
+    assert f"INFO  verify-script {_SCRIPT_PATH}: {_SCRIPT}_Deploy, read on local" in lines, lines
     listing = f"INFO  listing:    {folder}/listing.tsv, from deployments/local/mainnet/harbor_v1.state.json"
     assert listing in lines, lines
 

@@ -152,10 +152,12 @@ run-batch
 executes each batch; on a network the Safe's signers do, so the command stops at the first batch the network does not
 hold, naming the command to run again once they have. Nothing is sent without `--broadcast`: the deploy is a dry run,
 and the command stops after it. `-v` goes to the deploy and both checks; forge's arguments after `--` go to both
-checks, as after `--` run-script takes the script's entry point. Each step's section opens with the command that
-does it alone. A failed deploy or batch stops it; a failed check does not, so one run leaves both received files to
-review. It ends with each step's result, and fails when any step did; a local run ends with the command that does the
-same on the network. What the node holds already is not run again, read from the node: the deploy, when it holds a
+checks, as after `--` run-script takes the script's entry point. Each step's section is headed by the command that
+does it alone, whole, as it is typed from the folder the run is in; a batch on a network, which no command executes,
+by its file. A failed deploy or batch stops it; a failed check does not, so one run leaves both received files to
+review. It ends with each step's result, the step named as its section is headed, and fails when any step did; a local
+run ends with the command that does the same on the network. What the node holds already is not run again, read from
+the node: the deploy, when it holds a
 receipt of each transaction of one of forge's records of the script's broadcasts, every record read, as a local run's
 and a network run's share the chain's folder; a batch, when a block after the deploy's holds its execution, searched
 only in the blocks where the batch's signer acts, found by bisection on its transaction count on the local node and on

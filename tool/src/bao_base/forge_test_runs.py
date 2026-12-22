@@ -627,7 +627,7 @@ def verify_script(argv: Sequence[str]) -> Verified:
         BLOCK_VARIABLE: str(block),
         TRANSACTIONS_VARIABLE: str(transactions),
     }
-    LOGGER.info(f"verify-script {script}: {contract}, read on {node}")
+    LOGGER.info(f"verify-script {given.script}: {contract}, read on {node}")
     LOGGER.info(f"deploy:     {how}")
     LOGGER.info(f"transactions: {transactions}, {_some(len(found.transactions), 'transaction')}")
     LOGGER.info(f"block:      {block}, {which}")

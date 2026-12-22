@@ -26,10 +26,12 @@ command's own:
 On a network a batch the node does not hold stops the run, which does not fail: the Safe's signers execute it, and the
 same command, run again, finds it and checks it.
 
-Each step is a section of the run's output, headed by the step: the command that does it alone; whether it runs, and
-how that is known; a check always runs, and says the block it reads; then what the step's own command prints, and the
-step's result. A summary of each step's result ends the run, under a failed check each step that acts on its failures,
-as the check printed it; a local run's ends with the command that does the same on the network.
+Each step is a section of the run's output, headed by the command that does the step alone, whole, as it is typed from
+the folder the run is in (`bao_base_run.typed`): whether it runs, and how that is known; a check always runs, and says
+the block it reads; then what the step's own command prints, and the step's result. No command executes a batch on a
+network: that step is headed by its file, and says who executes it. A summary of each step's result ends the run, each
+step named as its section is headed, under a failed check each step that acts on its failures, as the check printed
+it; a local run's ends with the command that does the same on the network.
 
 A step that changes the node stops the run when it fails, as what follows needs it: the deploy, a deploy the node does
 not hold after its run, or a batch of which nothing is applied. A check that fails does not: the batch still runs and
@@ -131,7 +133,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         elsewhere.append(f"On {network}, the same: {again} --account {arguments.account or '<name>'}{passed}")
 
     summary: list[str] = []
-    title = f"run-script {script}"
     deploy = [
         *options,
         *on,
@@ -139,13 +140,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         *(["--account", arguments.account] if arguments.account else []),
         *verbosity,
     ]
-    command = f"Command: {bao_base_run.typed(['run-script', *deploy])}"
+    title = bao_base_run.typed(["run-script", *deploy])
     found, how = script_deploy.deployed(name, network, local)
     if found is not None:
         listed = [f"  {file}" for file in found.saved] or ["  none"]
         _section(
             title,
-            command,
             f"Skipped: {where} holds this deploy already.",
             f"How it knows: {how}",
             "The batches that run saved, in order:",
@@ -154,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary.append(f"{PASSED} {title}: skipped, {where} holds it already")
         saved, deployed_at = found.saved, found.block
     else:
-        _section(title, command, f"Run: {where} does not hold this deploy.", f"How it knows: {how}")
+        _section(title, f"Run: {where} does not hold this deploy.", f"How it knows: {how}")
         saved = run_script.main(deploy)
         if not broadcast:
             _result(
@@ -175,32 +175,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = f"deployed, its last transaction in block {deployed_at}"
         _result(summary, title, PASSED, f"{result}; batches saved: {len(saved)}")
 
-    title = f"verify-script {script} --block {deployed_at}"
     verify = [*options, *on, "--block", str(deployed_at), *checked]
-    _section(
-        title,
-        f"Command: {bao_base_run.typed(['verify-script', *verify])}",
-        ALWAYS,
-        f"It reads block {deployed_at}, the deploy's block.",
-    )
+    title = bao_base_run.typed(["verify-script", *verify])
+    _section(title, ALWAYS, f"It reads block {deployed_at}, the deploy's block.")
     failed = _checked(summary, title, forge_test_runs.verify_script(verify))
 
     after = deployed_at
     for file in saved:
-        title = f"run-batch {file}"
+        # who executes the batch, where no command does
+        signers: list[str] = []
         if local:
-            execute = ["run-batch", str(file), "--salt", salt, "--network", network, "--local"]
-            command = f"Command: {bao_base_run.typed(execute)}"
+            title = bao_base_run.typed(["run-batch", str(file), "--salt", salt, "--network", network, "--local"])
         else:
-            command = f"Command: none: on {network} the Safe's signers execute it, from {file} loaded in the Safe app"
+            title = f"batch {file}"
+            signers.append(
+                f"Command: none: on {network} the Safe's signers execute it, from {file} loaded in the Safe app"
+            )
         block, how = batch_execution.first_execution(file, after, node, local)
         if block is not None:
-            _section(title, command, f"Skipped: {where} holds this batch already.", f"How it knows: {how}")
+            _section(title, *signers, f"Skipped: {where} holds this batch already.", f"How it knows: {how}")
             summary.append(f"{PASSED} {title}: skipped, {where} holds it already, in block {block}")
         elif not local:
             _section(
                 title,
-                command,
+                *signers,
                 f"Waiting: {where} does not hold this batch.",
                 f"How it knows: {how}",
                 f"Next: the Safe's signers execute it; then run again: {bao_base_run.typed(['run-and-verify', *argv])}",
@@ -208,25 +206,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary.append(f"{WAITING} {title}: waiting for the Safe's signers to execute it")
             break
         elif not broadcast:
-            _section(title, command, f"Not run: {where} does not hold this batch.", f"How it knows: {how}")
+            _section(title, f"Not run: {where} does not hold this batch.", f"How it knows: {how}")
             _result(summary, title, WAITING, "not run: run-batch sends, and the run has no --broadcast")
             break
         else:
-            _section(title, command, f"Run: {where} does not hold this batch.", f"How it knows: {how}")
+            _section(title, f"Run: {where} does not hold this batch.", f"How it knows: {how}")
             block = run_batch.execute(file, network, None)
             if block is None:
                 _result(summary, title, FAILED, "nothing of it applied, so the run stops")
                 failed = True
                 break
             _result(summary, title, PASSED, f"landed in block {block}")
-        title = f"verify-batch {file} --block {block}"
         check = [str(file), "--salt", salt, "--network", network, *on, "--block", str(block), *checked]
-        _section(
-            title,
-            f"Command: {bao_base_run.typed(['verify-batch', *check])}",
-            ALWAYS,
-            f"It reads block {block}, the batch's block.",
-        )
+        title = bao_base_run.typed(["verify-batch", *check])
+        _section(title, ALWAYS, f"It reads block {block}, the batch's block.")
         failed = _checked(summary, title, forge_test_runs.verify_batch(check)) or failed
         after = block
 

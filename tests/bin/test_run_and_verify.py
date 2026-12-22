@@ -140,6 +140,16 @@ def _check(file, block):
     )
 
 
+def _run_batch(file):
+    return ("run-batch", str(file), "--salt", "harbor_v1", "--network", "mainnet", "--local")
+
+
+def _typed(*command):
+    """A step as the run names it, by the command that does it alone, whole: `command` as `bao_base_run.typed`, replaced
+    here, writes it."""
+    return "$ " + " ".join(command)
+
+
 def _summary(printed, where="the local node"):
     """The lines of the summary that ends a run, under its heading, without their indentation: an info record, or the
     text of the error record when the run failed."""
@@ -183,7 +193,9 @@ def test_a_deploy_found_on_the_node_is_not_run_again(monkeypatch, capsys):
 
     assert run_and_verify.main(LOCAL) == 0
     assert steps.steps() == [_deploy_check(80), ("run-batch", str(FIRST), "mainnet", None), _check(FIRST, 81)]
-    assert _summary(capsys.readouterr().err)[0] == f"✓ run-script {SCRIPT}: skipped, the local node holds it already"
+    assert _summary(capsys.readouterr().err)[0] == (
+        f"✓ {_typed('run-script', *LOCAL)}: skipped, the local node holds it already"
+    )
 
 
 # A deploy run is checked at the block of its last transaction, which the node is searched for after the run: on a
@@ -195,9 +207,8 @@ def test_a_deploy_run_is_checked_at_the_block_of_its_last_transaction(monkeypatc
 
     assert run_and_verify.main(NETWORK) == 0
     assert steps.steps()[1] == ("verify-script", *OPTIONS, "--block", "88", "-vv")
-    assert f"✓ run-script {SCRIPT}: deployed, its last transaction in block 88; batches saved: 1" in _summary(
-        capsys.readouterr().err, "mainnet"
-    )
+    deployed = f"✓ {_typed('run-script', *NETWORK)}: deployed, its last transaction in block 88; batches saved: 1"
+    assert deployed in _summary(capsys.readouterr().err, "mainnet")
 
 
 # A batch the node holds is not run again, and is checked at the block it is in. The node is searched for each batch
@@ -214,43 +225,38 @@ def test_a_batch_found_on_the_node_is_not_run_again_and_is_checked_at_its_block(
         ("run-batch", str(SECOND), "mainnet", None),
         _check(SECOND, 85),
     ]
-    assert f"✓ run-batch {FIRST}: skipped, the local node holds it already, in block 84" in _summary(
+    assert f"✓ {_typed(*_run_batch(FIRST))}: skipped, the local node holds it already, in block 84" in _summary(
         capsys.readouterr().err
     )
 
 
-# Each step is a section of its own, headed by the step: the command that does it alone; a step the node holds says it
-# is skipped and how that is known, the deploy naming the batches its run saved; a check says it always runs and the
-# block it reads; each step run ends with its result.
+# Each step is a section of its own, headed by the command that does it alone, whole, as a person types it; a step the
+# node holds says it is skipped and how that is known, the deploy naming the batches its run saved; a check says it
+# always runs and the block it reads; each step run ends with its result.
 def test_each_step_is_a_section_naming_its_command_whether_it_ran_and_how_that_is_known(monkeypatch, capsys):
     _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST, SECOND]), held={FIRST: 84}, blocks=[85])
 
     run_and_verify.main(LOCAL)
 
     expected = [
-        f"INFO  run-script {SCRIPT}",
-        f"      Command: $ run-script {' '.join(OPTIONS)} --local --broadcast -vv",
+        f"INFO  $ run-script {' '.join(OPTIONS)} --local --broadcast -vv",
         "      Skipped: the local node holds this deploy already.",
         f"      How it knows: {DEPLOY_HOW}",
         "      The batches that run saved, in order:",
         f"        {FIRST}",
         f"        {SECOND}",
-        f"INFO  verify-script {SCRIPT} --block 80",
-        f"      Command: $ verify-script {' '.join(OPTIONS)} --local --block 80 -vv",
+        f"INFO  $ verify-script {' '.join(OPTIONS)} --local --block 80 -vv",
         f"      {ALWAYS}",
         "      It reads block 80, the deploy's block.",
         "INFO  Result: passed",
-        f"INFO  run-batch {FIRST}",
-        f"      Command: $ run-batch {FIRST} --salt harbor_v1 --network mainnet --local",
+        f"INFO  $ run-batch {FIRST} --salt harbor_v1 --network mainnet --local",
         "      Skipped: the local node holds this batch already.",
         f"      How it knows: {BATCH_HOW}",
-        f"INFO  verify-batch {FIRST} --block 84",
-        f"      Command: $ verify-batch {FIRST} --salt harbor_v1 --network mainnet --local --block 84 -vv",
+        f"INFO  $ verify-batch {FIRST} --salt harbor_v1 --network mainnet --local --block 84 -vv",
         f"      {ALWAYS}",
         "      It reads block 84, the batch's block.",
         "INFO  Result: passed",
-        f"INFO  run-batch {SECOND}",
-        f"      Command: $ run-batch {SECOND} --salt harbor_v1 --network mainnet --local",
+        f"INFO  $ run-batch {SECOND} --salt harbor_v1 --network mainnet --local",
         "      Run: the local node does not hold this batch.",
         f"      How it knows: {BATCH_HOW}",
         "INFO  Result: landed in block 85",
@@ -265,8 +271,7 @@ def test_a_deploy_run_says_why_and_ends_with_its_result(monkeypatch, capsys):
     run_and_verify.main(LOCAL)
 
     expected = [
-        f"INFO  run-script {SCRIPT}",
-        f"      Command: $ run-script {' '.join(OPTIONS)} --local --broadcast -vv",
+        f"INFO  $ run-script {' '.join(OPTIONS)} --local --broadcast -vv",
         "      Run: the local node does not hold this deploy.",
         f"      How it knows: {DEPLOY_HOW}",
         f"INFO  Result: deployed, its last transaction in block {DEPLOYED}; batches saved: 1",
@@ -283,7 +288,8 @@ def test_a_deploy_run_that_sends_nothing_is_checked_at_the_block_its_batches_wer
     assert run_and_verify.main(LOCAL) == 0
     assert steps.steps()[1] == _deploy_check(77)
     assert _summary(capsys.readouterr().err)[0] == (
-        f"✓ run-script {SCRIPT}: deployed, sending no transaction, its batches built at block 77; batches saved: 1"
+        f"✓ {_typed('run-script', *LOCAL)}: deployed, sending no transaction, its batches built at block 77; "
+        "batches saved: 1"
     )
 
 
@@ -295,7 +301,7 @@ def test_a_broadcast_whose_deploy_is_not_found_afterwards_stops_the_run(monkeypa
     assert run_and_verify.main(LOCAL) == 1
     assert [call[0] for call in steps.steps()] == ["run-script"]
     assert _summary(capsys.readouterr().err)[0] == (
-        f"✗ run-script {SCRIPT}: the local node does not hold it after the run: {DEPLOY_HOW}"
+        f"✗ {_typed('run-script', *LOCAL)}: the local node does not hold it after the run: {DEPLOY_HOW}"
     )
 
 
@@ -319,7 +325,8 @@ def test_stops_when_a_batch_fails_its_check_not_run(monkeypatch, capsys):
 
 
 # A check that fails does not stop the run: the batch still runs and its check writes its received file. The run fails,
-# its summary giving each step's result, and under a failed check each step that acts on its failures.
+# its summary giving each step's result, the step named by its whole command, which run alone does that step again; and
+# under a failed check each step that acts on its failures.
 def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
     approve, review = "approve, once reviewed: mv a.received.toml a.approved.toml", "review: git difftool b c"
     steps = _Steps(
@@ -332,13 +339,15 @@ def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
 
     assert run_and_verify.main(LOCAL) == 1
     assert [call[0] for call in steps.steps()] == ["run-script", "verify-script", "run-batch", "verify-batch"]
+    on_the_node = "--salt harbor_v1 --network mainnet --local"
     assert _summary(capsys.readouterr().err)[:6] == [
-        f"✓ run-script {SCRIPT}: deployed, its last transaction in block {DEPLOYED}; batches saved: 1",
-        f"✗ verify-script {SCRIPT} --block {DEPLOYED}: failed, as printed above",
+        f"✓ $ run-script {SCRIPT} {on_the_node} --broadcast -vv: deployed, its last transaction in block {DEPLOYED}; "
+        "batches saved: 1",
+        f"✗ $ verify-script {SCRIPT} {on_the_node} --block {DEPLOYED} -vv: failed, as printed above",
         f"  {approve}",
         f"  {review}",
-        f"✓ run-batch {FIRST}: landed in block 101",
-        f"✗ verify-batch {FIRST} --block 101: failed, as printed above",
+        f"✓ $ run-batch {FIRST} {on_the_node}: landed in block 101",
+        f"✗ $ verify-batch {FIRST} {on_the_node} --block 101 -vv: failed, as printed above",
     ]
 
 
@@ -365,8 +374,9 @@ def test_a_run_without_broadcast_is_a_dry_run_of_the_deploy_and_stops_after_it(m
 
     assert run_and_verify.main([*OPTIONS, "--local", "-vv"]) == 0
     assert steps.steps() == [("run-script", *OPTIONS, "--local", "-vv")]
+    dry_run = _typed("run-script", *OPTIONS, "--local", "-vv")
     assert _summary(capsys.readouterr().err)[0] == (
-        f"⏸ run-script {SCRIPT}: a dry run, which deploys nothing, so nothing to check; batches saved for review: 1"
+        f"⏸ {dry_run}: a dry run, which deploys nothing, so nothing to check; batches saved for review: 1"
     )
 
 
@@ -378,7 +388,7 @@ def test_a_run_without_broadcast_runs_no_batch_the_node_does_not_hold(monkeypatc
     assert run_and_verify.main([*OPTIONS, "--local", "-vv"]) == 0
     assert steps.steps() == [_deploy_check(80)]
     assert _summary(capsys.readouterr().err)[2] == (
-        f"⏸ run-batch {FIRST}: not run: run-batch sends, and the run has no --broadcast"
+        f"⏸ {_typed(*_run_batch(FIRST))}: not run: run-batch sends, and the run has no --broadcast"
     )
 
 
@@ -404,6 +414,7 @@ def test_on_a_network_each_step_reads_the_network_and_no_batch_is_run(monkeypatc
 
 # On a network a batch the Safe's signers have not executed stops the run, which does not fail: it says what the
 # signers do, and the command that, run again once they have, finds the batch and checks it. Later batches wait too.
+# No command executes a batch on a network, so the step is named by its file, not by a command.
 def test_a_network_run_stops_at_a_batch_not_executed_naming_the_command_to_run_again(monkeypatch, capsys):
     steps = _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST, SECOND]))
 
@@ -411,16 +422,16 @@ def test_a_network_run_stops_at_a_batch_not_executed_naming_the_command_to_run_a
     assert [call[:2] for call in steps.calls] == [("verify-script", SCRIPT), ("search", str(FIRST))]
     printed = capsys.readouterr().err
     expected = [
-        f"INFO  run-batch {FIRST}",
+        f"INFO  batch {FIRST}",
         f"      Command: none: on mainnet the Safe's signers execute it, from {FIRST} loaded in the Safe app",
         "      Waiting: mainnet does not hold this batch.",
         f"      How it knows: {BATCH_HOW}",
         f"      Next: the Safe's signers execute it; then run again: $ run-and-verify {' '.join(NETWORK)}",
     ]
     lines = printed.splitlines()
-    start = lines.index(f"INFO  run-batch {FIRST}")
+    start = lines.index(f"INFO  batch {FIRST}")
     assert lines[start : start + len(expected)] == expected
-    assert _summary(printed, "mainnet")[-1] == f"⏸ run-batch {FIRST}: waiting for the Safe's signers to execute it"
+    assert _summary(printed, "mainnet")[-1] == f"⏸ batch {FIRST}: waiting for the Safe's signers to execute it"
 
 
 # A local run ends with the command that does the same on the network, its account to be named; a network run does not.
