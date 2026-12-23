@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Sequence
+from types import FrameType
 from typing import NamedTuple, NoReturn
 
 
@@ -45,13 +46,25 @@ class Stopped(BaseException):
 
 def wait(process: subprocess.Popen, interrupted: bool = False) -> Ended:
     """Wait for `process` to end, through every Ctrl-C, each of which reaches it too. `interrupted` says whether a
-    Ctrl-C reached this process before the wait. Raises Stopped when a signal ended it."""
-    while True:
-        try:
-            status = process.wait()
-            break
-        except KeyboardInterrupt:
-            interrupted = True
+    Ctrl-C reached this process before the wait. Raises Stopped when a signal ended it.
+
+    During the wait a SIGINT is recorded and raises nothing, as Python's `signal` documentation advises a program that
+    must be reliable, and as bash and POSIX's `system()` set SIGINT aside while they wait. The system gives a program's
+    end once: a KeyboardInterrupt raised after it gave it, and before Popen kept it, would lose it, and Popen would then
+    answer 0. A SIGINT this process ignores stays ignored. Python sets a signal's handler only on a process's main
+    thread: a wait on another thread raises ValueError."""
+
+    def record(number: int, frame: FrameType | None) -> None:
+        nonlocal interrupted
+        interrupted = True
+
+    found = signal.getsignal(signal.SIGINT)
+    if found is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, record)
+    try:
+        status = process.wait()
+    finally:
+        signal.signal(signal.SIGINT, found)
     ended = Ended(status, interrupted)
     if status < 0:
         raise Stopped(ended)
