@@ -3,8 +3,11 @@ pragma solidity 0.8.30;
 
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
+import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
+import {IHarborFixedOwnable} from "@bao/interfaces/IHarborFixedOwnable.sol";
 import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
 
 /// @dev The Harbor multisig: the pauser's owner, written into its code for a deterministic deployment.
@@ -54,8 +57,10 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v
     function supportsInterface(bytes4 interfaceId) public view virtual override returns (bool) {
         return
             interfaceId == type(IHarborPauser_v1).interfaceId ||
+            interfaceId == type(IHarborFixedOwnable).interfaceId ||
+            interfaceId == type(IERC5313).interfaceId ||
             interfaceId == type(IERC1822Proxiable).interfaceId ||
-            super.supportsInterface(interfaceId);
+            interfaceId == type(IERC165).interfaceId;
     }
 
     /// @inheritdoc IHarborPauser_v1

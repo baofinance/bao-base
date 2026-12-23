@@ -63,15 +63,15 @@ paths:
   A function whose return type or meaning changes takes a new name.
 - **A contract answers ERC-165 true for each interface it inherits, and false for every other.**
   OpenZeppelin's `IERC165`: `supportsInterface` "Returns true if this contract implements the interface
-  defined by `interfaceId`". A base that has a `supportsInterface` answers each interface it implements
-  (`HarborOwnable` answers `IERC5313`). A base that has none gets none (`TokenHolder_v2`, OpenZeppelin's
-  `UUPSUpgradeable` and `EIP712`): a contract that inherits two bases that answer names both in an
-  `override` list. The concrete contract answers its own interfaces and each one its bases leave
-  unanswered (`ITokenHolder`, `IERC1822Proxiable`, `IERC5267`). An interface that declares no function
-  has the id 0, which names nothing: it is not checked. `yarn
-  validate`'s `supports-interface` checks that each interface asked for inherits nothing, that no caller in
-  `src/` or `script/` uses `ERC165Checker`, and that each contract answers true for each interface it
-  inherits, and false for the build's others and for `0xffffffff`.
+  defined by `interfaceId`". **A new concrete contract lists the id of each interface it inherits,
+  `IERC165`'s included, in its one `supportsInterface`, and calls no `super`:** the compiler then emits none
+  of its bases' answers, and no order of bases can hide one. Solady's `ERC721` lists its set so. A base's
+  `supportsInterface` is kept as it is, for the deployed versions that answer through it, and no base gains
+  one or a new id. An interface that declares no function has the id 0, which names nothing: it is not
+  checked. `yarn validate`'s `supports-interface` checks that each interface asked for inherits nothing,
+  that no caller in `src/` or `script/` uses `ERC165Checker`, and that each contract answers true for each
+  interface it inherits, and false for the build's others and for `0xffffffff`: a list that misses an id,
+  or one a base gains later, is named.
 
 ## Wire related contracts by predicted address
 

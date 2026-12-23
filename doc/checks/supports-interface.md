@@ -34,10 +34,9 @@ A caller refuses a contract it could read, or calls one through functions it lac
 
 ## The fix
 
-- Where the base that implements `I` has a `supportsInterface`, answer `interfaceId == type(I).interfaceId` there.
-- Otherwise answer `I` in the concrete contract. A base that has no `supportsInterface`, such as `TokenHolder_v2` or
-  OpenZeppelin's `UUPSUpgradeable` and `EIP712`, gets none: a contract that inherits two bases that answer names both
-  in an `override` list.
+- Answer `interfaceId == type(I).interfaceId` in the concrete contract's `supportsInterface`. A new contract lists
+  there the id of each interface it inherits, `IERC165`'s included, and calls no `super`. A base gains no
+  `supportsInterface` and no new id.
 - Answer no id the contract does not inherit.
 - Declare in `I` every function a caller calls through it, and let `I` inherit nothing.
 - Ask with a call to `supportsInterface` itself: `IERC165(target).supportsInterface(type(I).interfaceId)`.

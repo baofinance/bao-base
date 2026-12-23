@@ -12,8 +12,12 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
 import {IERC5267} from "@openzeppelin/contracts/interfaces/IERC5267.sol";
+import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
 import {HarborOwnableRoles} from "@bao/HarborOwnableRoles.sol";
+import {IHarborOwnable} from "@bao/interfaces/IHarborOwnable.sol";
+import {IHarborRoles} from "@bao/interfaces/IHarborRoles.sol";
 
 import {IMintableRole} from "@bao/interfaces/IMintableRole.sol";
 import {IBurnableRole} from "@bao/interfaces/IBurnableRole.sol";
@@ -87,7 +91,10 @@ contract MintableBurnableERC20_v2 is
             interfaceId == type(IBurnableFrom).interfaceId ||
             interfaceId == type(IERC5267).interfaceId ||
             interfaceId == type(IERC1822Proxiable).interfaceId ||
-            super.supportsInterface(interfaceId);
+            interfaceId == type(IHarborOwnable).interfaceId ||
+            interfaceId == type(IHarborRoles).interfaceId ||
+            interfaceId == type(IERC5313).interfaceId ||
+            interfaceId == type(IERC165).interfaceId;
     }
 
     /// @inheritdoc IMintable
