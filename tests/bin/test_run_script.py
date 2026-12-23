@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from bao_base import log, run_script
+from bao_base import anvil_fork, log, run_script
 
 NOW = datetime(2026, 8, 25, 12, 30, 45, tzinfo=timezone.utc)
 
@@ -878,13 +878,13 @@ def test_a_local_run_funds_the_owner_by_a_transfer_and_rewrites_no_state(project
         assert command[-1] == NODE_FACTORY_OWNER, command
 
 
-def test_a_local_run_has_the_node_stamp_blocks_12_seconds_apart_before_it_sends(project, monkeypatch):
+def test_a_local_run_has_the_node_stamp_blocks_apart_before_it_sends(project, monkeypatch):
     # The node's clock then moves by its blocks, not by the wall clock between runs: a price feed the fork holds, which
     # nothing updates on the node, goes stale only after its heartbeat's worth of blocks.
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
     calls = project.calls
 
-    paced = _position(calls, "cast", "rpc", "anvil_setBlockTimestampInterval", "12")
+    paced = _position(calls, "cast", "rpc", "anvil_setBlockTimestampInterval", str(anvil_fork.BLOCK_SECONDS))
     funded = _sends(calls, "--value")
     assert -1 not in (paced, funded), calls
     assert paced < funded, calls

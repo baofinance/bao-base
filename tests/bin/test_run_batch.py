@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bao_base import BAO_BASE, run_batch
+from bao_base import BAO_BASE, anvil_fork, run_batch
 
 RUN_BATCH = Path(sys.executable).parent / "bao-run-batch"
 NODE_STUB = Path(__file__).resolve().parent / "run_batch_node.py"
@@ -193,14 +193,14 @@ def test_a_completed_batch_prints_its_transactions_and_its_check(tmp_path):
         assert f"      Its check:    {runner} {check}" in lines, lines
 
 
-def test_the_node_stamps_blocks_12_seconds_apart_before_the_batch_is_sent(tmp_path):
+def test_the_node_stamps_blocks_apart_before_the_batch_is_sent(tmp_path):
     # The batch's block is then stamped by the node's blocks, not by the wall clock since the deploy: a price feed the
     # fork holds, which nothing updates on the node, goes stale only after its heartbeat's worth of blocks.
     done, node, commands = run(tmp_path, [batch_file(tmp_path, "a", range(1, 3))])
 
     assert done.returncode == 0, done.stderr
-    assert node["block_seconds"] == 12
-    paced = commands.index(["rpc", "anvil_setBlockTimestampInterval", "12"])
+    assert node["block_seconds"] == anvil_fork.BLOCK_SECONDS
+    paced = commands.index(["rpc", "anvil_setBlockTimestampInterval", str(anvil_fork.BLOCK_SECONDS)])
     assert paced < next(index for index, command in enumerate(commands) if command[0] == "send"), commands
 
 

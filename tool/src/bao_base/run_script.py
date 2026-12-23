@@ -19,9 +19,9 @@ environment. A script on a signature of its own takes it through `--`, which rep
 is forge's verbosity.
 
 On a local node the runner first refuses a local state folder that does not describe the node
-(`anvil_fork.local_state_refusal`), then prepares the node for the run: it has the node stamp each new block a slot after
-the last (`anvil_fork.stamp_blocks_apart`), funds BaoFactory's owner by a transfer and, when the run sends as anvil's
-default account, makes that account a BaoFactory operator. A run executes none of
+(`anvil_fork.local_state_refusal`), then prepares the node for the run: it has the node stamp each new block
+`anvil_fork.BLOCK_SECONDS` after the last (`anvil_fork.stamp_blocks_apart`), funds BaoFactory's owner by a transfer
+and, when the run sends as anvil's default account, makes that account a BaoFactory operator. A run executes none of
 the batches it saves: it ends by naming each, in the order saved, for its signer, or after a dry run,
 which deployed nothing, for review only. A broadcast also prints the transactions it sent, read from
 forge's record of the run, comma-separated as a check of the deploy takes them, and, before the batches, the

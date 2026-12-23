@@ -8,8 +8,9 @@ the local node, foundry.toml's `local`, run-batch stands in for the signers: it 
 transaction, from the batch's signer, impersonated, and then mines them all into one block. The signer is `owner()` of
 the first call's target, or the address `--from` gives. The node's chain id must be the one the file names, and the
 local state folder must describe the node (`anvil_fork.local_state_refusal`): a call to an address the node holds no
-code at succeeds doing nothing. Before sending, run-batch has the node stamp each new block a slot after the last
-(`anvil_fork.stamp_blocks_apart`), so the batch's block is stamped by the node's blocks, not the wall clock.
+code at succeeds doing nothing. Before sending, run-batch has the node stamp each new block `anvil_fork.BLOCK_SECONDS`
+after the last (`anvil_fork.stamp_blocks_apart`), so the batch's block is stamped by the node's blocks, not the wall
+clock.
 
 Each call is sent at its own nonce, counted on from the signer's, without waiting for the one before it, with automatic
 mining off: the node estimates each call's gas on the state the calls before it leave. Then one block is mined. It must
