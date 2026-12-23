@@ -170,6 +170,15 @@ A backfill or a format change is a normal, repeatable run of the tool that owns 
 is missing and fills it, and a second run changes nothing. Never a one-off script or hand-typed values. A
 step people must remember after an event becomes a check that CI runs.
 
+### A mess is put right by the tool, never by hand
+A mess is state that is wrong or left over: a stale tag, a stray file, a wrong entry. Do not put it right by
+hand or with a one-off command. Provide the tool that owns that state, new or changed, so that it:
+- **does not create the mess**: its normal run leaves the state right;
+- **repairs a mess made some other way**, by an earlier version of the tool or by hand: its normal run finds
+  what is wrong and puts it right, and a second run changes nothing.
+
+The user runs the tool. Never delete or rewrite the state yourself.
+
 ### A report changes nothing
 A command that reports (a status, a check, doctor) changes nothing, a fetch included. A command that
 needs fetched data fetches it itself. Never propose running one command for a side effect another needs.
