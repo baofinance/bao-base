@@ -7,7 +7,7 @@ src/HarborPauser_v1.sol:HarborPauser_v1
 | owner             |   356 | 3.560e+02 |
 | paused            |   230 | 2.300e+02 |
 | proxiableUUID     |   325 | 3.250e+02 |
-| supportsInterface |   505 | 5.050e+02 |
+| supportsInterface |   566 | 5.660e+02 |
 | upgradeToAndCall  |  8841 | 8.841e+03 |
 
 src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
@@ -30,7 +30,7 @@ src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | owner             |   4618 | 4.618e+03 |
 | permit            |  57422 | 5.742e+04 |
 | proxiableUUID     |    415 | 4.150e+02 |
-| supportsInterface |   1250 | 1.250e+03 |
+| supportsInterface |   1130 | 1.130e+03 |
 | symbol            |   3236 | 3.236e+03 |
 | totalSupply       |   2326 | 2.326e+03 |
 | transfer          |  30023 | 3.002e+04 |

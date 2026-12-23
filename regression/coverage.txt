@@ -29,11 +29,11 @@
 | src/ERC165.sol                          | ✓ 100% (2/2)       | ✓ 100% (2/2)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
 | src/HarborFixedOwnable.sol              | ✓ 100% (19/19)     | ✓ 100% (17/17)     | ✓ 100% (4/4)     | ✓ 100% (6/6)     |
 | src/HarborFixedOwnableRoles.sol         | ✓ 100% (5/5)       | ✓ 100% (7/7)       | -  N/A (0/0)     | ✓ 100% (3/3)     |
-| src/HarborOwnable.sol                   | ✓ 100% (19/19)     | ✓ 100% (18/18)     | ✓ 100% (4/4)     | ✓ 100% (4/4)     |
+| src/HarborOwnable.sol                   | ✓ 100% (22/22)     | ✓ 100% (20/20)     | ✓ 100% (4/4)     | ✓ 100% (4/4)     |
 | src/HarborOwnableRoles.sol              | ✓ 100% (2/2)       | ✓ 100% (4/4)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
-| src/HarborPauser_v1.sol                 | ✓ 100% (8/8)       | ✓ 100% (6/6)       | -  N/A (0/0)     | ✓ 100% (5/5)     |
+| src/HarborPauser_v1.sol                 | ✓ 100% (13/13)     | ✓ 100% (12/12)     | -  N/A (0/0)     | ✓ 100% (5/5)     |
 | src/MintableBurnableERC20_v1.sol        | X   0% (0/24)      | X   0% (0/25)      | -  N/A (0/0)     | X   0% (0/7)     |
-| src/MintableBurnableERC20_v2.sol        | ✓ 100% (24/24)     | ✓ 100% (25/25)     | -  N/A (0/0)     | ✓ 100% (7/7)     |
+| src/MintableBurnableERC20_v2.sol        | ✓ 100% (29/29)     | ✓ 100% (35/35)     | -  N/A (0/0)     | ✓ 100% (7/7)     |
 | src/PriceOracleErrorsLib.sol            | ✓ 100% (12/12)     | ✓ 100% (15/15)     | ✓ 100% (2/2)     | ✓ 100% (1/1)     |
 | src/SaltString.sol                      | ✓ 100% (10/10)     | ✓ 100% (9/9)       | -  N/A (0/0)     | ✓ 100% (5/5)     |
 | src/Token.sol                           | ✓ 100% (27/27)     | ✓ 100% (27/27)     | ✓ 100% (8/8)     | ✓ 100% (6/6)     |
@@ -44,7 +44,7 @@
 | src/internal/BaoCheckOwner_v2.sol       | ✓ 100% (13/13)     | ✓ 100% (10/10)     | ✓ 100% (3/3)     | ✓ 100% (4/4)     |
 | src/internal/BaoRoles.sol               | ✓ 100% (56/56)     | X  98% (48/49)     | ✓ 100% (12/12)   | ✓ 100% (16/16)   |
 | src/internal/BaoRoles_v2.sol            | ✓ 100% (47/47)     | X  98% (42/43)     | ✓ 100% (7/7)     | ✓ 100% (14/14)   |
-| src/internal/HarborCheckOwner.sol       | ✓ 100% (10/10)     | ✓ 100% (11/11)     | ✓ 100% (1/1)     | ✓ 100% (2/2)     |
+| src/internal/HarborCheckOwner.sol       | ✓ 100% (12/12)     | ✓ 100% (12/12)     | ✓ 100% (1/1)     | ✓ 100% (3/3)     |
 | src/internal/HarborRoles.sol            | ✓ 100% (2/2)       | ✓ 100% (3/3)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
-| src/internal/HarborRolesCore.sol        | ✓ 100% (54/54)     | ✓ 100% (47/47)     | ✓ 100% (7/7)     | ✓ 100% (17/17)   |
-| Total                                   | X  84% (1955/2315) | X  84% (2433/2898) | X  84% (351/418) | X  86% (312/361) |
+| src/internal/HarborRolesCore.sol        | ✓ 100% (54/54)     | X  98% (46/47)     | ✓ 100% (7/7)     | ✓ 100% (17/17)   |
+| Total                                   | X  85% (1970/2330) | X  84% (2451/2917) | X  84% (351/418) | X  86% (313/362) |
