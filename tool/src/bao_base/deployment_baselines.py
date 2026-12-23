@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import tomllib
 from collections import Counter
@@ -35,6 +34,8 @@ from typing import TypeVar
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
+
+import tomlkit
 
 from bao_base import log
 from bao_base.deployment_recovery import (
@@ -505,14 +506,14 @@ def add_labels(
     repo_root: Path, tags: Iterable[str], labels: dict[str, object], derived: dict[str, list[Baseline]]
 ) -> dict[str, str]:
     """Add an entry to the labels file for each of `tags`, creating the file with a header when absent, and
-    return what each entry says. People read the labels in time order, so each entry goes before the first entry
-    of a deploy that ran later, and at the end where none did. Every line the person wrote, comments and layout
-    included, stays as it was.
+    return what each entry says. The entries go at the end, an earlier deploy's first. Every line the person
+    wrote, comments and layout included, stays as it was: `tomlkit` edits the file as it is written.
 
     An entry carries the words `labels` holds for the same deploy under a name the record no longer
     derives (`_earlier_entries`), so a renamed tag keeps its label. The earlier entry stays until `--write`
     removes it (`replaced_labels`). With no such words, or with several that differ, the entry is empty, for
-    the person to fill in."""
+    the person to fill in. Words of several lines are written as a multi-line string, a line of the file for
+    each."""
     held = held_tags(repo_root)
     added: dict[str, str] = {}
     for tag in tags:
@@ -523,54 +524,11 @@ def add_labels(
         }
         added[tag] = earlier.pop() if len(earlier) == 1 else ""
     path = repo_root / LABELS
-    pieces = _pieces(path.read_text() if path.is_file() else _LABELS_HEADER)
-    # Each key and value as a TOML basic string. TOML's escapes include all of JSON's, and of the characters
-    # TOML requires escaped, JSON leaves only DEL as it is. A value of several lines is a multi-line basic
-    # string, each line escaped the same way, so it reads as the person wrote it: TOML drops the line break
-    # just after the opening quotes, so the value reads back the same.
-    for tag, text in sorted(added.items(), key=lambda item: (_deploy_time(item[0]) or "", item[0])):
-        lines = [json.dumps(line, ensure_ascii=False)[1:-1].replace("\x7f", "\\u007f") for line in text.split("\n")]
-        value = f'"{lines[0]}"' if len(lines) == 1 else '"""\n' + "\n".join(lines) + '"""'
-        entry = f"{json.dumps(tag)} = {value}\n"
-        later = [
-            at
-            for at, (parsed, _) in enumerate(pieces)
-            if len(parsed) == 1 and (_deploy_time(next(iter(parsed))) or "") > (_deploy_time(tag) or "")
-        ]
-        if later:
-            pieces.insert(later[0], ({tag: text}, entry))
-        else:
-            ending = "" if not pieces or pieces[-1][1].endswith("\n") else "\n"
-            pieces.append(({tag: text}, ending + entry))
-    path.write_text("".join(text for _, text in pieces))
+    document = tomlkit.parse(path.read_text() if path.is_file() else _LABELS_HEADER)
+    for tag in sorted(added, key=lambda name: (tag_date(derived[name]), name)):
+        document.add(tag, tomlkit.string(added[tag], multiline="\n" in added[tag]))
+    path.write_text(tomlkit.dumps(document))
     return added
-
-
-def _deploy_time(name: str) -> str | None:
-    """The time in a deployment tag's name, `<prefix>@<time>`, as it is written there; None for a name holding
-    none, such as an earlier name by commit alone."""
-    found = re.search(r"@(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)", name)
-    return found.group(1) if found else None
-
-
-def _pieces(text: str) -> list[tuple[dict[str, object], str]]:
-    """The labels file's text as its pieces, in order, each with what TOML reads from it: an entry whole, on as
-    many lines as its value takes, reads as its one name and words; a comment or a blank line, alone, as
-    nothing."""
-    pieces: list[tuple[dict[str, object], str]] = []
-    reading: list[str] = []
-    for line in text.splitlines(keepends=True):
-        reading.append(line)
-        try:
-            parsed = tomllib.loads("".join(reading))
-        except tomllib.TOMLDecodeError:
-            # Part of a value written across lines: read on until the entry is whole.
-            continue
-        pieces.append((parsed, "".join(reading)))
-        reading = []
-    if reading:
-        pieces.append(({}, "".join(reading)))
-    return pieces
 
 
 def _earlier_entries(
@@ -606,20 +564,17 @@ def replaced_labels(repo_root: Path, labels: dict[str, object], derived: dict[st
 
 def remove_labels(repo_root: Path, entries: dict[str, str]) -> list[str]:
     """Remove from the labels file each entry that is exactly one of `entries`, name and words both, and
-    return their names. Each entry is read whole, on as many lines as its value takes, so every other line
-    stays byte for byte: comments, layout and the person's other entries."""
+    return their names, in the file's order. An entry goes whole, on as many lines as its value takes, and
+    every other line stays byte for byte: comments, layout and the person's other entries."""
     path = repo_root / LABELS
     if not entries or not path.is_file():
         return []
-    kept: list[str] = []
-    removed: list[str] = []
-    for parsed, text in _pieces(path.read_text()):
-        if len(parsed) == 1 and next(iter(parsed.items())) in entries.items():
-            removed.append(next(iter(parsed)))
-        else:
-            kept.append(text)
+    document = tomlkit.parse(path.read_text())
+    removed = [name for name, words in document.items() if name in entries and words == entries[name]]
+    for name in removed:
+        document.remove(name)
     if removed:
-        path.write_text("".join(kept))
+        path.write_text(tomlkit.dumps(document))
     return removed
 
 

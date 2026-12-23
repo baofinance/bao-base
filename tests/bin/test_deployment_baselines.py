@@ -9,18 +9,21 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from bao_base.deployment_baselines import (
+    LABELS,
     RECORD,
     SCHEMA_VERSION,
     Baseline,
     Conflict,
     UnknownSchema,
     add,
+    add_labels,
     commit_reach,
     derived_tags,
     identity_of,
@@ -28,6 +31,7 @@ from bao_base.deployment_baselines import (
     label_error_lines,
     label_errors,
     read_baselines,
+    remove_labels,
     write_baselines,
 )
 from bao_base.deployment_records import Entry
@@ -471,34 +475,87 @@ def test_a_library_does_not_date_its_runs_tag():
     assert [baseline.address for built in tags.values() for baseline in built] == [PAUSER.address]
 
 
-def test_each_label_added_goes_before_the_first_entry_of_a_later_deploy(tmp_path):
-    # Labels read in time order: the person's file holds a deploy of January and, from another state file, one of
-    # March written on several lines. The entries added for deploys of February and April go between them and
-    # after them, ordered by time rather than by name, and every line the person wrote stays as it was.
-    from dataclasses import replace
-
-    from bao_base.deployment_baselines import LABELS, add_labels, derived_tags
-
+def test_each_label_added_goes_at_the_end(tmp_path):
+    # The person's file holds a deploy of January and one of May written on several lines. The entries added for
+    # deploys of February and April go after every line of theirs, the earlier deploy first though its name sorts
+    # last, and every line the person wrote stays as it was.
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     theirs = (
         "# Our deployments.\n"
         '"deploy/mainnet/state@2026-01-04T10-51-23Z" = "January"\n'
-        '"deploy/mainnet/other@2026-03-23T09-00-00Z" = """\nMarch\n\nin two paragraphs\n"""\n'
+        '"deploy/mainnet/state@2026-05-23T09-00-00Z" = """\nMay\n\nin two paragraphs\n"""\n'
     )
     (tmp_path / LABELS).write_text(theirs)
     february = replace(PAUSER, commit="b" * 40, deployTimestamp="2026-02-11T17:11:59Z")
-    april = replace(PAUSER, address="0x" + "cc" * 20, commit="c" * 40, deployTimestamp="2026-04-01T00:00:00Z")
+    april = replace(
+        PAUSER,
+        address="0x" + "cc" * 20,
+        stateFiles=["deployments/mainnet/other.json"],
+        commit="c" * 40,
+        deployTimestamp="2026-04-01T00:00:00Z",
+    )
     derived = derived_tags([april, february])
 
     add_labels(tmp_path, list(derived), {}, derived)
 
     assert (tmp_path / LABELS).read_text() == (
-        "# Our deployments.\n"
-        '"deploy/mainnet/state@2026-01-04T10-51-23Z" = "January"\n'
-        '"deploy/mainnet/state@2026-02-11T17-11-59Z" = ""\n'
-        '"deploy/mainnet/other@2026-03-23T09-00-00Z" = """\nMarch\n\nin two paragraphs\n"""\n'
-        '"deploy/mainnet/state@2026-04-01T00-00-00Z" = ""\n'
+        theirs
+        + '"deploy/mainnet/state@2026-02-11T17-11-59Z" = ""\n'
+        + '"deploy/mainnet/other@2026-04-01T00-00-00Z" = ""\n'
     )
+
+
+def test_removing_a_label_keeps_every_other_line(tmp_path):
+    # An entry goes whole, on as many lines as its value takes, and only when its name and its words are both those
+    # asked for. The header, a comment between entries, a comment after a value and each entry kept stay byte for
+    # byte.
+    header = "# Our deployments.\n# In our words.\n\n"
+    january = '"deploy/mainnet/state@2026-01-04T10-51-23Z" = "January"\n'
+    between = "# the next one took two attempts\n"
+    march = '"deploy/mainnet/state@2026-03-23T09-00-00Z" = """\nMarch\n\nin two paragraphs\n"""\n'
+    april = "\"deploy/mainnet/state@2026-04-01T00-00-00Z\" = 'April' # as planned\n"
+    ending = "\n# more to come\n"
+    labels = tmp_path / LABELS
+    labels.write_text(header + january + between + march + april + ending)
+
+    assert remove_labels(tmp_path, {"deploy/mainnet/state@2026-04-01T00-00-00Z": "other words"}) == []
+    assert labels.read_text() == header + january + between + march + april + ending
+
+    assert remove_labels(tmp_path, {"deploy/mainnet/state@2026-03-23T09-00-00Z": "March\n\nin two paragraphs\n"}) == [
+        "deploy/mainnet/state@2026-03-23T09-00-00Z"
+    ]
+    assert labels.read_text() == header + january + between + april + ending
+
+    both = {
+        "deploy/mainnet/state@2026-04-01T00-00-00Z": "April",
+        "deploy/mainnet/state@2026-01-04T10-51-23Z": "January",
+    }
+    assert remove_labels(tmp_path, both) == [
+        "deploy/mainnet/state@2026-01-04T10-51-23Z",
+        "deploy/mainnet/state@2026-04-01T00-00-00Z",
+    ]
+    assert labels.read_text() == header + between + ending
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        'a "quoted" word, a \\ backslash and a \x7f',
+        'the title\n\na body with "quotes", a \\ backslash,\na \x7f and three """ quotes\n',
+    ],
+    ids=["one line", "several lines"],
+)
+def test_a_label_added_reads_back_as_written(tmp_path, words):
+    # A label carried to a deploy's new name is written so that TOML reads the same words back: quotes, a
+    # backslash, DEL, which TOML reads only escaped, and several lines.
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    derived = derived_tags([PAUSER])
+    (tag,) = derived
+    earlier = {f"deploy/mainnet/state@{PAUSER.commit[:10]}": words}
+
+    assert add_labels(tmp_path, [tag], earlier, derived) == {tag: words}
+
+    assert tomllib.loads((tmp_path / LABELS).read_text()) == {tag: words}
 
 
 def test_a_state_file_moved_under_deprecated_is_retired(tmp_path):

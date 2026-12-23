@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import subprocess
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -4059,8 +4060,8 @@ def test_a_line_longer_than_72_characters_is_an_error(tmp_path, monkeypatch, pri
 
 
 def test_write_keeps_every_line_of_the_labels_file(tmp_path, monkeypatch):
-    # The file is the person's: what they wrote, comments and layout included, is never rewritten. With no entry
-    # of a later deploy, the new entry goes at the end.
+    # The file is the person's: what they wrote, comments and layout included, is never rewritten. The new entry
+    # goes at the end.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     theirs = "# Our deployments, in our words.\n\n# (the next one is still to come)\n"
     (repo / "deployed-labels.toml").write_text(theirs)
@@ -4627,9 +4628,8 @@ def test_a_label_under_the_old_commit_name_is_carried_over(tmp_path, monkeypatch
 
 
 def test_write_removes_the_label_of_a_tag_it_replaced(tmp_path, monkeypatch):
-    # The old entry's words are the new entry's, so removing it loses nothing. The new entry, of the same deploy
-    # and so in the same place in time, takes the old one's place. Every other line of the file stays as the person
-    # wrote it.
+    # The old entry's words are the new entry's, so removing it loses nothing. The new entry goes at the end. Every
+    # other line of the file stays as the person wrote it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     driven(recover, monkeypatch, repo, deployed_a)
     assert recover.run(repo, write=True) == 0
@@ -4640,13 +4640,13 @@ def test_write_removes_the_label_of_a_tag_it_replaced(tmp_path, monkeypatch):
     assert recover.run(repo, write=True) == 0
 
     assert labels.read_text() == (
-        f'# my notes\n"{deployment_tag(earlier)}" = "the fixture\'s deploy"\n\n# kept as written\n'
+        f'# my notes\n\n# kept as written\n"{deployment_tag(earlier)}" = "the fixture\'s deploy"\n'
     ), labels.read_text()
 
 
 def test_a_rename_carries_a_label_of_several_lines(tmp_path, monkeypatch):
-    # The words follow the deploy whatever their length: the new entry reads as the earlier one did and takes its
-    # place, the earlier entry goes whole, and every other line of the file stays as the person wrote it.
+    # The words follow the deploy whatever their length: the new entry, at the end, reads as the earlier one did,
+    # the earlier entry goes whole, and every other line of the file stays as the person wrote it.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     driven(recover, monkeypatch, repo, deployed_a)
     assert recover.run(repo, write=True) == 0
@@ -4665,18 +4665,10 @@ def test_a_rename_carries_a_label_of_several_lines(tmp_path, monkeypatch):
 
     assert recover.run(repo, write=True) == 0
 
-    # The same words, with each quote escaped as the tool escapes every value.
-    assert labels.read_text() == (
-        "# my notes\n"
-        f'"{deployment_tag(earlier)}" = """\n'
-        "the fixture's deploy\n"
-        "\n"
-        'its body, with \\"quotes\\" and a \\\\ backslash\n'
-        '"""\n'
-        "\n"
-        "# kept as written\n"
-    ), labels.read_text()
+    written = labels.read_text()
+    assert written.startswith("# my notes\n\n# kept as written\n"), written
     tag = deployment_tag(earlier)
+    assert tomllib.loads(written) == {tag: 'the fixture\'s deploy\n\nits body, with "quotes" and a \\ backslash\n'}
     assert git_out(repo, "for-each-ref", "--format=%(contents:subject)", f"refs/tags/{tag}") == "the fixture's deploy"
     body = git_out(repo, "for-each-ref", "--format=%(contents:body)", f"refs/tags/{tag}")
     assert body.startswith('its body, with "quotes" and a \\ backslash\n'), body
