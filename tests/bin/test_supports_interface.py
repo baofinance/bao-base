@@ -1,5 +1,5 @@
-"""Tests for supports-interface, validate's check that each contract answers ERC-165 truly for each interface a caller
-asks for by its id, and that each such interface declares its functions.
+"""Tests for supports-interface, validate's check that each contract answers ERC-165 true for each interface it
+inherits and false for every other, and that each caller asks in a way that can be answered.
 
 The fixtures in test/fixtures/supports-interface are built once for the module with the real forge, as validate builds:
 a build-info with syntax trees, in a project of the run's own (conftest's `forge_project`). Callers.sol asks for IFlat
@@ -23,8 +23,6 @@ FIXTURES = "test/fixtures/supports-interface"
 CALLERS = f"{FIXTURES}/Callers.sol"
 CONTRACTS = f"{FIXTURES}/Contracts.sol"
 SCOPE = f"{FIXTURES}/Scope.sol"
-# the callers that ask for IFlat by its id, as each problem about IFlat names them
-ASKERS_OF_FLAT = f"{CALLERS}:AsksFlat, {CALLERS}:AsksThroughChecker"
 SCRIPT = Path(sys.executable).parent / "bao-supports-interface"
 # Each pytest-xdist worker runs the module fixture below, so each builds into a folder and cache of its own.
 WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
@@ -87,50 +85,79 @@ def line_of(fixture, text):
     return next(number for number, line in enumerate(lines, start=1) if text in line)
 
 
-def test_a_contract_that_answers_the_interface_asked_for_passes(run, caplog):
-    # AnswersFlat answers true for IFlat, which it inherits and AsksFlat asks for, and the check says so
+def test_a_contract_that_answers_each_interface_it_inherits_passes(run, caplog):
+    # AnswersFlat answers true for IFlat, IOther and IERC165, which it inherits, whether a caller asks for them or not,
+    # and false for the build's other interfaces: the check says so
     caplog.set_level(log.INFO1, logger=mod.__name__)
 
     assert problems_of(run, CONTRACTS, "AnswersFlat") == []
-    assert f"{CONTRACTS}:AnswersFlat: answers truly for each interface asked for by its id" in caplog.messages
+    assert (
+        f"{CONTRACTS}:AnswersFlat: answers true for each interface it inherits, and false for the others"
+        in caplog.messages
+    )
 
 
-def test_a_contract_that_answers_false_for_an_interface_asked_for_it_inherits_is_named(run):
+def test_an_interface_with_the_id_of_one_inherited_is_not_on_the_false_side(run):
+    # ICopyOfFlat declares IFlat's functions, so has IFlat's id: AnswersFlat, which inherits IFlat, answers true for
+    # that id, and is not named for ICopyOfFlat, which it does not inherit
+    assert problems_of(run, CONTRACTS, "AnswersFlat") == []
+
+
+def test_a_contract_that_answers_false_for_an_interface_it_inherits_is_named(run):
     # a caller that asks first refuses a contract that has the interface and answers false for it
     assert problems_of(run, CONTRACTS, "SilentOnFlat") == [
-        f"{CONTRACTS}:SilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in {ASKERS_OF_FLAT}"
+        f"{CONTRACTS}:SilentOnFlat: answers false for IFlat, which it inherits"
     ]
+
+
+def test_an_interface_a_base_brings_is_in_the_set(run):
+    # IERC5313, from OpenZeppelin's folder, comes to SilentOnABasesInterface through a base of the fixture's, and is
+    # answered false
+    assert problems_of(run, CONTRACTS, "SilentOnABasesInterface") == [
+        f"{CONTRACTS}:SilentOnABasesInterface: answers false for IERC5313, which it inherits"
+    ]
+
+
+def test_an_interface_with_no_function_is_not_checked(run, caplog):
+    # IEventsOnly's id is 0x00000000, which says nothing a caller could call: a contract that inherits it and answers
+    # false for that id passes
+    caplog.set_level(log.INFO1, logger=mod.__name__)
+
+    assert problems_of(run, CONTRACTS, "InheritsAnInterfaceWithNoFunction") == []
+    assert (
+        f"{CONTRACTS}:InheritsAnInterfaceWithNoFunction: answers true for each interface it inherits, and false for "
+        "the others" in caplog.messages
+    )
 
 
 def test_an_answer_its_linearization_loses_is_named(run):
     # its source names IFlat in a base's answer, but `super` reaches a later base that calls no `super`: the check reads
     # the answer by running the code, so it sees the false the source hides
     assert problems_of(run, CONTRACTS, "LostInLinearization") == [
-        f"{CONTRACTS}:LostInLinearization: answers false for IFlat, which it inherits, asked for by its id in "
-        f"{ASKERS_OF_FLAT}"
+        f"{CONTRACTS}:LostInLinearization: answers false for IFlat, which it inherits"
     ]
 
 
-def test_a_contract_with_no_supports_interface_that_inherits_an_interface_asked_for_is_named(run):
-    # a caller's question reverts on a contract with no supportsInterface
+def test_a_contract_with_no_supports_interface_that_inherits_an_interface_is_named(run):
+    # a caller's question reverts on a contract with no supportsInterface, though it has an interface to answer
     assert problems_of(run, CONTRACTS, "NoSupportsInterface") == [
-        f"{CONTRACTS}:NoSupportsInterface: has no supportsInterface, and inherits IFlat, asked for by its id in "
-        f"{ASKERS_OF_FLAT}"
+        f"{CONTRACTS}:NoSupportsInterface: has no supportsInterface, and inherits IOther"
     ]
 
 
-def test_a_contract_that_answers_true_for_an_interface_asked_for_it_does_not_inherit_is_named(run):
-    # a caller that trusts the answer calls functions the contract may lack, or whose types differ
-    assert problems_of(run, CONTRACTS, "ClaimsFlat") == [
-        f"{CONTRACTS}:ClaimsFlat: answers true for IFlat, which it does not inherit, asked for by its id in "
-        f"{ASKERS_OF_FLAT}"
+def test_a_contract_that_answers_true_for_an_interface_it_does_not_inherit_is_named(run):
+    # the false side is every interface of the build that the contract does not inherit, IOther though no caller asks
+    # for it: a caller that trusts the answer calls functions the contract may lack, or whose types differ
+    assert problems_of(run, CONTRACTS, "ClaimsOther") == [
+        f"{CONTRACTS}:ClaimsOther: answers true for IOther, which it does not inherit"
     ]
 
 
-def test_an_interface_named_only_in_a_supports_interface_is_not_asked_for(run):
-    # INotAsked's id is named only inside a supportsInterface, an answer: no caller asks for it, so a contract that
-    # inherits it need not answer it
-    assert problems_of(run, CONTRACTS, "InheritsNotAskedSilent") == []
+def test_a_contract_that_answers_true_for_the_invalid_id_is_named(run):
+    # EIP-165 requires false for 0xffffffff
+    assert problems_of(run, CONTRACTS, "AnswersTheInvalidId") == [
+        f"{CONTRACTS}:AnswersTheInvalidId: answers true for 0xffffffff, which EIP-165 requires answered false"
+    ]
 
 
 def test_a_contract_that_links_a_library_is_read(run):
@@ -158,8 +185,7 @@ def test_a_caller_the_checker_scope_takes_is_refused_erc165_checker_alone(run):
     # through it is named, and the caller that asks for an interface that inherits functions is not
     assert [said(problem) for problem in run(SCOPE, checker_scope=(CALLERS,)).problems] == [
         f"{CALLERS}:AsksThroughChecker: asks through ERC165Checker, which answers false for a call that fails",
-        f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in "
-        f"{ASKERS_OF_FLAT}",
+        f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits",
     ]
 
 
@@ -167,8 +193,7 @@ def test_an_abstract_contract_and_one_outside_the_scope_are_not_checked(run):
     # of the scope file's two contracts that answer false for IFlat, the check names only the concrete one, and no
     # contract or caller of another fixture file
     assert [said(problem) for problem in run(SCOPE).problems] == [
-        f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits, asked for by its id in "
-        f"{ASKERS_OF_FLAT}"
+        f"{SCOPE}:ConcreteSilentOnFlat: answers false for IFlat, which it inherits"
     ]
 
 
@@ -198,7 +223,7 @@ def test_the_command_reports_the_check_of_a_build_info_folder(forge_project, bui
     assert result.returncode == 1, result.stdout + result.stderr
     assert (
         f"    * {SCOPE}:{line_of(SCOPE, 'contract ConcreteSilentOnFlat ')}: ConcreteSilentOnFlat: answers false for "
-        f"IFlat, which it inherits, asked for by its id in {ASKERS_OF_FLAT}" + see(forge_project, "supports-interface")
+        "IFlat, which it inherits" + see(forge_project, "supports-interface")
     ) in lines, result.stdout
 
 
@@ -244,6 +269,6 @@ def test_the_command_reads_directives(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (
-        "✓ each contract in src/ answers supportsInterface truly for each interface a caller asks for by its id"
-        in result.stdout.splitlines()
+        "✓ each contract in src/ answers supportsInterface true for each interface it inherits, and false for the "
+        "others" in result.stdout.splitlines()
     ), result.stdout

@@ -1,34 +1,44 @@
 # supports-interface
 
-Each contract answers ERC-165 truly for each interface a caller asks for by its id, and each caller asks in a way that
-can be answered.
+Each contract answers ERC-165 true for each interface it inherits and false for every other, and each caller asks in a
+way that can be answered.
 
-An interface is asked for where `type(I).interfaceId` appears in the build outside a function named
-`supportsInterface`. The checks:
+A contract implements the interfaces it inherits: each interface the compiler lists among its bases
+(`linearizedBaseContracts`), its own and those its bases bring, a dependency's included. An interface's id is the XOR of
+the selectors of the functions it declares itself. The checks:
 
-1. A caller in `src/` asks for no interface that inherits a function.
+1. A caller in `src/` asks, by `type(I).interfaceId` outside a `supportsInterface`, for no interface that inherits a
+   function.
 2. A caller in `src/` or `script/` asks through no `ERC165Checker`, OpenZeppelin's.
-3. A concrete contract in `src/` answers true for each interface asked for that it inherits.
-4. It answers false for each interface asked for that it does not inherit.
+3. A concrete contract in `src/` answers true for the id of each interface it inherits. One that inherits an interface
+   and has no `supportsInterface` is named.
+4. It answers false for the id of each other interface of the build, and for `0xffffffff`, as EIP-165 requires.
+
+An id of `0x00000000`, that of an interface that declares no function, names nothing to call: it is checked neither way.
+An id the contract inherits is checked true alone, though an interface it does not inherit has the same id.
 
 3 and 4 are read by running each contract's code in a forge test the check writes, so the answer is what the code
 returns, through every `super` its linearization reaches.
 
 ## Why
 
-A caller, such as harbor's configurator, asks a contract for an interface by its id, then calls it through that
-interface. The compiler derives the id from the functions the interface declares itself, its inherited functions left
-out (Solidity's documentation, "Type Information"). `ERC165Checker` answers false for a call that fails, so a contract
-that cannot be asked looks like one that answers no.
+OpenZeppelin's `IERC165` says `supportsInterface` "Returns true if this contract implements the interface defined by
+`interfaceId`". A caller, such as harbor's configurator, asks a contract for an interface by its id, then calls it
+through that interface. The compiler derives the id from the functions the interface declares itself, its inherited
+functions left out (Solidity's documentation, "Type Information"). `ERC165Checker` answers false for a call that fails,
+so a contract that cannot be asked looks like one that answers no.
 
 ## What a failure costs
 
-The caller refuses a contract it could read, or calls one through functions it lacks.
+A caller refuses a contract it could read, or calls one through functions it lacks.
 
 ## The fix
 
-- In each contract that inherits `I`, and in no other, answer `interfaceId == type(I).interfaceId` in
-  `supportsInterface`.
+- Where the base that implements `I` has a `supportsInterface`, answer `interfaceId == type(I).interfaceId` there.
+- Otherwise answer `I` in the concrete contract. A base that has no `supportsInterface`, such as `TokenHolder_v2` or
+  OpenZeppelin's `UUPSUpgradeable` and `EIP712`, gets none: a contract that inherits two bases that answer names both
+  in an `override` list.
+- Answer no id the contract does not inherit.
 - Declare in `I` every function a caller calls through it, and let `I` inherit nothing.
 - Ask with a call to `supportsInterface` itself: `IERC165(target).supportsInterface(type(I).interfaceId)`.
 
@@ -39,10 +49,11 @@ The caller refuses a contract it could read, or calls one through functions it l
 
 ## Exempting a line
 
-Write a directive on the line above the line named, with the reason the answer, or the question, is right:
+Write a directive on the line above the line named, with the reason the answer, or the question, is right. A deployed
+version, whose code a change would make a new version, is exempted so:
 
 ```solidity
-// bao-validate-disable-next-line supports-interface <reason>
+// bao-validate-disable-next-line supports-interface deployed; a change is a new version
 ```
 
 [validate-directives.md](validate-directives.md) gives the directive's forms.

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
-import {BaoCheckOwner} from "@bao/internal/BaoCheckOwner.sol";
 import {IHarborOwnable} from "@bao/interfaces/IHarborOwnable.sol";
 
 /// @title Harbor Check Owner
@@ -10,8 +9,12 @@ import {IHarborOwnable} from "@bao/interfaces/IHarborOwnable.sol";
 ///         come, then the pending owner does, with no call needed.
 /// @dev One definition, inherited by every mixin that checks the owner, so a contract composing several of them
 ///      resolves `_checkOwner` to this one and needs no override of its own. It reads the two slots HarborOwnable
-///      writes; BaoCheckOwner's stored-owner rule serves the Bao generation unchanged.
-abstract contract HarborCheckOwner is BaoCheckOwner {
+///      writes.
+abstract contract HarborCheckOwner {
+    /// @dev The owner slot is given by:
+    /// `keccak256(abi.encode(uint256(keccak256("bao.storage.BaoOwnable.owner")) - 1)) & ~bytes32(uint256(0xff))`.
+    /// The choice of manual storage layout is to enable compatibility with both regular and upgradeable contracts.
+    bytes32 internal constant _INITIALIZED_SLOT = 0x61e0b85c03e2cf9c545bde2fb12d0bf5dd6eaae0af8b6909bd36e40f78a60500;
     /// @dev The pending owner slot is given by:
     /// `keccak256(abi.encode(uint256(keccak256("bao.storage.BaoOwnable.pending")) - 1)) & ~bytes32(uint256(0xff))`.
     /// | 255, 64 bits - when the pending owner becomes the owner | 191, 32 bits - spare | 159, 160 bits - pending owner |
@@ -36,9 +39,19 @@ abstract contract HarborCheckOwner is BaoCheckOwner {
     }
 
     /// @dev Throws if the sender is not the owner `_owner()` reports, so `onlyOwner` follows the hand-over.
-    function _checkOwner() internal view virtual override {
+    function _checkOwner() internal view virtual {
         if (msg.sender != _owner()) {
             revert IHarborOwnable.Unauthorized();
         }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+                                     MODIFIERS
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /// @dev Marks a function as only callable by the owner.
+    modifier onlyOwner() {
+        _checkOwner();
+        _;
     }
 }

@@ -1,29 +1,30 @@
-"""supports-interface: each contract answers ERC-165 truly for each interface a caller asks for by its id.
+"""supports-interface: each contract answers ERC-165 true for each interface it inherits, and false for the others.
 
-A caller, such as harbor's configurator, asks a contract by ERC-165 whether it has an interface, by the interface's id
-(`supportsInterface(type(I).interfaceId)`), then calls it through that interface. The compiler derives the id from the
-functions the interface declares itself, its inherited functions left out (Solidity's documentation, "Type
-Information"), for the caller and the contract alike. An interface is asked for where `type(I).interfaceId` appears in
-the build outside a function named `supportsInterface`, where a contract gives its answer.
+OpenZeppelin's `IERC165` says `supportsInterface` "Returns true if this contract implements the interface defined by
+`interfaceId`". A contract implements the interfaces it inherits: each interface among the bases the compiler lists for
+it (`linearizedBaseContracts`), its own and those its bases bring, a dependency's included. An interface's id is the XOR
+of the selectors of the functions it declares itself, its inherited functions left out (Solidity's documentation, "Type
+Information"), each selector as the syntax tree gives it. An id of 0x00000000, that of an interface that declares no
+function, names nothing to call: it is asked for neither true nor false.
 
 `supports-interface` reads the syntax trees in a build's build-infos. Each caller whose source path starts with the
-scope:
+scope, where it asks for an interface by `type(I).interfaceId` outside a function named `supportsInterface`:
 
 1. asks for no interface that inherits a function, which its id leaves out;
 2. asks through no `ERC165Checker` (OpenZeppelin's), which answers false for a call that fails. This rule reads the
    callers of a further scope too, such as validate's `script/`, whose guards decide a batch on the answer.
 
-Each concrete contract (a `contract`, not abstract) whose source path starts with the scope, for each interface asked
-for anywhere in the build:
+Each concrete contract (a `contract`, not abstract) whose source path starts with the scope:
 
-3. answers true for it where it inherits it; a contract with no `supportsInterface` is named from the syntax tree;
-4. answers false for it where it does not inherit it.
+3. answers true for the id of each interface it inherits;
+4. answers false for the id of each other interface of the build, and for 0xffffffff, as EIP-165 requires. An id the
+   contract inherits is asked for true alone, though an interface it does not inherit has the same id.
 
-3 and 4 are read by running each contract's code, as the build-info gives it, each library link filled with the zero
-address, in a forge test the check writes and runs: the answer is what the code returns, through every `super` its
-linearization reaches. The test, the code, and forge's output and cache go in the work folder given, in the project's
-folder. forge runs the test there, and reads the code under the project's `fs_permissions`. With nothing asked for, it
-runs no forge.
+A contract that inherits an interface and has no `supportsInterface` is named from the syntax tree. 3 and 4 are read by
+running each contract's code, as the build-info gives it, each library link filled with the zero address, in a forge
+test the check writes and runs: the answer is what the code returns, through every `super` its linearization reaches.
+The test, the code, and forge's output and cache go in the work folder given, in the project's folder. forge runs the
+test there, and reads the code under the project's `fs_permissions`. With no contract to ask, it runs no forge.
 
 A problem of a caller, 1 and 2, is named at the line that asks: its `type(I).interfaceId`, or its use of
 `ERC165Checker`. A problem of a contract's answer, 3 and 4, is named at the contract's declaration. A `bao-validate`
@@ -64,6 +65,9 @@ FUNCTION = "supportsInterface"
 # OpenZeppelin's library that asks ERC-165, and answers false where the call fails.
 CHECKER = "ERC165Checker"
 
+# The id EIP-165 requires every contract to answer false for.
+INVALID_ID = 0xFFFFFFFF
+
 # A library link's placeholder in a contract's code: 34 hex digits between `__$` and `$__`, an address's 40 characters.
 _LINK = re.compile(r"__\$[0-9a-fA-F]{34}\$__")
 
@@ -83,11 +87,11 @@ class Declared(NamedTuple):
 class Test(NamedTuple):
     """One question the generated forge test asks a contract."""
 
-    # the contract asked
-    label: str
-    # the interface asked for, as its file's path and its name
-    interface: str
-    # whether the contract inherits it, and so must answer true
+    # the id asked for
+    interface_id: int
+    # the interfaces of that id, by name, as a problem names them
+    names: str
+    # whether the contract inherits an interface of that id, and so must answer true
     inherits: bool
 
 
@@ -136,31 +140,31 @@ def _answers(declared: dict[int, Declared], contract: Node) -> bool:
     )
 
 
-def _name(interface: str) -> str:
-    """The name of `interface`, given as its file's path and its name."""
-    return interface.rsplit(":", 1)[1]
+def _interface_id(interface: Node) -> int:
+    """The ERC-165 id of `interface`: the XOR of the selectors of the functions it declares itself."""
+    return functools.reduce(
+        lambda id_, member: id_ ^ int(member["functionSelector"], 16),
+        (member for member in interface["nodes"] if member["nodeType"] == "FunctionDefinition"),
+        0,
+    )
 
 
-def _run(
-    root: Path, work: Path, tests: dict[str, list[Test]], askers: dict[str, set[str]], codes: dict[str, str]
-) -> dict[tuple[str, str], str]:
-    """Write a forge test that asks each contract of `tests` for each interface its list gives, with the code `codes`
-    gives it, and run it in `root`. Returns the reason of each test that failed, by contract and interface."""
+def _names(interfaces: set[str]) -> str:
+    """The names of `interfaces`, each once, as a problem names them."""
+    return ", ".join(sorted(interfaces))
+
+
+def _run(root: Path, work: Path, tests: dict[str, list[Test]], codes: dict[str, str]) -> dict[tuple[str, int], str]:
+    """Write a forge test that asks each contract of `tests` for each id its list gives, with the code `codes` gives
+    it, and run it in `root`. Returns the reason of each test that failed, by contract and id."""
     for folder in ("test", "code"):
         shutil.rmtree(work / folder, ignore_errors=True)
         (work / folder).mkdir(parents=True)
-    interfaces = sorted(askers)
-    alias = {interface: f"I{index}" for index, interface in enumerate(interfaces)}
     lines = [
         "// SPDX-License-Identifier: MIT",
         "pragma solidity >=0.8.0 <0.9.0;",
         "",
         "// Written by validate's supports-interface check, and run by it.",
-        "",
-        *(
-            f'import {{{_name(interface)} as {alias[interface]}}} from "{interface.rsplit(":", 1)[0]}";'
-            for interface in interfaces
-        ),
         "",
         "interface Erc165 {",
         "    function supportsInterface(bytes4 interfaceId) external view returns (bool);",
@@ -188,11 +192,12 @@ def _run(
             "    }",
         ]
         for number, test in enumerate(tests[label]):
-            question = f"Erc165(TARGET).supportsInterface(type({alias[test.interface]}).interfaceId)"
+            question = f"Erc165(TARGET).supportsInterface(bytes4(0x{test.interface_id:08x}))"
             # the reason names the answer given where it is the wrong one
             condition, wrong = (question, "false") if test.inherits else (f"!{question}", "true")
             lines += [
                 "",
+                f"    /// @dev {test.names}",
                 f"    function test_{number}() public view {{",
                 f'        require({condition}, "{wrong}");',
                 "    }",
@@ -217,7 +222,7 @@ def _run(
             f"forge test of {generated} gave no results ({error}; exit status {result.returncode}):\n"
             f"{result.stdout}{result.stderr}"
         ) from error
-    failed: dict[tuple[str, str], str] = {}
+    failed: dict[tuple[str, int], str] = {}
     for index, label in enumerate(contracts):
         suite = f"{generated.relative_to(root)}:Contract{index}"
         if suite not in suites:
@@ -232,7 +237,7 @@ def _run(
         for number, test in enumerate(tests[label]):
             outcome = outcomes[f"test_{number}()"]
             if outcome["status"] != "Success":
-                failed[(label, test.interface)] = outcome["reason"] or ""
+                failed[(label, test.interface_id)] = outcome["reason"] or ""
     return failed
 
 
@@ -250,8 +255,8 @@ def check(
     root, work = root.resolve(), work.resolve()
     # a build-info's text is read only for a problem in it
     trees = functools.cache(lambda at: SourceTree(build_infos[at]))
-    # the callers asking for each interface, given as its file's path and its name
-    askers: dict[str, set[str]] = {}
+    # the names of the build's interfaces of each id but 0
+    interfaces: dict[int, set[str]] = {}
     # each problem of a caller, once: a file compiled in two build-infos gives its callers in both
     callers: dict[Problem, None] = {}
     contracts: dict[str, tuple[int, dict[int, Declared], Declared]] = {}
@@ -265,18 +270,16 @@ def check(
         checkers = {identifier for identifier, item in declared.items() if item.node["name"] == CHECKER}
         for path, source in build_info["output"]["sources"].items():
             for node, function, contract in _within(source["ast"], None, None, path):
-                asker = contract.label if contract else path
                 said = contract.node["name"] if contract else path
                 interface = _asked(node)
-                if interface is not None and function != FUNCTION:
+                if interface is not None and function != FUNCTION and path.startswith(scope):
                     item = declared[interface]
-                    askers.setdefault(item.label, set()).add(asker)
                     inherited = [
                         declared[base].node["name"]
                         for base in item.node["linearizedBaseContracts"][1:]
                         if any(member["nodeType"] == "FunctionDefinition" for member in declared[base].node["nodes"])
                     ]
-                    if inherited and path.startswith(scope):
+                    if inherited:
                         text = (
                             f"{said}: asks for {item.node['name']} by its id, which leaves out the functions it "
                             f"inherits from {', '.join(inherited)}"
@@ -286,45 +289,57 @@ def check(
                     text = f"{said}: asks through {CHECKER}, which answers false for a call that fails"
                     callers[Problem(trees(at).location(node), text)] = None
         for item in declared.values():
+            if item.node["contractKind"] == "interface" and (interface_id := _interface_id(item.node)):
+                interfaces.setdefault(interface_id, set()).add(item.node["name"])
             if item.node["contractKind"] == "contract" and not item.node["abstract"] and item.path.startswith(scope):
                 contracts.setdefault(item.label, (at, declared, item))
     problems = sorted(callers)
     tests: dict[str, list[Test]] = {}
     codes: dict[str, str] = {}
     for label, (at, declared, item) in sorted(contracts.items()):
-        inherits = {declared[base].label for base in item.node["linearizedBaseContracts"]}
-        answers = _answers(declared, item.node)
-        for interface in sorted(askers):
-            asked = f"asked for by its id in {', '.join(sorted(askers[interface]))}"
-            if interface in inherits and not answers:
-                text = f"{item.node['name']}: has no {FUNCTION}, and inherits {_name(interface)}, {asked}"
+        # the names of the interfaces the contract inherits, by id, 0 left out
+        inherits: dict[int, set[str]] = {}
+        for base in item.node["linearizedBaseContracts"]:
+            node = declared[base].node
+            if node["contractKind"] == "interface" and (interface_id := _interface_id(node)):
+                inherits.setdefault(interface_id, set()).add(node["name"])
+        if not _answers(declared, item.node):
+            if inherits:
+                names = _names(set().union(*inherits.values()))
+                text = f"{item.node['name']}: has no {FUNCTION}, and inherits {names}"
                 problems.append(Problem(trees(at).location(item.node), text))
-            elif interface in inherits or answers:
-                tests.setdefault(label, []).append(Test(label, interface, interface in inherits))
-        if label in tests:
-            compiled = build_infos[at]["output"]["contracts"][item.path][item.node["name"]]
-            codes[label] = _LINK.sub("0" * 40, compiled["evm"]["deployedBytecode"]["object"])
-    failed = _run(root, work, tests, askers, codes) if tests else {}
+            continue
+        others = {
+            **{id_: names for id_, names in interfaces.items() if id_ not in inherits},
+            INVALID_ID: {"0xffffffff"},
+        }
+        tests[label] = [Test(id_, _names(inherits[id_]), True) for id_ in sorted(inherits)] + [
+            Test(id_, _names(others[id_]), False) for id_ in sorted(others)
+        ]
+        compiled = build_infos[at]["output"]["contracts"][item.path][item.node["name"]]
+        codes[label] = _LINK.sub("0" * 40, compiled["evm"]["deployedBytecode"]["object"])
+    failed = _run(root, work, tests, codes) if tests else {}
     for label, asked_of in sorted(tests.items()):
         at, _declared, item = contracts[label]
         contract = item.node["name"]
         for test in asked_of:
-            if (label, test.interface) not in failed:
+            if (label, test.interface_id) not in failed:
                 continue
-            reason = failed[(label, test.interface)]
-            name = _name(test.interface)
-            asked = f"asked for by its id in {', '.join(sorted(askers[test.interface]))}"
+            reason = failed[(label, test.interface_id)]
             if test.inherits and reason == "false":
-                text = f"{contract}: answers false for {name}, which it inherits, {asked}"
+                text = f"{contract}: answers false for {test.names}, which it inherits"
+            elif test.interface_id == INVALID_ID and reason == "true":
+                text = f"{contract}: answers true for 0xffffffff, which EIP-165 requires answered false"
             elif not test.inherits and reason == "true":
-                text = f"{contract}: answers true for {name}, which it does not inherit, {asked}"
+                text = f"{contract}: answers true for {test.names}, which it does not inherit"
             else:
-                text = f"{contract}: its {FUNCTION} reverts for {name}, {asked}: {reason}"
+                text = f"{contract}: its {FUNCTION} reverts for {test.names}: {reason}"
             problems.append(Problem(trees(at).location(item.node), text))
-        if not any((label, test.interface) in failed for test in asked_of):
-            LOGGER.log(log.INFO1, f"{label}: answers truly for each interface asked for by its id")
+        if not any((label, test.interface_id) in failed for test in asked_of):
+            LOGGER.log(log.INFO1, f"{label}: answers true for each interface it inherits, and false for the others")
     return Check(
-        name=f"each contract in {scope} answers {FUNCTION} truly for each interface a caller asks for by its id",
+        name=f"each contract in {scope} answers {FUNCTION} true for each interface it inherits, and false for the "
+        "others",
         problems=problems,
         id=CheckId.SUPPORTS_INTERFACE,
     )
@@ -336,7 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     read."""
     parser = argparse.ArgumentParser(
         prog="supports-interface",
-        description="Check that each contract answers ERC-165 truly for each interface a caller asks for by its id.",
+        description="Check that each contract answers ERC-165 true for each interface it inherits, and false for the "
+        "others.",
     )
     parser.add_argument(
         "build_info_dir",

@@ -10,6 +10,8 @@ import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC2
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
+import {IERC5267} from "@openzeppelin/contracts/interfaces/IERC5267.sol";
 
 import {HarborOwnableRoles} from "@bao/HarborOwnableRoles.sol";
 
@@ -83,6 +85,8 @@ contract MintableBurnableERC20_v2 is
             interfaceId == type(IMintable).interfaceId ||
             interfaceId == type(IBurnable).interfaceId ||
             interfaceId == type(IBurnableFrom).interfaceId ||
+            interfaceId == type(IERC5267).interfaceId ||
+            interfaceId == type(IERC1822Proxiable).interfaceId ||
             super.supportsInterface(interfaceId);
     }
 

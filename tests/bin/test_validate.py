@@ -279,9 +279,9 @@ def test_validate_refuses_a_script_that_asks_through_erc165_checker(tmp_path, se
     ), result.stdout + result.stderr
 
 
-# A caller that asks for IAsked by its id, and a contract that inherits IAsked and answers false for it. validate reads
+# A contract that inherits IAsked and answers false for it, and a caller that asks for IAsked by its id. validate reads
 # the answer by running the contract's code in a forge test, which reads the code from a file in the project's folder.
-SILENT_ON_AN_INTERFACE_ASKED_FOR = {
+SILENT_ON_AN_INTERFACE_IT_INHERITS = {
     "foundry.toml": '[profile.default]\nremappings = ["@project/=src/"]\nfs_permissions = [{ access = "read", path = "./" }]\n',
     "src/IAsked.sol": _solidity(
         "interface IAsked {\n"
@@ -313,19 +313,20 @@ SILENT_ON_AN_INTERFACE_ASKED_FOR = {
 }
 
 
-def test_validate_refuses_a_contract_that_answers_false_for_an_interface_a_caller_asks_for(tmp_path, see):
+def test_validate_refuses_a_contract_that_answers_false_for_an_interface_it_inherits(tmp_path, see):
     # a caller that asks a contract for an interface by its id refuses one that has it and answers false: validate
-    # fails the contract, naming the caller
-    result = _validate(tmp_path, tmp_path / "stub", SILENT_ON_AN_INTERFACE_ASKED_FOR)
+    # fails the contract
+    result = _validate(tmp_path, tmp_path / "stub", SILENT_ON_AN_INTERFACE_IT_INHERITS)
 
     lines = result.stdout.splitlines()
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "✗ each contract in src/ answers supportsInterface truly for each interface a caller asks for by its id" in (
-        lines
+    assert (
+        "✗ each contract in src/ answers supportsInterface true for each interface it inherits, and false for the "
+        "others" in lines
     ), result.stdout + result.stderr
     assert (
-        "    * src/Silent.sol:6: Silent: answers false for IAsked, which it inherits, asked for by its id in "
-        "src/Asker.sol:Asker" + see(tmp_path / "project", "supports-interface")
+        "    * src/Silent.sol:6: Silent: answers false for IAsked, which it inherits"
+        + see(tmp_path / "project", "supports-interface")
     ) in lines, result.stdout + result.stderr
 
 

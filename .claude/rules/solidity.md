@@ -60,11 +60,18 @@ paths:
   function the caller calls, and inherits nothing: `type(I).interfaceId` covers only the functions `I`
   declares itself (`IMinterConfiguration`). Where an older interface of the contract declares one of them
   too, the implementation names both in its `override` list (`override(IMinter_v4, IMinterConfiguration)`).
-  A function whose return type or meaning changes takes a new name. A contract answers true for each
-  interface a caller asks for that it inherits. A new version adds no id that no caller asks for, except
-  where an ERC requires one (ERC-7575). `yarn validate`'s `supports-interface` checks that each interface
-  asked for inherits nothing, that no caller in `src/` or `script/` uses `ERC165Checker`, and that each
-  contract answers each id asked for: true where it inherits the interface, false where it does not.
+  A function whose return type or meaning changes takes a new name.
+- **A contract answers ERC-165 true for each interface it inherits, and false for every other.**
+  OpenZeppelin's `IERC165`: `supportsInterface` "Returns true if this contract implements the interface
+  defined by `interfaceId`". A base that has a `supportsInterface` answers each interface it implements
+  (`HarborOwnable` answers `IERC5313`). A base that has none gets none (`TokenHolder_v2`, OpenZeppelin's
+  `UUPSUpgradeable` and `EIP712`): a contract that inherits two bases that answer names both in an
+  `override` list. The concrete contract answers its own interfaces and each one its bases leave
+  unanswered (`ITokenHolder`, `IERC1822Proxiable`, `IERC5267`). An interface that declares no function
+  has the id 0, which names nothing: it is not checked. `yarn
+  validate`'s `supports-interface` checks that each interface asked for inherits nothing, that no caller in
+  `src/` or `script/` uses `ERC165Checker`, and that each contract answers true for each interface it
+  inherits, and false for the build's others and for `0xffffffff`.
 
 ## Wire related contracts by predicted address
 

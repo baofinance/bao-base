@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
 
 import {HarborFixedOwnable} from "@bao/HarborFixedOwnable.sol";
 import {IHarborPauser_v1} from "@bao/interfaces/IHarborPauser_v1.sol";
@@ -51,7 +52,10 @@ contract HarborPauser_v1 is UUPSUpgradeable, HarborFixedOwnable, IHarborPauser_v
     /// @notice Returns true if a given interface is supported.
     /// @dev See {IERC165-supportsInterface}.
     function supportsInterface(bytes4 interfaceId) public view virtual override returns (bool) {
-        return interfaceId == type(IHarborPauser_v1).interfaceId || super.supportsInterface(interfaceId);
+        return
+            interfaceId == type(IHarborPauser_v1).interfaceId ||
+            interfaceId == type(IERC1822Proxiable).interfaceId ||
+            super.supportsInterface(interfaceId);
     }
 
     /// @inheritdoc IHarborPauser_v1

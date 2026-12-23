@@ -22,8 +22,8 @@ check is named after its module, and explained in bao-base's `doc/checks/<check>
 12. `broadcast-scope`: no config object is created inside a `vm.startBroadcast()` region.
 13. `reinitializer-access`: every reinitializer in `src/` carries an access check.
 14. `role-bits`: no two roles in a contract in `src/` share a bit, and each keeps its bit in later versions.
-15. `supports-interface`: each contract in `src/` answers ERC-165 truly for each interface a caller asks for by its id,
-    and no caller in `src/` or `script/` asks through OpenZeppelin's `ERC165Checker`.
+15. `supports-interface`: each contract in `src/` answers ERC-165 true for each interface it inherits, and false for
+    the others, and no caller in `src/` or `script/` asks through OpenZeppelin's `ERC165Checker`.
 16. `validate-directives`: each `bao-validate` directive can be read, and exempts a problem of each check it names.
 
 Each problem is named at its file and line. A `// bao-validate-disable-next-line <check> <reason>` comment above the

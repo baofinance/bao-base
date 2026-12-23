@@ -2,6 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 
 import {HarborCheckOwner} from "@bao/internal/HarborCheckOwner.sol";
 import {ERC165} from "@bao/ERC165.sol";
@@ -63,7 +64,10 @@ abstract contract HarborOwnable is IHarborOwnable, HarborCheckOwner, ERC165 {
 
     /// @inheritdoc IERC165
     function supportsInterface(bytes4 interfaceId) public view virtual override returns (bool) {
-        return interfaceId == type(IHarborOwnable).interfaceId || super.supportsInterface(interfaceId);
+        return
+            interfaceId == type(IHarborOwnable).interfaceId ||
+            interfaceId == type(IERC5313).interfaceId ||
+            super.supportsInterface(interfaceId);
     }
 
     /// @inheritdoc IHarborOwnable
@@ -102,7 +106,7 @@ abstract contract HarborOwnable is IHarborOwnable, HarborCheckOwner, ERC165 {
                                   PRIVATE DATA
     //////////////////////////////////////////////////////////////////////////*/
 
-    /// @dev The owner slot is defined in BaoCheckOwner and the pending owner slot in HarborCheckOwner.
+    /// @dev The owner slot and the pending owner slot are defined in HarborCheckOwner.
     /// We utilise an extra bit in the owner slot, to prevent re-initialisations (only needed for address(0))
     uint8 internal constant _BIT_INITIALIZED = 255;
 

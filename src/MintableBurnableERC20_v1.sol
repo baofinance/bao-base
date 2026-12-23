@@ -25,7 +25,8 @@ import {IBurnableFrom} from "@bao/interfaces/IBurnableFrom.sol";
 /// @dev Uses UUPS proxy, erc7201 storage
 /// @custom:oz-upgrades
 // slither-disable-next-line unimplemented-functions
-// solhint-disable-next-line contract-name-capwords
+// solhint-disable contract-name-capwords
+// bao-validate-disable-next-line supports-interface deployed; a change is a new version
 contract MintableBurnableERC20_v1 is
     Initializable,
     UUPSUpgradeable,
