@@ -50,6 +50,9 @@ dependencies = [
   "json5>=0.15.0",
   # YAML parsing: CI reads GitHub's action files as YAML, to name each step it replays by the step's id
   "pyyaml~=6.0",
+  # TOML editing that keeps every line it is not asked to change, comments included: verify-audit edits
+  # deployed-labels.toml, which people write in. tomllib only reads, and toml rewrites the whole file.
+  "tomlkit~=0.15.3",
   # Static analysis of the Solidity sources (`yarn slither`)
   "slither-analyzer==0.11.3",
   "solc-select>=1.0.4",
