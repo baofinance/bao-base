@@ -21,17 +21,20 @@ from bao_base.deployment_baselines import (
     SCHEMA_VERSION,
     Baseline,
     Conflict,
+    Tag,
     UnknownSchema,
     add,
     add_labels,
     commit_reach,
     derived_tags,
+    gone_tags,
     identity_of,
     key,
     label_error_lines,
     label_errors,
     read_baselines,
     remove_labels,
+    stale_tags,
     write_baselines,
 )
 from bao_base.deployment_records import Entry
@@ -981,3 +984,94 @@ def test_each_tag_with_no_label_is_followed_by_its_own_deploy(repo):
         "    covering 1 contract(s): 1 Gold_Emptier",
         f"    its first contract was added to {STATE_FILE} by {recorded_gold[:10]}: gold emptier deployed",
     ], lines
+
+
+# ── a tag of a state file that is gone ──────────────────────────────────────────────────────────────
+#
+# A deployment leaves when its state file leaves `deployments/` and the record names no contract of it. The
+# record then derives none of its tags, so each is stale. Only a tag named as the tool names one counts: any
+# other under `deploy/` is a person's, and is never touched. The tool deletes such a tag where that loses
+# nothing: every copy is the tool's own, and origin holds its commit by a branch or by a tag that stays.
+# Where it cannot judge, it keeps the tag until it can.
+
+GONE = "deploy/mainnet/retired.state@2025-06-01T00-00-00Z"
+# As the tool annotates a tag: the person's label, then its own lines, the last naming the record.
+THE_TOOLS_WORDS = "a retired deploy\n\nRecorded-in: deployed.json"
+
+
+def test_a_tag_of_the_tools_whose_state_file_is_gone_is_stale(repo):
+    # Named as the tool names a tag, with and without the commit that tells two deploys of one second apart, for
+    # a state file `deployments/` does not hold and the record names no contract of. Whether `deprecated/` holds
+    # the file makes no difference.
+    same_second = f"{GONE}@0123456789"
+    git(repo, "tag", GONE)
+    git(repo, "tag", same_second)
+
+    assert stale_tags(repo, [PAUSER]) == [GONE, same_second]
+
+    parked = repo / "deprecated" / "deployments" / "mainnet" / "retired.state.json"
+    parked.parent.mkdir(parents=True)
+    parked.write_text("{}\n")
+    assert stale_tags(repo, [PAUSER]) == [GONE, same_second]
+
+
+def test_a_tag_whose_state_file_is_in_deployments_is_not_stale(repo):
+    # The record names no contract of the state file yet, and the file is there: its tag is left alone.
+    state_file = repo / "deployments" / "mainnet" / "retired.state.json"
+    state_file.parent.mkdir(parents=True)
+    state_file.write_text("{}\n")
+    git(repo, "tag", GONE)
+
+    assert stale_tags(repo, [PAUSER]) == []
+
+
+def test_a_tag_not_in_the_tools_name_form_is_never_stale(repo):
+    # A person's tag under `deploy/`: a release name, lightweight or annotated, and names under a state file
+    # that is gone which end otherwise than with the deploy's time.
+    git(repo, "tag", "deploy/harbor-1.0")
+    git(repo, "tag", "-a", "deploy/harbor-1.0.1", "-m", "a release")
+    git(repo, "tag", "deploy/mainnet/retired.state@by-hand")
+    git(repo, "tag", "deploy/mainnet/retired.state@0123456789")
+    git(repo, "tag", f"{GONE}-rc1")
+
+    assert stale_tags(repo, [PAUSER]) == []
+
+
+def test_a_tag_the_record_derives_is_not_stale_though_its_state_file_is_gone(repo):
+    # The record names the pauser's state file, which this repository does not hold. The tag it derives stays.
+    (derived,) = derived_tags([PAUSER])
+    git(repo, "tag", derived)
+
+    assert stale_tags(repo, [PAUSER]) == []
+
+
+def test_a_gone_tag_waits_while_origin_cannot_be_asked(repo):
+    # Whether origin holds the tag's commit without the tag is not known, so the tool keeps it, as its own.
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
+
+    judged = gone_tags(repo, [PAUSER], None, None)[GONE]
+
+    assert "could not be asked" in judged.kept and not judged.yours, judged
+
+
+def test_a_gone_tag_waits_for_a_commit_this_clone_has_not_fetched(repo):
+    # The tag is on a commit origin's main does not reach, and origin lists a branch at a commit this clone has
+    # not fetched: that branch may reach it, so the tool keeps the tag, as its own.
+    pushed = head(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "only here")
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
+    heads = {"refs/heads/main": pushed, "refs/heads/other": "f" * 40}
+
+    judged = gone_tags(repo, [PAUSER], {}, heads)[GONE]
+
+    assert "has not fetched" in judged.kept and head(repo)[:10] in judged.kept and not judged.yours, judged
+
+
+def test_a_gone_tag_waits_for_a_copy_on_origin_this_clone_has_never_held(repo):
+    # Origin's copy is another object than this clone's, never fetched, so its message cannot be read here.
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
+    origin = {GONE: Tag("e" * 40, head(repo))}
+
+    judged = gone_tags(repo, [PAUSER], origin, {"refs/heads/main": head(repo)})[GONE]
+
+    assert "never held" in judged.kept and not judged.yours, judged

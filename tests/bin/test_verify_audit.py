@@ -2012,6 +2012,24 @@ def test_the_check_says_deleting_a_tag_on_another_commit_is_yours(fix):
     assert _commands(output) == [f"git tag -d {stale}"], output
 
 
+def test_the_check_reports_the_tag_of_a_state_file_that_is_gone(fix):
+    # A tag the tool made for a state file `deployments/` does not hold and the record names no contract of, on a
+    # commit origin's branch holds. The record derives no such tag, so the check fails on it, and names the
+    # command that deletes it here.
+    head = _recorded(fix)
+    made, making = fix.verify_audit("--write")
+    assert made == 0, making
+    gone = "deploy/mainnet/retired.state@2025-06-01T00-00-00Z"
+    fix.git("tag", "-a", gone, "-m", "a retired deploy\n\nRecorded-in: deployed.json", head)
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert f"{gone}: its state file, deployments/mainnet/retired.state.json, is not in deployments/." in output, output
+    assert "The tool deletes it. Only this clone holds it." in output, output
+    assert _commands(output) == ["yarn verify-audit --write"], output
+
+
 def test_the_check_says_to_delete_an_old_name_only_this_clone_holds(fix):
     # A lightweight tag of the earlier naming, on its replacement's commit, held only here: deleting it loses
     # nothing, so the repair is the one git command, with nothing to push. Typed as printed, the check passes.

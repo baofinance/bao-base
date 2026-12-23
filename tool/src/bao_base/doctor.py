@@ -25,6 +25,7 @@ from bao_base.deployment_baselines import (
     OriginUnanswered,
     compare_with_origin,
     old_names,
+    origin_heads,
     origin_tags,
     read_baselines,
 )
@@ -578,17 +579,18 @@ def tag_push_setting_problems(repo_root: Path, here: Here | None = None) -> list
 def deployment_tag_problems(repo_root: Path, here: Here | None = None) -> list[str]:
     """How origin's deployment tags stand against the record and this clone, in a repository with a
     deployed.json: each tag the record derives that origin lacks, or holds as another object than this
-    clone's, and each tag this clone or origin holds under a name the record no longer derives (`old_names`).
+    clone's, and each tag this clone or origin holds under a name the record does not derive (`old_names`).
     Returns one finding per tag, or [].
 
-    git keeps a copy of origin's branches but none of its tags, so this asks origin, once. A check that
-    could not ask fails, in git's words: passing would say origin was looked at when it was not."""
+    git keeps none of origin's tags, and its copy of origin's branches is as old as the last fetch, so this
+    asks origin for both. A check that could not ask fails, in git's words: passing would say origin was
+    looked at when it was not."""
     if not (repo_root / RECORD).is_file():
         return []
     here = here or Here(repo_root, repo_root)
     record = list(read_baselines(repo_root).values())
     try:
-        origin = origin_tags(repo_root)
+        origin, heads = origin_tags(repo_root), origin_heads(repo_root)
     except OriginUnanswered as unanswered:
         return [
             f"origin could not be asked for its tags, so none was checked:\n  {unanswered}\n"
@@ -606,7 +608,7 @@ def deployment_tag_problems(repo_root: Path, here: Here | None = None) -> list[s
     ]
     problems += [
         f"{' '.join(old.said)}\n  Repair: {', then '.join(old.steps)}"
-        for old in old_names(repo_root, record, origin, here)
+        for old in old_names(repo_root, record, origin, heads, here)
     ]
     return problems
 

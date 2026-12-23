@@ -2875,6 +2875,21 @@ def test_deployment_tags_has_the_person_delete_an_old_name_whose_copy_on_origin_
     assert not any(old in problem for problem in doctor.deployment_tag_problems(repo))
 
 
+def test_deployment_tags_lists_the_tag_of_a_state_file_that_is_gone(tmp_path):
+    # A tag the tool made for a state file the repository does not hold and the record names no contract of, here
+    # and on origin, on a commit origin's main holds. The tool deletes it: `--write` here, then `--push` on origin.
+    repo, origin, head, tags = _deploying_repo(tmp_path)
+    gone = "deploy/mainnet/retired@2025-06-01T00-00-00Z"
+    _git(repo, "tag", "-a", gone, "-m", "a retired deploy\n\nRecorded-in: deployed.json", head)
+    _git(repo, "push", "-q", "origin", *(f"refs/tags/{tag}" for tag in [*tags, gone]))
+
+    (finding,) = doctor.deployment_tag_problems(repo)
+
+    assert f"{gone}: its state file, deployments/mainnet/retired.json, is not in deployments/." in finding, finding
+    assert "The tool deletes it. This clone and origin hold it." in finding, finding
+    assert _the_repair(finding) == "yarn verify-audit --write, then yarn verify-audit --push", finding
+
+
 def test_deployment_tags_fails_when_origin_cannot_be_asked(tmp_path):
     # A check that could not look must not pass: one finding, in git's words, which say where it looked.
     repo, origin, head, tags = _deploying_repo(tmp_path)

@@ -96,6 +96,7 @@ from bao_base.deployment_baselines import (
     OriginUnanswered,
     Review,
     old_names,
+    origin_heads,
     origin_tags,
     read_baselines,
     review,
@@ -1165,18 +1166,21 @@ def _run(args: list[str]) -> int:
 
         if found.stale_tags:
             gaps = 1
-            # A deployment tag under a name the record no longer derives: GitHub would list its deploy twice.
-            # What deletes it depends on what origin holds, which only origin can say. So origin is asked here,
-            # once such a tag is found, and a check with nothing to report never reaches it.
+            # A deployment tag under a name the record does not derive: GitHub would list its deploy twice, or
+            # list a deployment that is gone. What deletes it depends on what origin holds, which only origin can
+            # say. So origin is asked here, once such a tag is found, and a check with nothing to report never
+            # reaches it.
             lines = [f"{len(found.stale_tags)} deployment tag(s) here have a name the record no longer derives:"]
             try:
-                origin = origin_tags(Path.cwd())
+                origin, heads = origin_tags(Path.cwd()), origin_heads(Path.cwd())
             except OriginUnanswered as unanswered:
-                origin = None
-                lines.append(f"origin could not be asked for its tags:\n  {unanswered}")
+                origin = heads = None
+                lines.append(f"origin could not be asked for its tags and branches:\n  {unanswered}")
             record = [*found.recorded, *found.orphaned]
             here = Here(Path.cwd(), Path.cwd())
-            old_here = [old for old in old_names(Path.cwd(), record, origin, here) if old.tag in found.stale_tags]
+            old_here = [
+                old for old in old_names(Path.cwd(), record, origin, heads, here) if old.tag in found.stale_tags
+            ]
             for old in old_here:
                 lines.append(f"  {old.said[0]}")
                 lines.append(f"    {' '.join(old.said[1:])} To delete it:")

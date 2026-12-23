@@ -4791,6 +4791,182 @@ def test_push_refuses_for_an_old_name_whose_copy_on_origin_is_not_the_tools(tmp_
     assert commands == [f"git push origin --delete refs/tags/{old}", f"git tag -d {old}"], printed
 
 
+# ── a tag of a state file that is gone ──────────────────────────────────────────────────────────────
+#
+# A deployment leaves when its state file leaves `deployments/` and the record names no contract of it. Each of
+# its tags is then stale. The tool deletes one that is its own - named as it names a tag, and lightweight or
+# annotated with its last line - whose commit origin holds by a branch or by a tag that stays: `--write` here,
+# with its label, and `--push` on origin, in its one push. Any other it keeps, says why, and fails.
+
+GONE = "deploy/mainnet/retired.state@2025-06-01T00-00-00Z"
+
+
+def a_tag_of_a_gone_state_file(
+    repo: Path, on: str, words: str = "a retired deploy\n\nRecorded-in: deployed.json"
+) -> str:
+    """A tag on the commit `on`, named as the tool names one, for a state file `repo` does not hold and its record
+    names no contract of. It is annotated with `words`: by default as the tool annotates a tag, its last line naming
+    the record. Returns its name."""
+    subprocess.run(["git", "tag", "-a", GONE, "-m", words, on], cwd=repo, check=True, capture_output=True)
+    return GONE
+
+
+def test_write_deletes_the_tag_of_a_state_file_that_is_gone(tmp_path, monkeypatch, printed):
+    # The tool's own tag, on a commit origin's main holds: nothing is lost with it, so `--write` deletes it here
+    # and says so. A second run finds nothing to do.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    gone = a_tag_of_a_gone_state_file(repo, head)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert gone not in tags_in(repo)
+    assert any("deleted 1 tag(s) here" in line and "not in deployments/" in line for line in printed), printed
+    assert any(line.strip() == gone for line in printed), printed
+    assert any("yarn verify-audit --push deletes" in line for line in printed), printed
+    left = tags_in(repo)
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+    assert tags_in(repo) == left
+    assert not any(gone in line for line in printed), printed
+
+
+def test_write_keeps_such_a_tag_with_a_persons_words(tmp_path, monkeypatch, printed):
+    # Named as the tool names a tag, with someone's own message: deleting it would lose their words. It stays,
+    # listed with the git command that deletes it, and the run fails.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    gone = a_tag_of_a_gone_state_file(repo, head, words="my own notes")
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
+
+    assert gone in tags_in(repo)
+    said = "\n".join(printed)
+    assert f"{gone}: its state file, deployments/mainnet/retired.state.json, is not in deployments/." in said, said
+    assert "This clone's copy has a message the tool did not write, so deleting it is yours." in said, said
+    commands = [line.strip() for line in printed if line.strip().startswith("git ")]
+    assert commands == [f"git tag -d {gone}"], printed
+
+
+def test_write_keeps_such_a_tag_whose_commit_origin_holds_nowhere_else(tmp_path, monkeypatch, printed):
+    # The tool's own tag, here and on origin, on a commit origin holds through the tag alone: no branch there
+    # reaches it. Deleting the tag would leave nothing on origin to keep the commit, so it stays, with that fact,
+    # and the run fails.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "only under the tag"], cwd=repo, check=True)
+    only_tagged = git_out(repo, "rev-parse", "HEAD")
+    gone = a_tag_of_a_gone_state_file(repo, only_tagged)
+    subprocess.run(["git", "push", "-q", "origin", f"refs/tags/{gone}"], cwd=repo, check=True, capture_output=True)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
+
+    assert gone in tags_in(repo)
+    said = "\n".join(printed)
+    assert f"No branch on origin reaches its commit, {only_tagged[:10]}" in said, said
+    assert "so deleting it is yours." in said, said
+    commands = [line.strip() for line in printed if line.strip().startswith("git ")]
+    assert commands == [f"git push origin --delete refs/tags/{gone}", f"git tag -d {gone}"], printed
+
+
+def test_push_deletes_such_a_tag_on_origin(tmp_path, monkeypatch, printed):
+    # Origin holds the tool's tag of a state file that is gone, on a commit its main holds. `--write` deletes it
+    # here. `--push` deletes it on origin, in the one push that carries the branch and the tag the record derives.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    gone = a_tag_of_a_gone_state_file(repo, head)
+    subprocess.run(["git", "push", "-q", "origin", f"refs/tags/{gone}"], cwd=repo, check=True, capture_output=True)
+    log = logging_pushes(origin)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert gone not in tags_in(repo) and gone in tags_in(origin)
+
+    printed.clear()
+    assert recover.publish(repo) == 0
+
+    assert gone not in tags_in(origin) and deployment_tag() in tags_in(origin)
+    pushes = log.read_text().split("push\n")[1:]
+    assert len(pushes) == 1, pushes
+    changed = sorted(line.split(" ")[2] for line in pushes[0].splitlines())
+    assert changed == sorted(["refs/heads/main", f"refs/tags/{deployment_tag()}", f"refs/tags/{gone}"]), changed
+    assert any("deleted 1 tag(s) on origin" in line and "not in deployments/" in line for line in printed), printed
+    assert any(line.strip() == gone for line in printed), printed
+
+
+def test_push_refuses_while_such_a_tag_is_still_here(tmp_path, monkeypatch, printed):
+    # `--push` deletes no tag here, and publishing while this clone holds the tag would leave it for the next
+    # fetch to find gone. So it pushes nothing and names `--write`, which deletes it here.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    gone = a_tag_of_a_gone_state_file(repo, head)
+    subprocess.run(["git", "push", "-q", "origin", f"refs/tags/{gone}"], cwd=repo, check=True, capture_output=True)
+
+    printed.clear()
+    assert recover.publish(repo) == 1
+
+    assert gone in tags_in(repo) and gone in tags_in(origin)
+    assert deployment_tag() not in tags_in(origin), "nothing is pushed"
+    assert any(gone in line and "is not in deployments/" in line for line in printed), printed
+    assert any("Run yarn verify-audit --write, then yarn verify-audit --push again" in line for line in printed), (
+        printed
+    )
+
+
+def test_push_keeps_such_a_tag_whose_commit_origin_holds_nowhere_else(tmp_path, monkeypatch, printed):
+    # Only origin holds the tag, on a commit no branch there reaches. `--push` deletes nothing that would leave a
+    # commit on origin under no ref: it pushes nothing, says so, and gives the deletion as the person's.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    for arguments in (["checkout", "-q", "-b", "side"], ["commit", "-q", "--allow-empty", "-m", "only under the tag"]):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+    only_tagged = git_out(repo, "rev-parse", "HEAD")
+    gone = a_tag_of_a_gone_state_file(repo, only_tagged)
+    for arguments in (["push", "-q", "origin", f"refs/tags/{gone}"], ["tag", "-d", gone], ["checkout", "-q", "main"]):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+
+    printed.clear()
+    assert recover.publish(repo) == 1
+
+    assert gone in tags_in(origin)
+    assert deployment_tag() not in tags_in(origin), "nothing is pushed"
+    said = "\n".join(printed)
+    assert f"No branch on origin reaches its commit, {only_tagged[:10]}" in said, said
+    assert any("Only origin holds it." in line for line in printed), printed
+    commands = [line.strip() for line in printed if line.strip().startswith("git ")]
+    assert commands == [f"git push origin --delete refs/tags/{gone}"], printed
+    closing = printed[-1].strip()
+    assert closing == "1 deployment tag(s) the record no longer derives are held on origin, so this run fails", closing
+
+
+def test_write_removes_the_label_of_a_tag_it_deletes(tmp_path, monkeypatch, printed):
+    # The label of a tag the tool deletes names no tag any more, so it goes with the tag, and the run names it
+    # with its words. Every other line of the file stays as the person wrote it.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    gone = a_tag_of_a_gone_state_file(repo, head)
+    labels = repo / "deployed-labels.toml"
+    kept = f'"{deployment_tag()}" = "the fixture\'s deploy"\n\n# kept as written\n'
+    labels.write_text(f'# my notes\n"{gone}" = "a retired deploy"\n{kept}')
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert labels.read_text() == f"# my notes\n{kept}", labels.read_text()
+    assert any("removed 1 label(s) from deployed-labels.toml" in line for line in printed), printed
+    assert any(line.strip() == f"{gone}: a retired deploy" for line in printed), printed
+
+
 # ── the closing line: what is left, as facts ────────────────────────────────────────────────────────
 #
 # A run that fails on its tags ends by saying what is left, one fact per kind: a derived tag with no usable
