@@ -106,14 +106,15 @@ files that name its address. The tool reads nothing under `deprecated/`, and no 
   the new tag and deletes the old one on origin in one push, so origin holds the commit throughout.
 - **Where a second state file names a recorded contract, each file has its tag on the commit.** The new tag needs
   a label a person writes.
-- **A tag of a deployment that is gone is deleted.** It is named as the tool names one
-  (`deploy/<chain>/<file>@<time>`), for a state file that `deployments/` does not hold and the record names no
-  contract of, and the record derives no tag in its place. The check fails on it, `verify-audit --write` deletes it
-  here with its label, and `verify-audit --push` deletes it on origin, in its one push. The tool deletes it only
-  where that loses nothing: every copy is the tool's own, lightweight or annotated with the tool's last line, and
-  origin holds its commit by a branch or by a tag that stays. Any other is kept and listed, with the reason and the
-  commands that delete it, and the run fails. A tag for such a state file under any other name is a person's, and
-  is left alone.
+- **A tag of a deploy the record does not hold is deleted.** It is named as the tool names one
+  (`deploy/<chain>/<file>@<time>`), the record derives no tag of that name, and none in its place. Its state file
+  is gone from `deployments/`, or names its contracts no more. The check fails on it, `verify-audit --write`
+  deletes it here with its label, and `verify-audit --push` deletes it on origin, in its one push. The tool deletes
+  it only where that loses nothing: every copy is the tool's own, lightweight or annotated with the tool's last
+  line, and origin holds its commit by a branch or by a tag that stays. Any other is kept and listed, with the
+  reason and the commands that delete it, and the run fails. A tag under any other name is a person's: the tool
+  deletes it only as an earlier name of a tag the record derives, and leaves it alone under a state file the
+  record holds no contract of.
 
 ### A contract several deployments use
 

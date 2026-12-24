@@ -1199,12 +1199,12 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
     A deployment tag the record does not derive (`stale_tags`) is deleted here when the tool replaces this
     clone's copy (`delete_replaced_tags`); `--push` deletes it on origin. The tag of a renamed state file is
     one: the record derives its deploy's tag under the file's new name. Any other is judged by what origin
-    holds, so origin is asked for its tags and branches then, and only then (`old_names`). One of a state file
-    that is gone, which the tool deletes, is deleted here with its label, and `--push` deletes it on origin. The
-    rest are reported and left, each with the commands that delete it. When origin cannot be asked, no such tag
-    is deleted, the commands delete a person's tag here, and doctor, which asks origin on every run, says what to
-    delete there. The run fails while one is held, and `--push` pushes nothing, so GitHub never holds a deploy
-    under two names.
+    holds, so origin is asked for its tags and branches then, and only then (`old_names`). One of a deploy the
+    record does not hold, which the tool deletes, is deleted here with its label, and `--push` deletes it on
+    origin. The rest are reported and left, each with the commands that delete it. When origin cannot be asked,
+    no such tag is deleted, the commands delete a person's tag here, and doctor, which asks origin on every run,
+    says what to delete there. The run fails while one is held, and `--push` pushes nothing, so GitHub never holds
+    a deploy under two names.
 
     Returns the closing line (`_failing`), empty when nothing is left, which the caller says last and
     turns into a failing exit status: a repair that half worked and said it was fine is worse than one
@@ -1214,7 +1214,7 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
     with _stage("tags", "make the tags"):
         replaced = replaced_tags(root, recorded)
         others = [tag for tag in stale_tags(root, recorded) if tag not in replaced]
-        gone: list[str] = []
+        gone: dict[str, str] = {}  # each tag deleted here, to what is true of it
         if others:
             unanswered = ""
             try:
@@ -1223,8 +1223,8 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
                 origin = heads = None
                 unanswered = str(refusal)
             found = [old for old in old_names(root, recorded, origin, heads, Here(root, root)) if old.tag in others]
-            # None of these is replaced here, so one the tool deletes is of a state file that is gone.
-            gone = [old.tag for old in found if old.deletes]
+            # None of these is replaced here, so one the tool deletes is of a deploy the record does not hold.
+            gone = {old.tag: old.said[0] for old in found if old.deletes}
             for tag in gone:
                 run_git(root, "tag", "-d", tag)
             left_here = [old for old in found if not old.deletes]
@@ -1301,9 +1301,9 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
         for tag in deleted.kept:
             LOGGER.info(f"  {tag}")
     if gone:
-        LOGGER.info(f"deleted {len(gone)} tag(s) here, each of a state file that is not in deployments/:")
-        for tag in gone:
-            LOGGER.info(f"  {tag}")
+        LOGGER.info(f"deleted {len(gone)} tag(s) here that the record no longer derives:")
+        for said in gone.values():
+            LOGGER.info(f"  {said}")
         LOGGER.info("  yarn verify-audit --push deletes them on origin, where it holds them")
     if unlabelled:
         LOGGER.info(f"removed {len(unlabelled)} label(s) from {LABELS}, each of a tag deleted here:")
@@ -1353,8 +1353,8 @@ def publish(root: Path) -> int:
     object this clone has never held, a stale tag the tool does not delete is held here or there, or a
     label is in error. Then the branch, each tag the record derives and each stale tag the tool deletes are
     judged (`push_to_origin`). One push sends the branch, every tag origin lacks or holds wrong, and the
-    deletion of every replaced tag and of every tag of a state file that is gone, so CI never checks out the
-    branch without its tags. Anything that stops one of them stops all of them, and is named.
+    deletion of every replaced tag and of every tag of a deploy the record does not hold, so CI never checks out
+    the branch without its tags. Anything that stops one of them stops all of them, and is named.
 
     git stops the push when a commit in it points a submodule at a commit no remote of the submodule
     holds (`_leased_push`), and the run gives git's words.
@@ -1515,9 +1515,9 @@ def publish(root: Path) -> int:
         for tag, replacement in sent.deleted:
             LOGGER.info(f"  {tag}: replaced by {replacement}, deleted on origin")
     if sent.gone:
-        LOGGER.info(f"deleted {len(sent.gone)} tag(s) on origin, each of a state file that is not in deployments/:")
-        for tag in sent.gone:
-            LOGGER.info(f"  {tag}")
+        LOGGER.info(f"deleted {len(sent.gone)} tag(s) on origin that the record no longer derives:")
+        for tag, why in sent.gone:
+            LOGGER.info(f"  {tag}: {why}.")
     left = ["origin holds what this clone has not taken"] if sent.to_pull else []
     left += [
         f"{count} {what}"

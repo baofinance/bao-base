@@ -21,6 +21,7 @@ from bao_base.deployment_baselines import (
     SCHEMA_VERSION,
     Baseline,
     Conflict,
+    Gone,
     Tag,
     UnknownSchema,
     add,
@@ -954,13 +955,13 @@ def test_each_tag_with_no_label_is_followed_by_its_own_deploy(repo):
     ], lines
 
 
-# ── a tag of a state file that is gone ──────────────────────────────────────────────────────────────
+# ── a tag of the tool's that the record does not derive ─────────────────────────────────────────────
 #
-# A deployment leaves when its state file leaves `deployments/` and the record names no contract of it. The
-# record then derives none of its tags, so each is stale. Only a tag named as the tool names one counts: any
-# other under `deploy/` is a person's, and is never touched. The tool deletes such a tag where that loses
-# nothing: every copy is the tool's own, and origin holds its commit by a branch or by a tag that stays.
-# Where it cannot judge, it keeps the tag until it can.
+# A deploy leaves the record when its state file leaves `deployments/`, or when the state file stops naming its
+# contracts. The record then derives no tag for it, so its tag is stale. Only a tag named as the tool names one
+# counts: any other under `deploy/` is a person's, and the tool deletes none but an old name of a tag the record
+# derives. The tool deletes such a tag where that loses nothing: every copy is the tool's own, and origin holds
+# its commit by a branch or by a tag that stays. Where it cannot judge, it keeps the tag until it can.
 
 GONE = "deploy/mainnet/retired.state@2025-06-01T00-00-00Z"
 # As the tool annotates a tag: the person's label, then its own lines, the last naming the record.
@@ -983,14 +984,46 @@ def test_a_tag_of_the_tools_whose_state_file_is_gone_is_stale(repo):
     assert stale_tags(repo, [PAUSER]) == [GONE, same_second]
 
 
-def test_a_tag_whose_state_file_is_in_deployments_is_not_stale(repo):
-    # The record names no contract of the state file yet, and the file is there: its tag is left alone.
+def test_a_tag_of_the_tools_whose_state_file_holds_no_recorded_contract_is_the_tools_to_delete(repo):
+    # The state file is in `deployments/`, and the record holds no contract of it, as after its last entry is
+    # removed. Its tag, named and worded as the tool's, is stale. Origin's main holds its commit, so the tool
+    # deletes it, and says what is true of its state file.
     state_file = repo / "deployments" / "mainnet" / "retired.state.json"
     state_file.parent.mkdir(parents=True)
     state_file.write_text("{}\n")
-    git(repo, "tag", GONE)
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
 
-    assert stale_tags(repo, [PAUSER]) == []
+    assert stale_tags(repo, [PAUSER]) == [GONE]
+    assert gone_tags(repo, [PAUSER], {}, {"refs/heads/main": head(repo)}) == {
+        GONE: Gone("the record holds no contract of its state file, deployments/mainnet/retired.state.json", "", False)
+    }
+
+
+def test_a_tag_of_the_tools_on_a_commit_the_record_derives_no_tag_for_is_the_tools_to_delete(repo):
+    # The record holds a contract of the state file, built from another commit than this tag's, as after the
+    # entry of the tag's own contract is removed. The record derives no tag in its place. It is named and worded
+    # as the tool's, and origin's main holds its commit, so the tool deletes it.
+    left = "deploy/mainnet/state@2025-06-01T00-00-00Z"
+    git(repo, "tag", "-a", left, "-m", THE_TOOLS_WORDS)
+
+    assert replaced_tags(repo, [PAUSER]) == {}
+    assert gone_tags(repo, [PAUSER], {}, {"refs/heads/main": head(repo)}) == {
+        left: Gone(
+            f"the record holds contracts of its state file, {STATE_FILE}, and derives no tag of this name", "", False
+        )
+    }
+
+
+def test_a_tag_under_a_recorded_state_file_not_named_as_the_tool_names_one_is_not_the_tools_to_judge(repo):
+    # Under a state file the record holds contracts of, on a commit the record derives no tag for: one named by a
+    # commit, as the first deployment tags were, and one named by hand. Each is stale. Neither is named as the tool
+    # names a tag, so the tool does not judge it for deletion.
+    by_commit, by_hand = "deploy/mainnet/state@0123456789", "deploy/mainnet/state@by-hand"
+    git(repo, "tag", by_commit)
+    git(repo, "tag", by_hand)
+
+    assert stale_tags(repo, [PAUSER]) == [by_commit, by_hand]
+    assert gone_tags(repo, [PAUSER], {}, {"refs/heads/main": head(repo)}) == {}
 
 
 def test_a_tag_not_in_the_tools_name_form_is_never_stale(repo):

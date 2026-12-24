@@ -2416,6 +2416,14 @@ def named_in_the_state_file(repo: Path, name: str, address: str) -> None:
     state_file.write_text(json.dumps(document, indent=2) + "\n")
 
 
+def removed_from_the_state_file(repo: Path, address: str) -> None:
+    """The fixtures' one state file without its entry for the contract at `address`. The file stays. Not committed."""
+    state_file = repo / "deployments" / "mainnet" / "state.json"
+    document = json.loads(state_file.read_text())
+    document["oracles"] = {name: entry for name, entry in document["oracles"].items() if entry["address"] != address}
+    state_file.write_text(json.dumps(document, indent=2) + "\n")
+
+
 def orphan_baseline(address: str, name: str):
     """A baseline for an address no manifest mentions: what deleting a manifest entry leaves behind."""
     from bao_base.deployment_baselines import Baseline
@@ -4240,14 +4248,16 @@ def test_push_says_what_a_tag_with_no_label_deployed(tmp_path, monkeypatch, prin
 #
 # A tag is named by its deploy's first block, so its name moves if the record later gains an earlier
 # contract under it, and every tag of the earlier naming, by commit, no longer matches. A deployment tag the
-# record no longer derives is stale. The tool deletes a stale tag only when it is REPLACED: on the commit of
+# record no longer derives is stale. The tool deletes a stale tag that is REPLACED: on the commit of
 # the tag the record now derives under the same state file, and holding nothing the record cannot make
 # again - lightweight, or annotated with the tool's last line. `--write` deletes it here once its
 # replacement is made; `--push` deletes it on origin once origin holds the replacement, on a lease of the
-# copy it looked at, and changes nothing here. Any other stale tag is the person's to delete, and `--push`
-# refuses while one is held here or on origin, as it does while a deployed contract has no baseline, since
-# that deploy's record may be incomplete. A label follows its tag to the new name, and the old entry goes
-# when its words are the new one's.
+# copy it looked at, and changes nothing here. A stale tag named as the tool names one, which is not replaced,
+# is the tag of a deploy the record does not hold: the tool deletes it where origin holds its commit without
+# it (the section on such tags, below). Any other stale tag is the person's to delete, and `--push` refuses
+# while one is held here or on origin, as it does while a deployed contract has no baseline, since that
+# deploy's record may be incomplete. A label follows its tag to the new name, and the old entry goes when its
+# words are the new one's.
 
 
 def a_test_deploy_recorded(repo: Path) -> None:
@@ -4538,11 +4548,11 @@ def an_earlier_contract_recorded(repo: Path, head: str) -> str:
     return earlier
 
 
-def a_stale_tag_on_another_commit(repo: Path) -> str:
-    """A tag named under the fixtures' state file, on a commit no tag the record derives is on: stale, and not
-    replaced, so deleting it stays the person's. Returns its name."""
+def a_stale_tag_on_another_commit(repo: Path, stale: str = "deploy/mainnet/state@1999-01-01T00-00-00Z") -> str:
+    """A tag named `stale` under the fixtures' state file, on a commit made here that no tag the record derives is
+    on, and no branch on origin holds: stale, and not replaced. Deleting it stays the person's: by default it is
+    named as the tool names a tag, and origin does not hold its commit without it. Returns its name."""
     subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "another commit"], cwd=repo, check=True)
-    stale = "deploy/mainnet/state@1999-01-01T00-00-00Z"
     subprocess.run(["git", "tag", stale, git_out(repo, "rev-parse", "HEAD")], cwd=repo, check=True, capture_output=True)
     return stale
 
@@ -4630,12 +4640,12 @@ def test_write_deletes_a_stale_tag_origin_holds_on_origin_first(tmp_path, monkey
 
 
 def test_write_deletes_only_here_when_origin_cannot_be_asked(tmp_path, monkeypatch, printed):
-    # Whether origin holds the person's tag cannot be known, so the repair deletes it here only, gives git's words,
-    # and names the command that asks origin on every run.
+    # A tag named by hand is the person's whatever origin holds. Whether origin holds it cannot be known, so the
+    # repair deletes it here only, gives git's words, and names the command that asks origin on every run.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     driven(recover, monkeypatch, repo, deployed_a)
     assert recover.run(repo, write=True) == 0
-    stale = a_stale_tag_on_another_commit(repo)
+    stale = a_stale_tag_on_another_commit(repo, "deploy/mainnet/state@by-hand")
     nowhere = tmp_path / "not-a-repository"
     subprocess.run(["git", "remote", "set-url", "origin", str(nowhere)], cwd=repo, check=True)
 
@@ -4792,7 +4802,8 @@ def test_push_still_refuses_for_a_stale_tag_it_does_not_replace(tmp_path, monkey
     assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}
-    assert any(stale in line and "no longer derives" in line for line in printed), printed
+    assert any(stale in line and "derives no tag of this name" in line for line in printed), printed
+    assert any("so deleting it is yours" in line for line in printed), printed
 
 
 def test_a_rename_carries_the_label_to_the_new_name(tmp_path, monkeypatch):
@@ -4989,11 +5000,11 @@ def test_push_refuses_for_an_old_name_whose_copy_on_origin_is_not_the_tools(tmp_
     assert commands == [f"git push origin --delete refs/tags/{old}", f"git tag -d {old}"], printed
 
 
-# ── a tag of a state file that is gone ──────────────────────────────────────────────────────────────
+# ── a tag of the tool's that the record does not derive ─────────────────────────────────────────────
 #
-# A deployment leaves when its state file leaves `deployments/` and the record names no contract of it. Each of
-# its tags is then stale. The tool deletes one that is its own - named as it names a tag, and lightweight or
-# annotated with its last line - whose commit origin holds by a branch or by a tag that stays: `--write` here,
+# A deploy leaves the record when its state file leaves `deployments/`, or when the state file stops naming its
+# contracts. Its tag is then stale. The tool deletes one that is its own - named as it names a tag, and lightweight
+# or annotated with its last line - whose commit origin holds by a branch or by a tag that stays: `--write` here,
 # with its label, and `--push` on origin, in its one push. Any other it keeps, says why, and fails.
 
 GONE = "deploy/mainnet/retired.state@2025-06-01T00-00-00Z"
@@ -5021,8 +5032,8 @@ def test_write_deletes_the_tag_of_a_state_file_that_is_gone(tmp_path, monkeypatc
     assert recover.run(repo, write=True) == 0
 
     assert gone not in tags_in(repo)
-    assert any("deleted 1 tag(s) here" in line and "not in deployments/" in line for line in printed), printed
-    assert any(line.strip() == gone for line in printed), printed
+    assert any("deleted 1 tag(s) here that the record no longer derives" in line for line in printed), printed
+    assert any(gone in line and "is not in deployments/" in line for line in printed), printed
     assert any("yarn verify-audit --push deletes" in line for line in printed), printed
     left = tags_in(repo)
     printed.clear()
@@ -5093,8 +5104,8 @@ def test_push_deletes_such_a_tag_on_origin(tmp_path, monkeypatch, printed):
     assert len(pushes) == 1, pushes
     changed = sorted(line.split(" ")[2] for line in pushes[0].splitlines())
     assert changed == sorted(["refs/heads/main", f"refs/tags/{deployment_tag()}", f"refs/tags/{gone}"]), changed
-    assert any("deleted 1 tag(s) on origin" in line and "not in deployments/" in line for line in printed), printed
-    assert any(line.strip() == gone for line in printed), printed
+    assert any("deleted 1 tag(s) on origin that the record no longer derives" in line for line in printed), printed
+    assert any(gone in line and "is not in deployments/" in line for line in printed), printed
 
 
 def test_push_refuses_while_such_a_tag_is_still_here(tmp_path, monkeypatch, printed):
@@ -5163,6 +5174,82 @@ def test_write_removes_the_label_of_a_tag_it_deletes(tmp_path, monkeypatch, prin
     assert labels.read_text() == f"# my notes\n{kept}", labels.read_text()
     assert any("removed 1 label(s) from deployed-labels.toml" in line for line in printed), printed
     assert any(line.strip() == f"{gone}: a retired deploy" for line in printed), printed
+
+
+def test_write_deletes_the_tag_of_an_entry_removed_from_a_state_file_that_stays(tmp_path, monkeypatch, printed):
+    # The state file names two contracts, each deployed from its own commit, so the record derives a tag for each.
+    # B's entry is then removed from the state file. --write drops B, and deletes B's tag here with its label:
+    # the tag is the tool's own, and origin's main holds its commit. A's tag and label stay. A second run changes
+    # nothing.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    deployed_b = "2026-01-02T00:00:00Z"
+    deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    assert set(tags_in(repo)) == {deployment_tag(), deployment_tag(deployed_b)}
+    removed_from_the_state_file(repo, ADDRESS_B)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
+    assert set(tags_in(repo)) == {deployment_tag()}
+    labels = repo / "deployed-labels.toml"
+    assert tomllib.loads(labels.read_text()) == {deployment_tag(): "the fixture's deploy"}
+    assert any(deployment_tag(deployed_b) in line and "derives no tag of this name" in line for line in printed), (
+        printed
+    )
+    left = (repo / "deployed.json").read_text(), labels.read_text(), tags_in(repo)
+    assert recover.run(repo, write=True) == 0
+    assert ((repo / "deployed.json").read_text(), labels.read_text(), tags_in(repo)) == left
+
+
+def test_write_deletes_the_tag_of_a_state_file_left_with_no_recorded_contract(tmp_path, monkeypatch, printed):
+    # The state file's one entry is removed, and the file stays in deployments/. --write drops its contract, so
+    # the record holds no contract of that state file, and deletes its tag here with its label.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    assert set(tags_in(repo)) == {deployment_tag()}
+    removed_from_the_state_file(repo, ADDRESS_A)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert read_baselines(repo) == {}
+    assert tags_in(repo) == {}
+    assert tomllib.loads((repo / "deployed-labels.toml").read_text()) == {}
+    assert any(deployment_tag() in line and "holds no contract of its state file" in line for line in printed), printed
+
+
+def test_push_deletes_on_origin_the_tag_of_an_entry_removed_from_a_state_file(tmp_path, monkeypatch, printed):
+    # Origin holds the tags of both deploys. B's entry is removed from the state file, --write drops B and deletes
+    # its tag here, and the change is committed. --push deletes B's tag on origin, in the one push that carries the
+    # branch. A's tag stays there.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    deployed_b = "2026-01-02T00:00:00Z"
+    deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    assert set(tags_in(origin)) == {deployment_tag(), deployment_tag(deployed_b)}
+    removed_from_the_state_file(repo, ADDRESS_B)
+    assert recorded_and_committed(recover, repo) == 0
+    log = logging_pushes(origin)
+
+    printed.clear()
+    assert recover.publish(repo) == 0
+
+    assert set(tags_in(origin)) == {deployment_tag()}
+    pushes = log.read_text().split("push\n")[1:]
+    assert len(pushes) == 1, pushes
+    changed = sorted(line.split(" ")[2] for line in pushes[0].splitlines())
+    assert changed == sorted(["refs/heads/main", f"refs/tags/{deployment_tag(deployed_b)}"]), changed
+    assert any(deployment_tag(deployed_b) in line and "derives no tag of this name" in line for line in printed), (
+        printed
+    )
 
 
 # ── the closing line: what is left, as facts ────────────────────────────────────────────────────────

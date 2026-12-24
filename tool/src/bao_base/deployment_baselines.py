@@ -379,25 +379,31 @@ def _prefix_of(name: str, prefixes: Iterable[str]) -> str | None:
 
 
 def _gone_names(repo_root: Path, names: Iterable[str], record: list[Baseline]) -> dict[str, str]:
-    """Those of `names` that are of a state file that is gone, each to that state file: named as the tool names a
-    tag (`_TOOL_NAME`), for a state file the record holds no contract for and `deployments/` does not hold. The
-    record derives no tag for such a state file. `deprecated/` is not read: a file kept there is gone from
+    """Those of `names` that are named as the tool names a tag (`_TOOL_NAME`) and that the record does not derive:
+    the tag of a deploy the record does not hold. Each to what is true of its state file, as a sentence without its
+    full stop: `deployments/` does not hold it; or the record holds no contract of it; or the record holds
+    contracts of it, and derives no tag of this name. `deprecated/` is not read: a file kept there is gone from
     `deployments/` like one deleted."""
     prefixes = {_tag_prefix(state_file) for baseline in record for state_file in baseline.stateFiles}
+    derived = derived_tags(record)
     gone: dict[str, str] = {}
     for name in names:
         named = _TOOL_NAME.fullmatch(name)
-        if named is None or _prefix_of(name, prefixes) is not None:
+        if named is None or name in derived:
             continue
         state_file = f"deployments/{named['path']}.json"
-        if not (repo_root / state_file).is_file():
-            gone[name] = state_file
+        if _prefix_of(name, prefixes) is not None:
+            gone[name] = f"the record holds contracts of its state file, {state_file}, and derives no tag of this name"
+        elif (repo_root / state_file).is_file():
+            gone[name] = f"the record holds no contract of its state file, {state_file}"
+        else:
+            gone[name] = f"its state file, {state_file}, is not in deployments/"
     return gone
 
 
 def _stale_names(repo_root: Path, names: Iterable[str], record: list[Baseline]) -> list[str]:
     """Those of `names` that are a deployment's and the record does not derive: under the prefix of a state file
-    the record holds contracts for, but not a name it derives; or of a state file that is gone (`_gone_names`)."""
+    the record holds contracts for, but not a name it derives; or named as the tool names a tag (`_gone_names`)."""
     names = list(names)
     prefixes = {_tag_prefix(state_file) for baseline in record for state_file in baseline.stateFiles}
     derived = derived_tags(record)
@@ -408,15 +414,16 @@ def _stale_names(repo_root: Path, names: Iterable[str], record: list[Baseline]) 
 def stale_tags(repo_root: Path, baselines: Iterable[Baseline]) -> list[str]:
     """The deployment tags held here that the record does not derive (`_stale_names`).
 
-    Under a state file the record holds contracts for, a tag's name moves when the record gains an earlier
-    contract under it, and every tag named by the commit alone, as they once were, matches none. Those the tool
-    replaces (`replaced_tags`) it deletes; any other is the person's to delete.
+    A tag's name moves when the record gains an earlier contract under it, when its state file is renamed, and
+    every tag named by the commit alone, as they once were, matches none. Each is an old name of the tag the
+    record derives on its commit (`_replacing`). Those the tool replaces (`replaced_tags`) it deletes.
 
-    A tag of a state file that is gone is an old name too where the record derives a tag of its deploy under
-    another state file, as after a rename (`_replacing`). Any other the tool deletes where that loses nothing
-    (`gone_tags`).
+    A tag named as the tool names one, which the record derives no tag in place of, is the tag of a deploy the
+    record does not hold: its state file is gone, or names its contracts no more. The tool deletes it where that
+    loses nothing (`gone_tags`).
 
-    Any other tag is left alone, so a hand-made `deploy/harbor-1.0.1` is not one."""
+    Any other stale tag is the person's to delete: under a state file the record holds contracts for, and not named
+    as the tool names one. Any other tag is left alone, so a hand-made `deploy/harbor-1.0.1` is not stale."""
     return _stale_names(repo_root, held_tags(repo_root), list(baselines))
 
 
@@ -857,9 +864,9 @@ def _origin_holds(repo_root: Path, commit: str, origin: dict[str, Tag], heads: d
 
 @dataclass(frozen=True)
 class Gone:
-    """How the tool judges a deployment tag of a state file that is gone (`gone_tags`)."""
+    """How the tool judges the deployment tag of a deploy the record does not hold (`gone_tags`)."""
 
-    state_file: str  # the state file its name is of
+    why: str  # what is true of the state file its name is of (`_gone_names`), as a sentence without its full stop
     kept: str  # why the tool keeps it, as a sentence without its full stop; empty when the tool deletes it
     yours: bool  # kept, and deleting it is the person's. A kept tag that is not is one the tool cannot judge yet.
 
@@ -867,12 +874,12 @@ class Gone:
 def gone_tags(
     repo_root: Path, baselines: Iterable[Baseline], origin: dict[str, Tag] | None, heads: dict[str, str] | None
 ) -> dict[str, Gone]:
-    """Each deployment tag this clone or origin holds of a state file that is gone (`_gone_names`), as the tool
-    judges it. `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), or None when origin
-    could not be asked.
+    """Each deployment tag this clone or origin holds of a deploy the record does not hold (`_gone_names`), as the
+    tool judges it. `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), or None when
+    origin could not be asked.
 
     A name the record derives a tag in place of, in each copy held (`replaced_tags`), is not judged here: its
-    deploy stays, under the state file that names its contracts.
+    deploy stays, under the name the record derives.
 
     The tool deletes such a tag only where that loses nothing:
     - every copy held, this clone's and origin's, is the tool's own (`_the_tools_own`), so no words of a person's
@@ -894,7 +901,7 @@ def gone_tags(
     fetched = held_objects(repo_root, [there[name].object for name in gone if name in there])
     replaced_here, replaced_there = replaced_tags(repo_root, record, held), replaced_tags(repo_root, record, there)
     judged: dict[str, Gone] = {}
-    for name, state_file in sorted(gone.items()):
+    for name, why in sorted(gone.items()):
         here_copy, there_copy = held.get(name), there.get(name)
         if (here_copy is None or name in replaced_here) and (there_copy is None or name in replaced_there):
             continue
@@ -922,7 +929,7 @@ def gone_tags(
                     )
                     yours = True
                     break
-        judged[name] = Gone(state_file, kept, yours)
+        judged[name] = Gone(why, kept, yours)
     return judged
 
 
@@ -991,7 +998,7 @@ class Pushed:
     pushed: list[str]  # tags new on origin
     replaced: list[tuple[str, str]]  # (tag, how origin's copy differed from what the record derives), forced
     deleted: list[tuple[str, str]]  # (replaced tag, its replacement), deleted on origin
-    gone: list[str]  # tags of a state file that is gone, deleted on origin
+    gone: list[tuple[str, str]]  # (tag of a deploy the record does not hold, what is true of it), deleted on origin
     branch_moved: bool  # origin's branch moved to this clone's tip
     upstream_set: bool  # the branch tracked nothing, and now tracks origin's
 
@@ -1005,9 +1012,9 @@ def push_to_origin(
     branch: str,
 ) -> Pushed:
     """Make origin hold `branch`, this clone's current branch, at its tip here, every tag the record derives
-    as this clone holds it, no replaced tag, and no tag of a state file that is gone which the tool deletes: in
-    one atomic push, or not at all. Nothing here changes but what `git push -u` changes: `origin/<branch>`, and
-    the upstream of a branch that tracks nothing.
+    as this clone holds it, no replaced tag, and no tag of a deploy the record does not hold which the tool
+    deletes: in one atomic push, or not at all. Nothing here changes but what `git push -u` changes:
+    `origin/<branch>`, and the upstream of a branch that tracks nothing.
 
     `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), and every object `origin`
     lists for these tags is held here, so origin's copy is read and judged like this clone's (`_faults`).
@@ -1036,8 +1043,8 @@ def push_to_origin(
     Each replaced tag origin holds (`replaced_tags`) is deleted in the same push. Its replacement is a tag
     the record derives, so origin holds it once the push lands.
 
-    So is each tag of a state file that is gone which the tool deletes (`gone_tags`), once this clone holds it no
-    more. One this clone still holds is to write: deleting it here is `--write`'s.
+    So is each tag of a deploy the record does not hold which the tool deletes (`gone_tags`), once this clone holds
+    it no more. One this clone still holds is to write: deleting it here is `--write`'s.
 
     Nothing is sent while any tag is to pull, to write or waiting, or `branch` is behind; nor when origin
     already holds all of it. Otherwise one push carries the branch, each tag sent and each deletion
@@ -1084,11 +1091,7 @@ def push_to_origin(
     behind = "" if there_tip is None or _reaches(repo_root, there_tip, tip) else there_tip
     replaced = replaced_tags(repo_root, record, origin)
     gone = {tag: judged for tag, judged in gone_tags(repo_root, record, origin, heads).items() if not judged.kept}
-    to_write += [
-        (tag, f"its state file, {judged.state_file}, is not in deployments/")
-        for tag, judged in gone.items()
-        if tag in held
-    ]
+    to_write += [(tag, judged.why) for tag, judged in gone.items() if tag in held]
     removing = [tag for tag in gone if tag in origin]
     if to_pull or to_write or waiting or behind:
         return Pushed(to_pull, to_write, waiting, behind, [], [], [], [], [], False, False)
@@ -1140,7 +1143,7 @@ def push_to_origin(
         [tag for tag, _, _ in sending if reported[f"refs/tags/{tag}"][0] == "*"],
         [(tag, ", ".join(faults)) for tag, _, faults in sending if reported[f"refs/tags/{tag}"][0] == "+"],
         sorted(replaced.items()),
-        removing,
+        [(tag, gone[tag].why) for tag in removing],
         reported[tip_ref][0] in ("*", " "),
         not tracks,
     )
@@ -1231,10 +1234,10 @@ def old_names(
     first: `--write` makes it here and deletes the old name, and `--push` sends it to origin and deletes the old name
     there, in one push, so `--write` runs before `--push`.
 
-    A tag of a state file that is gone is the tool's to delete where that loses nothing (`gone_tags`): `--write`
-    deletes it here, then `--push` on origin, which pushes nothing while this clone holds it. Where the tool cannot
-    judge it yet, the same commands delete it once it can: after `--pull`, when origin lists an object this clone
-    has not fetched.
+    A tag of a deploy the record does not hold is the tool's to delete where that loses nothing (`gone_tags`):
+    `--write` deletes it here, then `--push` on origin, which pushes nothing while this clone holds it. Where the
+    tool cannot judge it yet, the same commands delete it once it can: after `--pull`, when origin lists an object
+    this clone has not fetched.
 
     Any other tag is the person's to delete, with git. Origin's copy goes first: while origin holds a tag, each fetch
     brings it back."""
@@ -1269,7 +1272,7 @@ def old_names(
                     None,
                     of_gone.kept == "",
                     [
-                        f"{tag}: its state file, {of_gone.state_file}, is not in deployments/.",
+                        f"{tag}: {of_gone.why}.",
                         f"{of_gone.kept}, so the tool keeps it." if of_gone.kept else "The tool deletes it.",
                         where,
                     ],
@@ -1298,10 +1301,7 @@ def old_names(
                 " so deleting it is yours."
             ]
         elif of_gone is not None:
-            said = [
-                f"{tag}: its state file, {of_gone.state_file}, is not in deployments/.",
-                f"{of_gone.kept}, so deleting it is yours.",
-            ]
+            said = [f"{tag}: {of_gone.why}.", f"{of_gone.kept}, so deleting it is yours."]
         else:
             said = [
                 f"{tag}: the record no longer derives it, nor a tag of its state file on its commit, so deleting it"

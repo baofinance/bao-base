@@ -14,9 +14,10 @@ an entry: delete `deployed.json` to rebuild the record from nothing, or delete o
 The record follows the state files in `deployments/`. An entry lists the state files that name its contract,
 so after a state file is renamed it lists the file under its new name, and the deploy's tags take that name.
 An entry no state file names is dropped: a deleted state file's, a moved one's, or one whose state file lost
-its contract. The tags of a state file that is gone are deleted where that loses nothing. `deprecated/` is
-not read. First it takes each older state file, a deploy's `state.json` with no salt prefix, into the one
-state file beside it, which then names its contracts: each entry lists that file, and keeps its commit. Then
+its contract. A tag of the tool's that the record then derives no more is deleted where that loses nothing.
+`deprecated/` is not read. First it takes each older state file, a deploy's `state.json` with no salt prefix,
+into the one state file beside it, which then names its contracts: each entry lists that file, and keeps its
+commit. Then
 it makes, and corrects where they differ from what the record derives, the tag each recorded commit derives
 - on this computer only, where they and the record can be checked before anything is published.
 
