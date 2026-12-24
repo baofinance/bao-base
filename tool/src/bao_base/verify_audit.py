@@ -21,6 +21,12 @@ commit. Then
 it makes, and corrects where they differ from what the record derives, the tag each recorded commit derives
 - on this computer only, where they and the record can be checked before anything is published.
 
+The tags are the default branch's. Every branch shares them, and each branch has its own record, so a tag is
+made, corrected, deleted, pushed and judged only where origin's default branch is checked out and holds
+origin's tip of it. In any other checkout `--write` writes the record and the labels file, `--push` pushes the
+branch, and the check judges no tag: each says why. After the merge, on the default branch, `--write` and
+`--push` change the tags and no file.
+
 `--push` publishes the current branch and those tags: only from a clean checkout (`git status` lists
 nothing), and only the names the record derives. One atomic push carries the branch, every tag origin
 lacks or holds wrong, and the deletion of every tag a new name replaces, so the branch never reaches a CI
@@ -35,7 +41,10 @@ branch that tracks nothing.
 Each switch changes one side - `--pull` this clone from origin, `--write` this clone from the record,
 `--push` origin from this clone - and given together they run in that order.
 
-The check itself fetches nothing and changes nothing.
+The check itself fetches nothing and changes nothing. With the record, it asks origin only about what it has
+found. For a recorded commit that is not here: whether a tag of origin's names it. For a tag here that is not
+what the record derives: which branch is origin's default, and what origin holds of a tag the record does not
+derive.
 
 An argument holding a glob metacharacter is a PATTERN, expanded via `git tag -l` (so `deploy-*`
 works - quote it to avoid shell globbing); matching no tags is information, not a failure. Any other
@@ -97,6 +106,8 @@ from bao_base.deployment_baselines import (
     RECORD,
     OriginUnanswered,
     Review,
+    Tag,
+    off_default_branch,
     old_names,
     origin_heads,
     origin_tags,
@@ -834,10 +845,10 @@ def _check_baselines(found: Review) -> int:
 
     if found.unreachable:
         failures = 1
-        # The ONE remote call left, and it runs only once something is already wrong: if origin names
-        # the commit, the repair is to fetch rather than to go hunting for something believed lost.
-        # A check that passes must never need the network; a check that is failing may improve its
-        # advice with it, and degrades to saying less when nothing answers.
+        # Origin is asked only once something is already wrong: if origin names the commit, the repair
+        # is to fetch rather than to go hunting for something believed lost. A check with nothing to
+        # report never needs the network; a check that is failing may improve its advice with it, and
+        # degrades to saying less when nothing answers.
         try:
             on_origin = origin_tags(Path.cwd())
         except OriginUnanswered:
@@ -1015,12 +1026,13 @@ def _run(args: list[str]) -> int:
         # reports until then: the record follows the state files.
         #
         # Then the TAGS, over the whole record: each one the record derives is made, or corrected when it
-        # is not what the record derives - on this computer only, where they can be checked.
+        # is not what the record derives - on this computer only, where they can be checked. Only where
+        # origin's default branch is checked out: the tags are that branch's (`off_default_branch`).
         #
         # `--push` publishes them with the current branch: only from a clean checkout, and only those
         # names. One atomic push carries the branch and the tags, so the branch never reaches a CI that
-        # lacks its tags. Here it changes what `git push -u` does: `origin/<branch>`, and the upstream of a
-        # branch that tracks nothing.
+        # lacks its tags. From any other branch it carries the branch alone. Here it changes what
+        # `git push -u` does: `origin/<branch>`, and the upstream of a branch that tracks nothing.
         #
         # Given together they run in that order, each attempted whatever the one before did, exactly as
         # `--pull; --write; --push` would be.
@@ -1103,7 +1115,31 @@ def _run(args: list[str]) -> int:
                 )
             )
 
-        if found.missing_tags:
+        # The tags are the default branch's (`off_default_branch`), so they are judged only where that branch is
+        # checked out. Which branch that is, and what deletes a tag the record does not derive, only origin can
+        # say. So origin is asked here, once a tag is not what the record derives, and a check with no such tag
+        # never reaches it. Where origin cannot be asked, no tag is judged and the check fails.
+        judging = bool(found.missing_tags or found.wrong_tags or found.stale_tags)
+        origin: dict[str, Tag] = {}
+        heads: dict[str, str] = {}
+        if judging:
+            try:
+                waits = off_default_branch(Path.cwd())
+                if found.stale_tags and not waits:
+                    origin, heads = origin_tags(Path.cwd()), origin_heads(Path.cwd())
+            except OriginUnanswered as unanswered:
+                gaps = 1
+                judging = False
+                LOGGER.error(
+                    "the deployment tags here are not the ones the record derives, and origin could not be asked, so"
+                    f" they are not judged:\n  {unanswered}\nreach origin, then run `yarn verify-audit` again"
+                )
+            else:
+                if waits:
+                    judging = False
+                    LOGGER.info(f"{waits}, so the deployment tags are not judged here")
+
+        if judging and found.missing_tags:
             gaps = 1
             # An ERROR because `--write` repairs it, which is what separates this from advice. A branch
             # holding a recorded commit is not preservation - branches move, are force-pushed, and are
@@ -1160,7 +1196,7 @@ def _run(args: list[str]) -> int:
                 )
             )
 
-        if found.wrong_tags:
+        if judging and found.wrong_tags:
             gaps = 1
             # A tag on each recorded commit is not enough: one that differs from what the record derives is
             # dated otherwise than its deploy, or says the wrong thing. In CI these are GitHub's tags.
@@ -1174,18 +1210,11 @@ def _run(args: list[str]) -> int:
                 )
             )
 
-        if found.stale_tags:
+        if judging and found.stale_tags:
             gaps = 1
             # A deployment tag under a name the record does not derive: GitHub would list its deploy twice, or
-            # list a deployment that is gone. What deletes it depends on what origin holds, which only origin can
-            # say. So origin is asked here, once such a tag is found, and a check with nothing to report never
-            # reaches it.
+            # list a deployment that is gone. What deletes it depends on what origin holds.
             lines = [f"{len(found.stale_tags)} deployment tag(s) here have a name the record no longer derives:"]
-            try:
-                origin, heads = origin_tags(Path.cwd()), origin_heads(Path.cwd())
-            except OriginUnanswered as unanswered:
-                origin = heads = None
-                lines.append(f"origin could not be asked for its tags and branches:\n  {unanswered}")
             record = [*found.recorded, *found.orphaned]
             here = Here(Path.cwd(), Path.cwd())
             old_here = [
@@ -1195,9 +1224,6 @@ def _run(args: list[str]) -> int:
                 lines.append(f"  {old.said[0]}")
                 lines.append(f"    {' '.join(old.said[1:])} To delete it:")
                 lines.extend(f"      {step}" for step in old.steps)
-            # Once the tag is deleted here, this check finds nothing to ask origin about. doctor asks on every run.
-            if origin is None:
-                lines.append("Once origin can be asked, yarn doctor says what to delete there")
             LOGGER.error("\n".join(lines))
 
         if found.conflicts:

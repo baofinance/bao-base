@@ -162,6 +162,11 @@ Tags here are **derived from the record and never read as truth**. That is the l
 this: tags get deleted, files are kept forever. They are regenerable, they give a viewable deployment
 list, and if they all vanished tomorrow nothing would be lost but the view.
 
+**The record that says what the tags are is the default branch's.** Every branch shares the tags, and each
+branch has its own record. A branch's record can be behind the default branch's, ahead of it, or both. So a
+tag is made, corrected, deleted, pushed and judged only where origin's default branch is checked out and
+holds origin's tip of it ("The tags are the default branch's", below).
+
 **Old dependency versions must stay fetchable.** Moving forward freely depends on being able to go
 back, and going back needs each recorded baseline's gitlink closure to still resolve.
 
@@ -176,9 +181,11 @@ do, and given together they run in this order:
 - `lib/bao-base/run verify-audit --pull` — origin to this clone: origin's copy of each deployment tag
   replaces the one held here, and origin's branches are fetched.
 - `lib/bao-base/run verify-audit --write` — **the fix**, run when the check fails, the way `fmt` answers
-  `fmt --check`. The record to this clone: it records and tags locally, and never pushes.
+  `fmt --check`. The record to this clone: it records, writes the labels file and tags locally, and never
+  pushes. It makes, corrects and deletes tags only on the default branch.
 - `lib/bao-base/run verify-audit --push` — this clone to origin: it publishes the current branch and the
   tags the record derives, only from a clean checkout (`git status` lists nothing), in one atomic push.
+  From a branch other than the default one it publishes the branch alone.
   Origin takes all of it or none, so the branch never reaches a CI that lacks its tags. Anything that
   stops one of them stops all of them, and is named. Here it changes what `git push -u` changes: the
   `origin/<branch>` the push moves, and the upstream of a branch that tracks nothing, so an editor no longer
@@ -205,17 +212,50 @@ do, and given together they run in this order:
    reachable have to arrive together, or a fresh checkout resolves neither. So the branch and its tags go in
    one atomic push.
 
+These are the steps on the default branch. On any other branch the same steps write and push the record, the
+label and the branch, and the tag is made after the merge, as the next section gives.
+
+### The tags are the default branch's
+
+Every branch shares the tags, and each branch has its own record. The record that says what the tags are is
+the one at the tip of origin's default branch: `main`, in most repositories. The tool asks origin which
+branch that is.
+
+- **On the default branch, holding origin's tip of it,** `--write` makes, corrects and deletes tags, `--push`
+  sends them and deletes them on origin, and the check fails on a tag that is not what the record derives.
+- **In any other checkout no tag is made, changed, pushed or judged**, and each command says why. That is
+  another branch, a default branch that does not contain origin's, and a commit on no branch, which is how CI
+  checks out a pull request. `--write` still writes the record and the labels file, `--push` still pushes the
+  branch, and the check still checks everything but the tags. So a branch whose record is older than the
+  default branch's deletes no tag of a newer deploy, and a deploy that never reaches the default branch gets
+  no tag.
+- **A deploy recorded on a branch gets its tag after the merge.** The pull request carries the record and the
+  label. Once it is merged, the check on the default branch fails on the tag that is not there, in CI too. On
+  the default branch, with origin's commits pulled: `lib/bao-base/run verify-audit --pull --write`, then
+  `lib/bao-base/run verify-audit --push`. They change no file, so there is nothing to commit and no second
+  pull request. Then re-run the CI run that failed. The same two commands delete the tag of a deploy the
+  merged branch dropped from the record.
+- **Until its tag is made, a branch is what keeps a deployed commit on origin.** A merge commit carries the
+  commit to the default branch. A squash or a rebase does not, so there the branch stays until the tag is on
+  origin.
+- **Where origin cannot be asked,** `--write` changes no tag and fails, and the check fails where a tag is
+  not what the record derives: neither can tell whether the tags are this checkout's.
+
 ### It only ever looks at this checkout
 
-Nothing in the check asks a remote. In CI the checkout holds exactly what was pushed, so "is this commit
-here" already answers "was it pushed", with no network call. On your own machine the same question
-answers the weaker "is it in my tree" — so a run can pass locally and fail in CI, and that difference IS
-the "you forgot to push" signal. It is the same bargain a formatter makes: it goes green as soon as you
-have fixed the file, and the build is what notices you never pushed the fix.
+The check asks no remote while it has nothing to report. In CI the checkout holds exactly what was pushed,
+so "is this commit here" already answers "was it pushed", with no network call. On your own machine the
+same question answers the weaker "is it in my tree" — so a run can pass locally and fail in CI, and that
+difference IS the "you forgot to push" signal. It is the same bargain a formatter makes: it goes green as
+soon as you have fixed the file, and the build is what notices you never pushed the fix.
 
-The one exception runs only when something is already failing: if a commit cannot be resolved here, it
-asks origin whether a tag names it, so the message can say to fetch rather than send you hunting for
-something you have not lost.
+It asks origin only where it has found something:
+
+- a commit that cannot be resolved here: it asks whether a tag names it, so the message can say to fetch
+  rather than send you hunting for something you have not lost;
+- a tag here that is not what the record derives: it asks which branch is origin's default, to know whether
+  the tags are this checkout's to judge, and what origin holds of a tag the record does not derive, to give
+  the commands that delete it.
 
 ### Rebuilding the record
 
@@ -285,6 +325,9 @@ These are what the design rests on. Break one and baselines stop being trustwort
 6. **Do not delete tags** (see below), and enable tag protection on the pattern the record generates.
 7. **Report unrecovered contracts, never fail on them.** Every repository starts with all of them, and a
    check that is red for the length of a migration is one people learn to skip.
+8. **Judge the tags on the default branch alone.** The run for a pull request, and the run for any other
+   branch, check the record and judge no tag. The run for the default branch fails until the tags are what
+   its record derives ("The tags are the default branch's", above).
 
 ### On the repository
 

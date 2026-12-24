@@ -24,6 +24,7 @@ from bao_base.deployment_baselines import (
     RECORD,
     OriginUnanswered,
     compare_with_origin,
+    off_default_branch,
     old_names,
     origin_heads,
     origin_tags,
@@ -582,6 +583,9 @@ def deployment_tag_problems(repo_root: Path, here: Here | None = None) -> list[s
     clone's, and each tag this clone or origin holds under a name the record does not derive (`old_names`).
     Returns one finding per tag, or [].
 
+    The tags are the default branch's (`off_default_branch`): in any other checkout the record says nothing of
+    origin's tags, and no tag is a finding.
+
     git keeps none of origin's tags, and its copy of origin's branches is as old as the last fetch, so this
     asks origin for both. A check that could not ask fails, in git's words: passing would say origin was
     looked at when it was not."""
@@ -590,6 +594,8 @@ def deployment_tag_problems(repo_root: Path, here: Here | None = None) -> list[s
     here = here or Here(repo_root, repo_root)
     record = list(read_baselines(repo_root).values())
     try:
+        if off_default_branch(repo_root):
+            return []
         origin, heads = origin_tags(repo_root), origin_heads(repo_root)
     except OriginUnanswered as unanswered:
         return [

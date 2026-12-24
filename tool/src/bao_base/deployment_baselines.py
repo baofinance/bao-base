@@ -729,6 +729,31 @@ def origin_heads(repo_root: Path) -> dict[str, str]:
     return {ref: tip for tip, _, ref in (line.partition("\t") for line in listed.stdout.splitlines() if line)}
 
 
+def origin_default_branch(repo_root: Path) -> tuple[str, str] | None:
+    """Origin's default branch, the one its HEAD names, and the commit at its tip. None when its HEAD names no
+    branch, as in a repository nothing was pushed to. Raises `OriginUnanswered` when origin cannot be asked.
+
+    Asked rather than read from `refs/remotes/origin/HEAD`, which says what origin's HEAD named when this clone
+    last set it. git lists the branch as `ref: refs/heads/<name>`, then its tip, each followed by a tab and
+    `HEAD`."""
+    listed = subprocess.run(
+        ["git", "ls-remote", "--symref", "origin", "HEAD"], cwd=repo_root, capture_output=True, text=True
+    )
+    if listed.returncode != 0:
+        said = (listed.stderr or listed.stdout).strip()
+        raise OriginUnanswered(said or f"git ls-remote exited {listed.returncode}")
+    name = tip = ""
+    for line in listed.stdout.splitlines():
+        found, _, ref = line.partition("\t")
+        if ref != "HEAD":
+            continue
+        if found.startswith("ref: refs/heads/"):
+            name = found.removeprefix("ref: refs/heads/")
+        else:
+            tip = found
+    return (name, tip) if name and tip else None
+
+
 def held_objects(repo_root: Path, objects: Iterable[str]) -> set[str]:
     """Those of `objects` this clone holds. One that origin lists and this clone does not hold is one it has
     never fetched, and cannot read."""
@@ -862,6 +887,33 @@ def _origin_holds(repo_root: Path, commit: str, origin: dict[str, Tag], heads: d
     return None if len(held) < len(candidates) else False
 
 
+def off_default_branch(repo_root: Path) -> str:
+    """Why the deployment tags are not this checkout's to judge or to change, as a sentence without its full
+    stop. Empty where they are.
+
+    Every branch shares the tags, and each branch has its own record. The record that says what the tags are is
+    the one at the tip of origin's default branch (`origin_default_branch`). So the tags are a checkout's only
+    where that branch is checked out and reaches origin's tip of it. The record of any other checkout can be
+    behind that one, ahead of it, or both. A tag it does not derive can be the tag of a deploy the default branch
+    records, and a tag it derives can be of a deploy that never reaches the default branch.
+
+    A detached HEAD is on no branch, whatever origin says, so origin is not asked for it. For a branch, raises
+    `OriginUnanswered` when origin cannot be asked."""
+    # `git symbolic-ref --quiet` exits 1, and prints nothing, when HEAD is detached.
+    branch = run_git(repo_root, "symbolic-ref", "--quiet", "--short", "HEAD", none_found=1).strip()
+    if not branch:
+        return "HEAD is detached"
+    default = origin_default_branch(repo_root)
+    if default is None:
+        return "origin's HEAD names no branch"
+    name, tip = default
+    if branch != name:
+        return f"{branch} is checked out, and origin's default branch is {name}"
+    if not _reaches(repo_root, tip, "HEAD"):
+        return f"this clone's {name} does not contain origin's, which is at {tip[:10]}"
+    return ""
+
+
 @dataclass(frozen=True)
 class Gone:
     """How the tool judges the deployment tag of a deploy the record does not hold (`gone_tags`)."""
@@ -872,11 +924,10 @@ class Gone:
 
 
 def gone_tags(
-    repo_root: Path, baselines: Iterable[Baseline], origin: dict[str, Tag] | None, heads: dict[str, str] | None
+    repo_root: Path, baselines: Iterable[Baseline], origin: dict[str, Tag], heads: dict[str, str]
 ) -> dict[str, Gone]:
     """Each deployment tag this clone or origin holds of a deploy the record does not hold (`_gone_names`), as the
-    tool judges it. `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), or None when
-    origin could not be asked.
+    tool judges it. `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`).
 
     A name the record derives a tag in place of, in each copy held (`replaced_tags`), is not judged here: its
     deploy stays, under the name the record derives.
@@ -888,28 +939,25 @@ def gone_tags(
       stale. A stale tag is one to be deleted, so it keeps no commit.
 
     Any other is kept. Deleting it is the person's when a copy is not the tool's own, or origin holds its commit by
-    nothing else. Where the tool cannot judge, the tag stays the tool's to delete: origin could not be asked, or it
-    lists an object this clone has not fetched, its copy of the tag or a commit that may reach the tag's. A fetch
-    brings that object, so `verify-audit --pull` comes first."""
+    nothing else. Where the tool cannot judge, the tag stays the tool's to delete: origin lists an object this
+    clone has not fetched, its copy of the tag or a commit that may reach the tag's. A fetch brings that object, so
+    `verify-audit --pull` comes first."""
     record = list(baselines)
     held = held_tags(repo_root)
-    there = origin or {}
-    names = {*held, *there}
+    names = {*held, *origin}
     gone = _gone_names(repo_root, names, record)
     stale = set(_stale_names(repo_root, names, record))
-    staying = {name: tag for name, tag in there.items() if name not in stale}
-    fetched = held_objects(repo_root, [there[name].object for name in gone if name in there])
-    replaced_here, replaced_there = replaced_tags(repo_root, record, held), replaced_tags(repo_root, record, there)
+    staying = {name: tag for name, tag in origin.items() if name not in stale}
+    fetched = held_objects(repo_root, [origin[name].object for name in gone if name in origin])
+    replaced_here, replaced_there = replaced_tags(repo_root, record, held), replaced_tags(repo_root, record, origin)
     judged: dict[str, Gone] = {}
     for name, why in sorted(gone.items()):
-        here_copy, there_copy = held.get(name), there.get(name)
+        here_copy, there_copy = held.get(name), origin.get(name)
         if (here_copy is None or name in replaced_here) and (there_copy is None or name in replaced_there):
             continue
         kept, yours = "", False
         if here_copy is not None and not _the_tools_own(repo_root, here_copy):
             kept, yours = "This clone's copy has a message the tool did not write", True
-        elif origin is None or heads is None:
-            kept = "Origin could not be asked whether it holds the tag's commit without the tag"
         elif there_copy is not None and there_copy.object not in fetched:
             kept = "Origin's copy is an object this clone has never held"
         elif there_copy is not None and not _the_tools_own(repo_root, there_copy):
@@ -1010,11 +1058,16 @@ def push_to_origin(
     heads: dict[str, str],
     labels: dict[str, str],
     branch: str,
+    *,
+    with_tags: bool,
 ) -> Pushed:
     """Make origin hold `branch`, this clone's current branch, at its tip here, every tag the record derives
     as this clone holds it, no replaced tag, and no tag of a deploy the record does not hold which the tool
     deletes: in one atomic push, or not at all. Nothing here changes but what `git push -u` changes:
     `origin/<branch>`, and the upstream of a branch that tracks nothing.
+
+    `with_tags` is whether the tags are this checkout's (`off_default_branch`). Where they are not, the branch
+    alone is judged and pushed: no tag is sent, and none is deleted.
 
     `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), and every object `origin`
     lists for these tags is held here, so origin's copy is read and judged like this clone's (`_faults`).
@@ -1061,7 +1114,7 @@ def push_to_origin(
     to_write: list[tuple[str, str]] = []
     waiting: list[tuple[str, str, list[str]]] = []
     sending: list[tuple[str, str, list[str]]] = []  # (tag, the lease: what origin held, its copy's faults)
-    for tag, built in derived_tags(record).items():
+    for tag, built in (derived_tags(record) if with_tags else {}).items():
         here, there = held.get(tag), origin.get(tag)
         here_faults = ["it is not here"] if here is None else _faults(repo_root, here, built, labels[tag])
         if here is not None and there is not None and here.object == there.object:
@@ -1089,8 +1142,9 @@ def push_to_origin(
             waiting.append((tag, here.commit, _contains(repo_root, "branch", here.commit)))
     there_tip = heads.get(tip_ref)
     behind = "" if there_tip is None or _reaches(repo_root, there_tip, tip) else there_tip
-    replaced = replaced_tags(repo_root, record, origin)
-    gone = {tag: judged for tag, judged in gone_tags(repo_root, record, origin, heads).items() if not judged.kept}
+    replaced = replaced_tags(repo_root, record, origin) if with_tags else {}
+    judged_gone = gone_tags(repo_root, record, origin, heads) if with_tags else {}
+    gone = {tag: judged for tag, judged in judged_gone.items() if not judged.kept}
     to_write += [(tag, judged.why) for tag, judged in gone.items() if tag in held]
     removing = [tag for tag in gone if tag in origin]
     if to_pull or to_write or waiting or behind:
@@ -1217,14 +1271,13 @@ class OldName:
 def old_names(
     repo_root: Path,
     baselines: Iterable[Baseline],
-    origin: dict[str, Tag] | None,
-    heads: dict[str, str] | None,
+    origin: dict[str, Tag],
+    heads: dict[str, str],
     here: Here,
 ) -> list[OldName]:
     """Each deployment tag this clone or origin holds under a name the record does not derive, with the commands
     that delete it where it is held, typed where `here` says. `origin` and `heads` are origin's tags and branches as
-    `origin_tags` and `origin_heads` list them, or None when origin could not be asked: then only this clone's copies
-    are known, and only they are deleted.
+    `origin_tags` and `origin_heads` list them.
 
     The tool replaces a tag only when it replaces every copy held (`replaced_tags`): each is on the commit of the tag
     the record derives in its place, and holds nothing the record cannot make again. Each copy is judged where it is
@@ -1243,29 +1296,26 @@ def old_names(
     brings it back."""
     record = list(baselines)
     held = held_tags(repo_root)
-    there = origin or {}
     replaced_here = replaced_tags(repo_root, record, held)
-    replaced_there = replaced_tags(repo_root, record, there)
+    replaced_there = replaced_tags(repo_root, record, origin)
     gone = gone_tags(repo_root, record, origin, heads)
     prefixes = {_tag_prefix(state_file) for baseline in record for state_file in baseline.stateFiles}
     replacing = _replacing(record, prefixes)
     git = here.git(repo_root)
     found: list[OldName] = []
-    for tag in _stale_names(repo_root, {*held, *there}, record):
-        on_here, on_there = tag in held, tag in there
+    for tag in _stale_names(repo_root, {*held, *origin}, record):
+        on_here, on_there = tag in held, tag in origin
         if on_here and on_there:
             where = "This clone and origin hold it."
         elif on_there:
             where = "Only origin holds it."
-        elif origin is None:
-            where = "This clone holds it. Whether origin does is not known."
         else:
             where = "Only this clone holds it."
         of_gone = gone.get(tag)
         if of_gone is not None and not of_gone.yours:
-            # Once origin has answered, what the tool cannot judge is an object this clone has not fetched. A fetch
-            # brings origin's copy of the tag here, where `--write` deletes it.
-            pulling = of_gone.kept != "" and origin is not None
+            # What the tool cannot judge is an object this clone has not fetched. A fetch brings origin's copy of the
+            # tag here, where `--write` deletes it.
+            pulling = of_gone.kept != ""
             found.append(
                 OldName(
                     tag,
@@ -1287,7 +1337,7 @@ def old_names(
         # Each copy held, this clone's first, with the tag replacing it, or None when the tool does not replace it.
         judged = [
             (copies[tag], replaced.get(tag))
-            for copies, replaced in ((held, replaced_here), (there, replaced_there))
+            for copies, replaced in ((held, replaced_here), (origin, replaced_there))
             if tag in copies
         ]
         theirs = next((copy for copy, replacing_it in judged if replacing_it is None), None)
@@ -1312,7 +1362,7 @@ def old_names(
         else:
             said.append(where)
         making = on_here and replacement is not None and replacement not in held
-        sending = on_there and replacement is not None and replacement not in there
+        sending = on_there and replacement is not None and replacement not in origin
         if making:
             said.append(f"{replacement} is not here, so the tool makes it, then deletes the old name.")
         if sending:

@@ -32,10 +32,13 @@ from bao_base.deployment_baselines import (
     LABELS,
     RECORD,
     Baseline,
+    Deleted,
+    Made,
     OldName,
     OriginUnanswered,
     PushStopped,
     Review,
+    Tag,
     UnknownSchema,
     UnreadableRecord,
     add,
@@ -51,6 +54,7 @@ from bao_base.deployment_baselines import (
     label_error_lines,
     label_errors,
     make_tags,
+    off_default_branch,
     old_names,
     origin_heads,
     origin_tags,
@@ -1179,32 +1183,37 @@ def _say_old_names(found: list[OldName]) -> None:
             LOGGER.info(f"      {step}")
 
 
-def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
-    """Make and correct the tags the whole record derives, on this computer only, where they can be checked
-    before anything is published, and say what was done.
+def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]) -> str:
+    """Write the labels the whole record needs, then make and correct the tags it derives, on this computer
+    only, where they can be checked before anything is published, and say what was done.
 
     `--write` calls this from BOTH of its endings. A repository whose contracts are ALL recorded already has
     nothing to recover and every reason to need this - the check fails on a missing deployment tag, so a
     `--write` that returned before reaching here left standing the exact failure it had just been told to
     repair.
 
-    It makes and deletes tags from this clone alone: the record, the labels and the tags here. Taking origin's
-    tags is `--pull`'s, and publishing these is `--push`'s.
+    The labels are the branch's, like the record, so they are written on every branch. A tag the record wants
+    with no entry in the labels file gets one. The entry carries the words of the same deploy's entry under an
+    earlier name, when there is one, and is empty otherwise; that earlier entry is then removed, whose words are
+    now the new one's (`replaced_labels`). An earlier name is a tag held here, or a tag the record derived as
+    this run found it: `earlier` gives each of those, to its commit. So a label follows its deploy where its tag
+    was never made here. The label of a deploy this run dropped from the record is removed: `earlier` names
+    its tag, and the record derives none in its place.
 
-    Then the labels. A tag the record wants with no entry in the labels file gets one. The entry carries
-    the words of the same deploy's entry under an earlier name, when there is one, and is empty otherwise;
-    that earlier entry is then removed, whose words are now the new one's (`replaced_labels`). A tag whose
-    label is in error is neither made nor corrected, since it would only be wrong.
+    The tags are the default branch's (`off_default_branch`). In any other checkout none is made, corrected or
+    deleted, and the run says why. Where origin cannot be asked, none is either, and the run fails.
+
+    It makes and deletes tags from this clone alone: the record, the labels and the tags here. Taking origin's
+    tags is `--pull`'s, and publishing these is `--push`'s. A tag whose label is in error is neither made nor
+    corrected, since it would only be wrong.
 
     A deployment tag the record does not derive (`stale_tags`) is deleted here when the tool replaces this
     clone's copy (`delete_replaced_tags`); `--push` deletes it on origin. The tag of a renamed state file is
     one: the record derives its deploy's tag under the file's new name. Any other is judged by what origin
-    holds, so origin is asked for its tags and branches then, and only then (`old_names`). One of a deploy the
-    record does not hold, which the tool deletes, is deleted here with its label, and `--push` deletes it on
-    origin. The rest are reported and left, each with the commands that delete it. When origin cannot be asked,
-    no such tag is deleted, the commands delete a person's tag here, and doctor, which asks origin on every run,
-    says what to delete there. The run fails while one is held, and `--push` pushes nothing, so GitHub never holds
-    a deploy under two names.
+    holds, so origin is asked for its tags and branches (`old_names`). One of a deploy the record does not
+    hold, which the tool deletes, is deleted here with its label, and `--push` deletes it on origin. The rest
+    are reported and left, each with the commands that delete it. The run fails while one is held, and `--push`
+    pushes nothing, so GitHub never holds a deploy under two names.
 
     Returns the closing line (`_failing`), empty when nothing is left, which the caller says last and
     turns into a failing exit status: a repair that half worked and said it was fine is worse than one
@@ -1212,53 +1221,56 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
     recorded = list(baselines)
     held_stale = "deployment tag(s) the record no longer derives are held here"
     with _stage("tags", "make the tags"):
+        derived = derived_tags(recorded)
         replaced = replaced_tags(root, recorded)
-        others = [tag for tag in stale_tags(root, recorded) if tag not in replaced]
-        gone: dict[str, str] = {}  # each tag deleted here, to what is true of it
-        if others:
-            unanswered = ""
-            try:
-                origin, heads = origin_tags(root), origin_heads(root)
-            except OriginUnanswered as refusal:
-                origin = heads = None
-                unanswered = str(refusal)
-            found = [old for old in old_names(root, recorded, origin, heads, Here(root, root)) if old.tag in others]
-            # None of these is replaced here, so one the tool deletes is of a deploy the record does not hold.
-            gone = {old.tag: old.said[0] for old in found if old.deletes}
-            for tag in gone:
-                run_git(root, "tag", "-d", tag)
-            left_here = [old for old in found if not old.deletes]
-            others = [old.tag for old in left_here]
-            if left_here:
-                LOGGER.info(
-                    f"{len(left_here)} deployment tag(s) held here that the record no longer derives or replaces:"
-                )
-                if origin is None:
-                    LOGGER.info("  origin could not be asked for its tags and branches:")
-                    LOGGER.info(f"    {unanswered}")
-                _say_old_names(left_here)
-                LOGGER.info("  Then run yarn verify-audit --write again")
-                if origin is None:
-                    LOGGER.info("  Once origin can be asked, yarn doctor says what to delete there")
+        stale = [tag for tag in stale_tags(root, recorded) if tag not in replaced]
+        # Origin's answers come before any tag changes: whether the tags are this checkout's, then what origin
+        # holds of each stale tag the tool does not replace.
+        waits = unanswered = ""
+        found: list[OldName] = []
+        try:
+            waits = off_default_branch(root)
+            if stale and not waits:
+                asked = old_names(root, recorded, origin_tags(root), origin_heads(root), Here(root, root))
+                found = [old for old in asked if old.tag in stale]
+        except OriginUnanswered as refusal:
+            unanswered = str(refusal)
+        ours = not waits and not unanswered
+        # None of these is replaced here, so one the tool deletes is of a deploy the record does not hold.
+        gone = {old.tag: old.said[0] for old in found if old.deletes}  # each tag deleted here, to what is true of it
+        for tag in gone:
+            run_git(root, "tag", "-d", tag)
+        left_here = [old for old in found if not old.deletes]
+        if left_here:
+            LOGGER.info(f"{len(left_here)} deployment tag(s) held here that the record no longer derives or replaces:")
+            _say_old_names(left_here)
+            LOGGER.info("  Then run yarn verify-audit --write again")
+        # Each name the record derived as this run found it and derives no more, as a tag on its commit, and those
+        # of them the record derives a tag in place of. With the replaced tags held here, they are the earlier
+        # names a label is carried from.
+        was = {name: Tag(commit, commit) for name, commit in earlier.items() if name not in derived}
+        renamed = {**replaced_tags(root, recorded, was), **replaced}
         labels = read_labels(root)
-        gone_labels = {tag: text for tag in gone if isinstance(text := labels.get(tag), str)}
+        dropped_names = [*gone, *(name for name in was if name not in renamed and name not in gone)]
+        gone_labels = {tag: text for tag in dropped_names if isinstance(text := labels.get(tag), str)}
         unlabelled = remove_labels(root, gone_labels)
         labels = {entry: text for entry, text in labels.items() if entry not in unlabelled}
-        derived = derived_tags(recorded)
         missing = [tag for tag in derived if tag not in labels]
         carried: dict[str, str] = {}
         if missing:
-            added = add_labels(root, missing, labels, derived, replaced)
+            added = add_labels(root, missing, labels, derived, renamed)
             carried = {tag: text for tag, text in added.items() if text}
             labels = {**labels, **added}
-        dropped = remove_labels(root, replaced_labels(root, labels, derived, replaced))
+        dropped = remove_labels(root, replaced_labels(root, labels, derived, renamed))
         labels = {entry: text for entry, text in labels.items() if entry not in dropped}
         errors = label_errors(labels, derived)
         in_error = {tag for tag, _ in errors}
         sound = {tag: str(labels[tag]) for tag in derived if tag not in in_error}
-        made = make_tags(root, recorded, sound)
-        unmade = {tag for tag, _ in made.unmade}
-        deleted = delete_replaced_tags(root, recorded, {tag for tag in sound if tag not in unmade})
+        made, deleted = Made([], [], []), Deleted([], [])
+        if ours:
+            made = make_tags(root, recorded, sound)
+            unmade = {tag for tag, _ in made.unmade}
+            deleted = delete_replaced_tags(root, recorded, {tag for tag in sound if tag not in unmade})
 
     if carried:
         LOGGER.info(f"{len(carried)} renamed tag(s) labelled with the words of their entry under an earlier name:")
@@ -1306,22 +1318,29 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
             LOGGER.info(f"  {said}")
         LOGGER.info("  yarn verify-audit --push deletes them on origin, where it holds them")
     if unlabelled:
-        LOGGER.info(f"removed {len(unlabelled)} label(s) from {LABELS}, each of a tag deleted here:")
+        LOGGER.info(f"removed {len(unlabelled)} label(s) from {LABELS}, each of a deploy the record holds no more:")
         for tag in unlabelled:
             # The title alone, as for a label carried to a new name.
             title = gone_labels[tag].strip().split("\n")[0]
             LOGGER.info(f"  {tag}: {title}")
-    still_held = others + deleted.kept
+    if unanswered:
+        LOGGER.info("origin could not be asked, so no deployment tag was made or deleted here:")
+        LOGGER.info(f"  {unanswered}")
+    if waits:
+        LOGGER.info(f"{waits}, so no deployment tag was made or deleted here")
+    still_held = [old.tag for old in left_here] + deleted.kept
     # What is left is the developer's: check, commit, publish. `--write` cannot know what origin holds, so
     # it names `--push` whenever it changed a file or a tag, and leaves the branch to it: `--push` sends the
     # branch with its tags, in one push.
-    changed = [] if errors or still_held else _uncommitted(root)
+    changed = [] if errors or still_held or unanswered else _uncommitted(root)
     if changed:
         files = " and ".join(changed)
-        LOGGER.info(f"next: check the tags and {files}, commit {files}, then run yarn verify-audit --push")
+        checking = f"the tags and {files}" if ours else files
+        LOGGER.info(f"next: check {checking}, commit {files}, then run yarn verify-audit --push")
     elif not errors and not still_held and (made.created or made.corrected or deleted.deleted or gone):
         LOGGER.info("next: check the tags, then run yarn verify-audit --push")
     left = [f"{len(still_held)} {held_stale}"] if still_held else []
+    left += ["origin could not be asked"] if unanswered else []
     # A label error names either a tag the record derives, which is then not made, or an entry naming no tag.
     left += [
         f"{count} {what}"
@@ -1341,6 +1360,9 @@ def publish(root: Path) -> int:
     those. It changes here what `git push -u` changes: `origin/<branch>`, which moves to where origin's branch
     now is, and the upstream of a branch that tracks nothing. The record is read as it stands, and no contract
     is searched for.
+
+    The tags are the default branch's (`off_default_branch`). From any other checkout the branch alone is
+    pushed: no tag is judged, sent or deleted, and the run says why.
 
     Only from a clean checkout: `git status` lists nothing. The push sends commits, so a change no commit
     holds - staged, not staged, a new file, a submodule moved or changed inside - would be left behind
@@ -1403,8 +1425,10 @@ def publish(root: Path) -> int:
         try:
             origin = origin_tags(root)
             heads = origin_heads(root)
+            # Why the tags are not this checkout's, where they are not: then the branch alone is pushed.
+            waits = off_default_branch(root)
         except OriginUnanswered as unanswered:
-            LOGGER.info("could not ask origin for its tags and branches, so no tag was pushed:")
+            LOGGER.info("could not ask origin for its tags and branches, so nothing was pushed:")
             LOGGER.info(f"  {unanswered}")
             LOGGER.info(_failing(["origin could not be asked"]))
             return 1
@@ -1412,7 +1436,11 @@ def publish(root: Path) -> int:
         # tool's own, or what the record derives, cannot be said: `--pull` first, as git's push refuses when
         # origin holds commits this clone lacks.
         held = held_objects(root, [tag.object for tag in origin.values()])
-        unheld = sorted(name for name, tag in origin.items() if name.startswith(DEPLOY_TAGS) and tag.object not in held)
+        unheld = (
+            []
+            if waits
+            else sorted(name for name, tag in origin.items() if name.startswith(DEPLOY_TAGS) and tag.object not in held)
+        )
         if unheld:
             LOGGER.info(f"origin holds {len(unheld)} deployment tag(s) this clone cannot read, so no tag was pushed:")
             for tag in unheld:
@@ -1424,7 +1452,8 @@ def publish(root: Path) -> int:
         # the person's, or one the tool cannot judge yet. Publishing beside it would leave GitHub, or the next
         # fetch, with a deploy under two names, or with the tag of a deployment that is gone.
         held_here = held_tags(root)
-        theirs = [old for old in old_names(root, recorded, origin, heads, Here(root, root)) if not old.deletes]
+        named = [] if waits else old_names(root, recorded, origin, heads, Here(root, root))
+        theirs = [old for old in named if not old.deletes]
         if theirs:
             LOGGER.info(
                 f"{len(theirs)} deployment tag(s) the record no longer derives or replaces, so no tag was pushed:"
@@ -1463,7 +1492,9 @@ def publish(root: Path) -> int:
         # `verify-audit` refuses a detached HEAD before it gets here, so git names a branch.
         branch = run_git(root, "symbolic-ref", "--short", "HEAD").strip()
         try:
-            sent = push_to_origin(root, recorded, origin, heads, {tag: str(labels[tag]) for tag in derived}, branch)
+            sent = push_to_origin(
+                root, recorded, origin, heads, {tag: str(labels[tag]) for tag in derived}, branch, with_tags=not waits
+            )
         except PushStopped as stopped:
             LOGGER.info("git stopped the push before it reached origin, so nothing changed there:")
             for line in str(stopped).splitlines():
@@ -1498,6 +1529,9 @@ def publish(root: Path) -> int:
         LOGGER.info("origin refused the push, so nothing changed there:")
         for name, why in sent.refused:
             LOGGER.info(f"  {name}: {why}")
+    # A branch that is behind has said so above, and nothing was pushed.
+    if waits and not sent.behind:
+        LOGGER.info(f"{waits}, so no deployment tag was pushed or deleted on origin")
     if sent.branch_moved:
         LOGGER.info(f"pushed {branch} to origin")
     if sent.upstream_set:
@@ -1533,7 +1567,8 @@ def publish(root: Path) -> int:
         LOGGER.info(_failing(left))
         return 1
     if not (sent.branch_moved or sent.upstream_set or sent.pushed or sent.replaced or sent.deleted or sent.gone):
-        LOGGER.info(f"nothing to push: origin holds {branch} and every tag the record derives, as this clone does")
+        there = branch if waits else f"{branch} and every tag the record derives,"
+        LOGGER.info(f"nothing to push: origin holds {there} as this clone does")
     return 0
 
 
@@ -1585,6 +1620,9 @@ def run(
     verdict = ""
     try:
         state_problems: list[str] = []
+        # Each tag the record derives as this run finds it, to its commit: what the tag step reads a label's
+        # earlier name from. A regeneration never reads the existing record, so it has none.
+        earlier: dict[str, str] = {}
         if write and not regenerate:
             # An older state file, a deploy's `state.json` with no salt prefix, is taken into the state file beside it,
             # which then names its contracts.
@@ -1600,6 +1638,7 @@ def run(
             # implementation a proxy runs has its entry, and its baseline stays. Before the review, so everything
             # after reads the record as written. Each baseline keeps the commit that built it.
             recorded_now = read_baselines(root)
+            earlier = {tag: built[0].commit for tag, built in derived_tags(recorded_now.values()).items()}
             unnamed, moved = out_of_step(recorded_now, read_records(root))
             if unnamed or moved:
                 gone = {key(baseline.chainId, baseline.address) for baseline in unnamed}
@@ -1693,7 +1732,7 @@ def run(
             # Nothing to RECORD is not nothing to do: the tags are the other half of the repair, and this
             # is the ending a converted repository reaches every time. Over the whole record, a baseline
             # whose manifest entry cannot be identified included: its state file still names its contract.
-            tags_left = _tag_step(root, [*found.recorded, *found.orphaned]) if write else ""
+            tags_left = _tag_step(root, [*found.recorded, *found.orphaned], earlier) if write else ""
             _listings(list(found.unreadable), found)
             if found.unreadable:
                 verdict = f"{len(found.unreadable)} deployed contract(s) have no baseline, so this run fails"
@@ -1784,7 +1823,7 @@ def run(
 
         # Over the WHOLE record, not just what this run proved: a repository converting to the record
         # arrives with every one of its commits untagged, and none of those is something this run recovered.
-        tags_left = _tag_step(root, baselines.values()) if write else ""
+        tags_left = _tag_step(root, baselines.values(), earlier) if write else ""
 
         if recovered and write:
             LOGGER.info(f"deployed.json holds {len(baselines)} baseline(s)")

@@ -71,7 +71,8 @@ def _errors(stderr: str) -> list[str]:
 
 
 class FoundryFixture:
-    """A self-contained foundry git repo with an `origin` remote, so the script's fetch succeeds.
+    """A self-contained foundry git repo with an `origin` remote, so the script's fetch succeeds. Its branch is
+    `main`, which is origin's default branch.
 
     `root` holds the working repo, the bare origin, and room for a clone, so one temp directory
     covers everything a test needs and pytest reclaims all of it.
@@ -82,8 +83,8 @@ class FoundryFixture:
         self.work = root / "work"
         self.bare = root / "origin.git"
         self.work.mkdir()
-        subprocess.run(["git", "init", "-q", "--bare", str(self.bare)], check=True, capture_output=True)
-        self.git("init", "-q")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True, capture_output=True)
+        self.git("init", "-q", "-b", "main")
         self.git("config", "user.email", "t@t")
         self.git("config", "user.name", "test")
         self.git("remote", "add", "origin", str(self.bare))
@@ -2116,28 +2117,7 @@ def test_the_check_says_write_makes_a_missing_replacement(fix):
     assert passed == 0, after
 
 
-def test_the_check_deletes_only_here_when_origin_cannot_be_asked(fix):
-    # Whether origin holds the old name cannot be known, so the repair deletes it here only, says why in git's
-    # words, and names doctor, which asks origin on every run: once the tag is deleted here, the check finds nothing
-    # to ask origin about.
-    head = _recorded(fix)
-    made, making = fix.verify_audit("--write")
-    assert made == 0, making
-    old = f"deploy/mainnet/state@{head[:10]}"
-    fix.git("tag", old, head)
-    nowhere = fix.root / "not-a-repository"
-    fix.git("remote", "set-url", "origin", str(nowhere))
-
-    status, output = fix.verify_audit()
-
-    assert status == 1, output
-    assert "origin could not be asked" in output and str(nowhere) in output, output
-    assert "This clone holds it. Whether origin does is not known." in output, output
-    assert _commands(output) == [f"git tag -d {old}"], output
-    assert "Once origin can be asked, yarn doctor says what to delete there" in output, output
-
-
-def test_the_check_asks_origin_only_for_an_old_name(fix):
+def test_the_check_asks_origin_only_for_a_tag_that_is_not_what_the_record_derives(fix):
     # A check with nothing to report never reaches origin: it passes with origin out of reach.
     _recorded(fix)
     made, making = fix.verify_audit("--write")
@@ -2147,6 +2127,81 @@ def test_the_check_asks_origin_only_for_an_old_name(fix):
     status, output = fix.verify_audit()
 
     assert status == 0, output
+
+
+# ── the check judges the tags only on origin's default branch ───────────────────────────────────────
+#
+# Every branch shares the tags, and each branch has its own record. The record at the tip of origin's default
+# branch says what the tags are. So the check judges a tag only where that branch is checked out and holds
+# origin's tip of it. Anywhere else it says why it judges none, and checks the rest.
+
+_NOT_JUDGED_ON_FEATURE = (
+    "feature is checked out, and origin's default branch is main, so the deployment tags are not judged here"
+)
+
+
+def test_the_check_off_the_default_branch_passes_without_the_tag_its_record_derives(fix):
+    # A deploy recorded on a branch: its tag is made on the default branch, once the branch is merged. So on the
+    # branch the check does not fail on the tag that is not here, and says why.
+    _recorded(fix)
+    failed, failing = fix.verify_audit()
+    assert failed == 1 and "not here" in failing, failing
+    fix.git("checkout", "-q", "-b", "feature")
+
+    status, output = fix.verify_audit()
+
+    assert status == 0, output
+    assert _NOT_JUDGED_ON_FEATURE in output, output
+    assert "covers every deployed contract" in output, output
+
+
+def test_the_check_off_the_default_branch_passes_with_a_tag_its_record_does_not_derive(fix):
+    # The tool's tag of a deploy this branch's record does not hold, from a later commit, as the default branch's
+    # record may hold a newer deploy. On the default branch the check fails on it. On the branch it says nothing
+    # of the tag.
+    _recorded(fix)
+    made, making = fix.verify_audit("--write")
+    assert made == 0, making
+    fix.git("commit", "-q", "--allow-empty", "-m", "the source of a newer deploy")
+    newer = "deploy/mainnet/state@2026-02-01T00-00-00Z"
+    fix.git("tag", "-a", newer, "-m", "a newer deploy\n\nRecorded-in: deployed.json", "HEAD")
+    failed, failing = fix.verify_audit()
+    assert failed == 1 and newer in failing, failing
+    fix.git("checkout", "-q", "-b", "feature")
+
+    status, output = fix.verify_audit()
+
+    assert status == 0, output
+    assert _NOT_JUDGED_ON_FEATURE in output, output
+    assert newer not in output, output
+
+
+def test_the_check_on_a_detached_head_judges_no_tag_and_does_not_ask_origin(fix):
+    # CI checks out a pull request as a commit, on no branch. No tag is judged there, whatever origin says: origin
+    # is out of reach here, so a pass shows it was not asked.
+    _recorded(fix)
+    fix.git("checkout", "-q", "--detach")
+    fix.git("remote", "set-url", "origin", str(fix.root / "not-a-repository"))
+
+    status, output = fix.verify_audit()
+
+    assert status == 0, output
+    assert "HEAD is detached, so the deployment tags are not judged here" in output, output
+
+
+def test_the_check_fails_on_a_tag_finding_when_origin_cannot_be_asked_for_its_default_branch(fix):
+    # On a branch, only origin can say whether it is the default one. A tag the record derives is not here, and
+    # origin is out of reach: the check cannot say whether that is this checkout's to judge. It fails, with git's
+    # words, and names no repair of the tag.
+    _recorded(fix)
+    nowhere = fix.root / "not-a-repository"
+    fix.git("remote", "set-url", "origin", str(nowhere))
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert "origin could not be asked, so they are not judged" in output and str(nowhere) in output, output
+    assert "yarn verify-audit --pull --write" not in output, output
 
 
 def test_write_refuses_on_a_detached_head(fix):
@@ -2310,6 +2365,9 @@ def test_a_conflicted_record_is_reported_with_its_repair(fix):
     assert repaired == 0, repairing
     fix.git("add", "deployed.json", cwd=other)
     fix.git("commit", "-qm", "the records merged", cwd=other)
+    # Until the merge was committed this clone's branch did not contain origin's, so `--write` made no tag.
+    tagged, tagging = fix.verify_audit("--write", cwd=other)
+    assert tagged == 0, tagging
     pushed, pushing = fix.verify_audit("--push", cwd=other)
     assert pushed == 0, pushing
     fresh = fix.root / "fresh"

@@ -98,18 +98,28 @@ files that name its address. The tool reads nothing under `deprecated/`, and no 
   contract the files that name it, and drops each contract none names, saying which. Each contract keeps the commit
   that built it.
 - **A deployment leaves the record when its state file is deleted, or moved out of `deployments/`.** A contract
-  leaves it when its entry is removed from a state file. To bring one back, restore its entry in its state file and
-  in `deployed.json` from git, then run `verify-audit --write`, which makes its tag again.
+  leaves it when its entry is removed from a state file. `verify-audit --write` removes the deploy's label in the
+  run that drops it. To bring one back, restore its entry in its state file, in `deployed.json` and in
+  `deployed-labels.toml` from git, then run `verify-audit --write`.
+- **The tags are the default branch's.** Every branch shares the tags, and each branch has its own record. The
+  record at the tip of origin's default branch says what the tags are. So the tool makes, corrects, deletes, pushes
+  and judges a tag only where that branch is checked out and holds origin's tip of it. In any other checkout
+  `verify-audit --write` writes the record and the labels file, `verify-audit --push` pushes the branch, the check
+  judges no tag, and each says why. Once the branch is merged, on the default branch, `verify-audit --pull --write`
+  and then `verify-audit --push` make and delete the tags, and change no file. Until they have run, the check there
+  fails. `doc/deployed-source-baselines.md` gives the steps.
 - **A state file renamed in its folder is a new file.** Its contracts list it, so the record derives a tag under its
-  name for each deploy, on the commit and with the time of the tag under the old name. `verify-audit --write` makes
-  that tag, gives its label the old one's words, and deletes the old tag and its label. `verify-audit --push` sends
-  the new tag and deletes the old one on origin in one push, so origin holds the commit throughout.
+  name for each deploy, on the commit and with the time of the tag under the old name. `verify-audit --write` gives
+  the new tag's label the old one's words and removes the old label. On the default branch it makes the new tag and
+  deletes the old one, and `verify-audit --push` sends the new tag and deletes the old one on origin in one push, so
+  origin holds the commit throughout.
 - **Where a second state file names a recorded contract, each file has its tag on the commit.** The new tag needs
   a label a person writes.
 - **A tag of a deploy the record does not hold is deleted.** It is named as the tool names one
   (`deploy/<chain>/<file>@<time>`), the record derives no tag of that name, and none in its place. Its state file
-  is gone from `deployments/`, or names its contracts no more. The check fails on it, `verify-audit --write`
-  deletes it here with its label, and `verify-audit --push` deletes it on origin, in its one push. The tool deletes
+  is gone from `deployments/`, or names its contracts no more. On the default branch the check fails on it,
+  `verify-audit --write` deletes it here, with its label where one is left, and `verify-audit --push` deletes it on
+  origin, in its one push. The tool deletes
   it only where that loses nothing: every copy is the tool's own, lightweight or annotated with the tool's last
   line, and origin holds its commit by a branch or by a tag that stays. Any other is kept and listed, with the
   reason and the commands that delete it, and the run fails. A tag under any other name is a person's: the tool

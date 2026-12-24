@@ -22,6 +22,7 @@ from bao_base.deployment_baselines import (
     Baseline,
     Conflict,
     Gone,
+    OriginUnanswered,
     Tag,
     UnknownSchema,
     add,
@@ -33,7 +34,13 @@ from bao_base.deployment_baselines import (
     key,
     label_error_lines,
     label_errors,
+    make_tags,
+    off_default_branch,
+    origin_default_branch,
+    origin_heads,
+    origin_tags,
     out_of_step,
+    push_to_origin,
     read_baselines,
     remove_labels,
     replaced_tags,
@@ -90,9 +97,10 @@ def git(where: Path, *arguments: str) -> None:
 
 @pytest.fixture
 def repo(tmp_path):
-    """A repository with a remote, one pushed commit, and a `main` that tracks it."""
+    """A repository with a remote, one pushed commit, and a `main` that tracks it. The remote's default branch is
+    `main`, on a computer whose git names a new repository's first branch otherwise too."""
     remote = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
     work = tmp_path / "work"
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, capture_output=True)
     git(work, "config", "user.email", "t@t")
@@ -1089,15 +1097,6 @@ def test_a_gone_tag_is_not_replaced_where_two_derived_tags_share_its_time_and_co
     assert list(gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)})) == [old]
 
 
-def test_a_gone_tag_waits_while_origin_cannot_be_asked(repo):
-    # Whether origin holds the tag's commit without the tag is not known, so the tool keeps it, as its own.
-    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
-
-    judged = gone_tags(repo, [PAUSER], None, None)[GONE]
-
-    assert "could not be asked" in judged.kept and not judged.yours, judged
-
-
 def test_a_gone_tag_waits_for_a_commit_this_clone_has_not_fetched(repo):
     # The tag is on a commit origin's main does not reach, and origin lists a branch at a commit this clone has
     # not fetched: that branch may reach it, so the tool keeps the tag, as its own.
@@ -1119,3 +1118,106 @@ def test_a_gone_tag_waits_for_a_copy_on_origin_this_clone_has_never_held(repo):
     judged = gone_tags(repo, [PAUSER], origin, {"refs/heads/main": head(repo)})[GONE]
 
     assert "never held" in judged.kept and not judged.yours, judged
+
+
+# ── the deployment tags are origin's default branch's ───────────────────────────────────────────────
+#
+# Every branch shares the tags, and each branch has its own record. One record says what the tags are: the one at
+# the tip of origin's default branch. So a checkout judges and changes a deployment tag only where that branch is
+# checked out and reaches origin's tip of it. Any other checkout can be behind that record, ahead of it or both,
+# and what its record does not derive says nothing of a tag.
+
+
+def test_origins_default_branch_is_the_branch_its_head_names(tmp_path):
+    # Origin's default branch is asked of origin, not taken to be called main: here it is `trunk`. The answer is
+    # its name and the commit at its tip.
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "trunk", str(remote)], check=True, capture_output=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "-b", "trunk", str(work)], check=True, capture_output=True)
+    git(work, "config", "user.email", "t@t")
+    git(work, "config", "user.name", "test")
+    git(work, "remote", "add", "origin", str(remote))
+    git(work, "commit", "-q", "--allow-empty", "-m", "pushed")
+    git(work, "push", "-q", "origin", "trunk")
+
+    assert origin_default_branch(work) == ("trunk", head(work))
+
+
+def test_an_origin_that_holds_no_branch_names_no_default_branch(tmp_path):
+    # An origin nothing was pushed to: its HEAD names a branch that does not exist yet, so it names none.
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, capture_output=True)
+    git(work, "remote", "add", "origin", str(remote))
+
+    assert origin_default_branch(work) is None
+    assert off_default_branch(work) == "origin's HEAD names no branch"
+
+
+def test_the_default_branch_holding_origins_tip_is_not_off_it(repo):
+    # main is checked out at origin's tip of it, then one commit ahead: either way its record is the one the tags
+    # follow.
+    assert off_default_branch(repo) == ""
+
+    git(repo, "commit", "-q", "--allow-empty", "-m", "not pushed")
+
+    assert off_default_branch(repo) == ""
+
+
+def test_another_branch_is_off_the_default_branch(repo):
+    # A branch made from main, at the same commit: it is another branch, so the tags are not its to judge.
+    git(repo, "switch", "-qc", "feature")
+
+    assert off_default_branch(repo) == "feature is checked out, and origin's default branch is main"
+
+
+def test_a_default_branch_behind_origins_is_off_it(repo, tmp_path):
+    # Another clone pushed a commit to main. This clone has fetched it, and its main has not moved: its record
+    # can be older than origin's, so the tags are not its to judge.
+    other = clone_of(tmp_path / "remote.git", tmp_path / "other")
+    git(other, "commit", "-q", "--allow-empty", "-m", "pushed by another clone")
+    git(other, "push", "-q", "origin", "main")
+    git(repo, "fetch", "-q", "origin")
+
+    assert off_default_branch(repo) == f"this clone's main does not contain origin's, which is at {head(other)[:10]}"
+
+
+def test_a_detached_head_is_off_the_default_branch_and_origin_is_not_asked(repo, tmp_path):
+    # A checkout of a commit and no branch, as CI makes for a pull request, is off the default branch whatever
+    # origin says. Origin is out of reach here, so an answer shows it was not asked.
+    git(repo, "checkout", "-q", "--detach")
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+
+    assert off_default_branch(repo) == "HEAD is detached"
+
+
+def test_off_the_default_branch_cannot_be_said_when_origin_cannot_be_asked(repo, tmp_path):
+    # On a branch, only origin can say whether it is the default one.
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+
+    with pytest.raises(OriginUnanswered):
+        off_default_branch(repo)
+
+
+def test_push_to_origin_off_the_default_branch_pushes_the_branch_and_no_tag(repo, tmp_path):
+    # `feature` records a deploy from its own commit and holds the tag its record derives. Origin holds the tool's
+    # tag of a deploy this record does not hold. Pushed without the tags, as from a branch that is not the default
+    # one, the branch reaches origin, the derived tag is not sent, and origin's tag is not deleted.
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
+    git(repo, "push", "-q", "origin", f"refs/tags/{GONE}")
+    git(repo, "tag", "-d", GONE)
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "the deployed source")
+    recorded = replace(PAUSER, commit=head(repo))
+    (derived,) = derived_tags([recorded])
+    labels = {derived: "the pauser"}
+    assert make_tags(repo, [recorded], labels).created == [derived]
+
+    sent = push_to_origin(repo, [recorded], origin_tags(repo), origin_heads(repo), labels, "feature", with_tags=False)
+
+    assert (sent.pushed, sent.gone, sent.to_write, sent.refused) == ([], [], [], []), sent
+    assert sent.branch_moved, sent
+    assert origin_heads(repo)["refs/heads/feature"] == head(repo)
+    assert set(origin_tags(repo)) == {GONE}

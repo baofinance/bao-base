@@ -2686,17 +2686,19 @@ def test_a_push_refspec_naming_tags_is_a_finding(tmp_path, isolated, refspec):
 
 
 def _deploying_repo(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, str, list[str]]:
-    """A repository whose one commit origin holds, and a record of two deploys from it into two state files,
-    each with its deployment tag made here. Returns the repository, origin, the commit, and the two tags."""
+    """A repository on `main`, origin's default branch, whose one commit origin holds, and a record of two deploys
+    from it into two state files, each with its deployment tag made here. Returns the repository, origin, the
+    commit, and the two tags."""
     origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     repo = _init_repo(tmp_path / "host")
     for arguments in (
         ("config", "user.email", "t@t"),
         ("config", "user.name", "test"),
         ("remote", "add", "origin", str(origin)),
         ("commit", "-q", "--allow-empty", "-m", "the deployed source"),
-        ("push", "-q", "origin", "HEAD:refs/heads/main"),
+        ("branch", "-M", "main"),
+        ("push", "-q", "origin", "main"),
     ):
         _git(repo, *arguments)
     head, tags = _two_deploys_recorded(repo)
@@ -2727,6 +2729,16 @@ def test_deployment_tags_none_without_a_record(tmp_path):
     # No record, no deployment tags to check: origin is not asked, so an origin out of reach is no finding.
     repo = _init_repo(tmp_path / "host")
     _git(repo, "remote", "add", "origin", str(tmp_path / "nowhere.git"))
+
+    assert doctor.deployment_tag_problems(repo) == []
+
+
+def test_doctor_reports_no_deployment_tag_off_the_default_branch(tmp_path):
+    # The deployment tags are the default branch's: there, doctor lists the two origin lacks. On another branch
+    # the record is that branch's, so what it derives says nothing of origin's tags, and doctor lists none.
+    repo, origin, head, tags = _deploying_repo(tmp_path)
+    assert len(doctor.deployment_tag_problems(repo)) == 2
+    _git(repo, "checkout", "-q", "-b", "feature")
 
     assert doctor.deployment_tag_problems(repo) == []
 

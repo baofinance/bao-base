@@ -100,10 +100,11 @@ def commit(repo: Path, when: str, message: str) -> str:
 
 
 def with_origin(repo: Path) -> Path:
-    """`repo` given a bare `origin` beside it, holding `main`: `--write` publishes its tags there, and
-    pushes a tag only when origin already holds the commit it names."""
+    """`repo` given a bare `origin` beside it, holding `main`, its default branch: `--write` makes the tags
+    where that branch is checked out, and `--push` pushes a tag only when origin already holds the commit it
+    names."""
     origin = repo.parent / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     for arguments in (["remote", "add", "origin", str(origin)], ["push", "-q", "-u", "origin", "main"]):
         subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
     return origin
@@ -3380,15 +3381,16 @@ def test_push_fails_for_an_origin_copy_this_clone_never_held(tmp_path, monkeypat
     first, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin, tag = first.parent / "origin.git", deployment_tag()
     second = clone_of(origin, tmp_path / "second")
-    labelled(second)
     driven(recover, monkeypatch, first, deployed_a)
     assert recorded_and_committed(recover, first) == 0
     assert recover.publish(first) == 0
+    # The second clone takes origin's main, with the record and the label, and not the tag.
+    subprocess.run(["git", "pull", "-q", "--no-tags"], cwd=second, check=True, capture_output=True)
     driven(recover, monkeypatch, second, deployed_a)
     # The second clone's own identity, so the tag it makes is another object than the first's.
     with monkeypatch.context() as other:
         other.setenv("GIT_COMMITTER_NAME", "a second clone")
-        assert recorded_and_committed(recover, second) == 0
+        assert recover.run(second, write=True) == 0
     own = tags_in(second)[tag]
 
     printed.clear()
@@ -3583,28 +3585,25 @@ def test_push_fails_for_a_commit_on_an_origin_branch_not_held_here(tmp_path, mon
 
 
 def test_push_takes_the_branch_with_tags_only_it_holds(tmp_path, monkeypatch, printed):
-    # A deploy made before its branch is pushed: the tags' commits are only on this branch. A tag alone would
-    # publish its commit, and the branch alone would reach a CI that lacks the tags its record derives. So
-    # `--push` sends them together, in one push, as `git push` would send the branch.
+    # Deploys made from commits on main that are not pushed: the tags' commits are only on this clone's main. A
+    # tag alone would publish its commit, and the branch alone would reach a CI that lacks the tags its record
+    # derives. So `--push` sends them together, in one push, as `git push` would send the branch.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
-    subprocess.run(["git", "checkout", "-q", "-b", "release"], cwd=repo, check=True, capture_output=True)
     deployed_from_here(repo, "B", ADDRESS_B, 2, "2026-01-02T00:00:00Z")
     deployed_from_here(repo, "C", ADDRESS_C, 3, "2026-01-02T12:00:00Z")
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    tip = git_out(repo, "rev-parse", "release")
+    tip = git_out(repo, "rev-parse", "main")
 
     printed.clear()
     assert recover.publish(repo) == 0
 
     assert len(tags_in(repo)) == 3 and tags_in(origin) == tags_in(repo), "every tag, the very objects made here"
-    assert git_out(origin, "rev-parse", "refs/heads/release") == tip, "and the branch, at this clone's tip"
-    assert git_out(repo, "rev-parse", "refs/remotes/origin/release") == tip, (
-        "which moves origin/release, as git push does"
-    )
+    assert git_out(origin, "rev-parse", "refs/heads/main") == tip, "and the branch, at this clone's tip"
+    assert git_out(repo, "rev-parse", "refs/remotes/origin/main") == tip, "which moves origin/main, as git push does"
     said = "\n".join(printed)
-    assert any("release" in line and "pushed" in line for line in printed), said
+    assert any("main" in line and "pushed" in line for line in printed), said
     assert "git push" not in said, "nothing is left to push"
 
 
@@ -3615,18 +3614,17 @@ def test_a_refused_branch_takes_no_tag_with_it(tmp_path, monkeypatch, printed):
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
     refusing_branches(origin)
-    subprocess.run(["git", "checkout", "-q", "-b", "release"], cwd=repo, check=True, capture_output=True)
     deployed_from_here(repo, "B", ADDRESS_B, 2, "2026-01-02T00:00:00Z")
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
+    assert len(tags_in(repo)) == 2
 
     printed.clear()
     assert recover.publish(repo) == 1
 
     assert tags_in(origin) == {}, "no tag, not even the one whose commit origin held"
-    assert git_out(origin, "branch", "--list", "release") == ""
-    assert git_out(repo, "rev-parse", "--abbrev-ref", "release@{upstream}") == "", "and the branch tracks nothing"
-    assert any("release" in line and "hook declined" in line for line in printed), printed
+    assert git_out(origin, "rev-parse", "refs/heads/main") == head, "and origin's branch stays where it was"
+    assert any("main" in line and "hook declined" in line for line in printed), printed
 
 
 def test_push_sets_a_branch_that_tracks_nothing_to_track_origins(tmp_path, monkeypatch, printed):
@@ -3647,15 +3645,14 @@ def test_push_sets_a_branch_that_tracks_nothing_to_track_origins(tmp_path, monke
 
 
 def test_push_sets_the_upstream_when_origin_holds_everything_else(tmp_path, monkeypatch, printed):
-    # The branch and its tags are on origin, pushed without `-u`, as `--push` left them before it set upstreams.
-    # Nothing else is to send, and the push still runs, to set the upstream: the run is not "nothing to push".
+    # The branch is on origin, pushed without `-u`, as `--push` left one before it set upstreams. Nothing else
+    # is to send, and the push still runs, to set the upstream: the run is not "nothing to push".
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     subprocess.run(["git", "checkout", "-q", "-b", "release"], cwd=repo, check=True, capture_output=True)
     deployed_from_here(repo, "B", ADDRESS_B, 2, "2026-01-02T00:00:00Z")
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    tags = [f"refs/tags/{tag}" for tag in tags_in(repo)]
-    subprocess.run(["git", "push", "-q", "origin", "release", *tags], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "push", "-q", "origin", "release"], cwd=repo, check=True, capture_output=True)
 
     printed.clear()
     assert recover.publish(repo) == 0
@@ -3802,7 +3799,9 @@ def test_nothing_goes_while_origins_branch_has_commits_this_clone_lacks(tmp_path
     assert any("main" in line and theirs[:10] in line for line in printed), printed
     assert any("git pull" in line for line in printed), printed
 
+    # While this clone's main did not contain origin's, `--write` made no tag. Pulled, it makes it.
     subprocess.run(["git", "pull", "-q", "--no-rebase", "--no-edit"], cwd=repo, check=True, capture_output=True)
+    assert recover.run(repo, write=True) == 0
     assert recover.publish(repo) == 0
     assert deployment_tag() in tags_in(origin)
     assert git_out(origin, "rev-parse", "refs/heads/main") == git_out(repo, "rev-parse", "main")
@@ -3833,20 +3832,6 @@ def test_a_branch_origin_moves_during_the_push_takes_nothing_with_it(tmp_path, m
     assert tags_in(origin) == {}, "the tag does not land without the branch"
     assert git_out(origin, "rev-parse", "refs/heads/main") == git_out(other, "rev-parse", "HEAD")
     assert any("main" in line and "rejected" in line for line in printed), printed
-
-
-def test_write_works_with_no_origin(tmp_path, monkeypatch):
-    # `--write` reads only this clone: the record, the labels and the tags here. So it records and tags
-    # with origin out of reach, and only `--push` needs it.
-    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
-    origin = repo.parent / "origin.git"
-    origin.rename(origin.with_name("away.git"))
-    driven(recover, monkeypatch, repo, deployed_a)
-
-    assert recover.run(repo, write=True) == 0
-
-    assert key(1, ADDRESS_A) in read_baselines(repo)
-    assert deployment_tag() in tags_in(repo)
 
 
 def test_a_push_that_cannot_reach_origin_pushes_nothing_and_says_why(tmp_path, monkeypatch, printed):
@@ -4639,42 +4624,6 @@ def test_write_deletes_a_stale_tag_origin_holds_on_origin_first(tmp_path, monkey
     assert commands == [f"git push origin --delete refs/tags/{stale}", f"git tag -d {stale}"], printed
 
 
-def test_write_deletes_only_here_when_origin_cannot_be_asked(tmp_path, monkeypatch, printed):
-    # A tag named by hand is the person's whatever origin holds. Whether origin holds it cannot be known, so the
-    # repair deletes it here only, gives git's words, and names the command that asks origin on every run.
-    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
-    driven(recover, monkeypatch, repo, deployed_a)
-    assert recover.run(repo, write=True) == 0
-    stale = a_stale_tag_on_another_commit(repo, "deploy/mainnet/state@by-hand")
-    nowhere = tmp_path / "not-a-repository"
-    subprocess.run(["git", "remote", "set-url", "origin", str(nowhere)], cwd=repo, check=True)
-
-    printed.clear()
-    assert recover.run(repo, write=True) == 1
-
-    assert any("origin could not be asked" in line for line in printed), printed
-    assert any(str(nowhere) in line for line in printed), printed
-    assert any("This clone holds it. Whether origin does is not known." in line for line in printed), printed
-    commands = [line.strip() for line in printed if line.strip().startswith("git ")]
-    assert commands == [f"git tag -d {stale}"], printed
-    assert any("Once origin can be asked, yarn doctor says what to delete there" in line for line in printed), printed
-
-
-def test_write_asks_origin_only_for_a_tag_it_leaves_for_the_person(tmp_path, monkeypatch, printed):
-    # A tag the tool replaces is deleted here with nothing to ask origin about, so `--write` passes with origin out
-    # of reach.
-    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
-    stale = f"deploy/mainnet/state@{head[:10]}"
-    subprocess.run(["git", "tag", stale, head], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "remote", "set-url", "origin", str(tmp_path / "not-a-repository")], cwd=repo, check=True)
-    driven(recover, monkeypatch, repo, deployed_a)
-
-    assert recover.run(repo, write=True) == 0
-
-    assert stale not in tags_in(repo)
-    assert not any("could not be asked" in line for line in printed), printed
-
-
 def test_write_keeps_a_stale_annotated_tag_with_other_words(tmp_path, monkeypatch, printed):
     # Someone's own words on a tag of the tool's naming: deleting it would lose them, so it stays.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -5252,6 +5201,264 @@ def test_push_deletes_on_origin_the_tag_of_an_entry_removed_from_a_state_file(tm
     )
 
 
+# ── the deployment tags are origin's default branch's ───────────────────────────────────────────────
+#
+# Every branch shares the tags, and each branch has its own record. The record at the tip of origin's default
+# branch says what the tags are. So `--write` makes, corrects and deletes a tag, and `--push` sends and deletes
+# one, only where that branch is checked out and holds origin's tip of it. On any other checkout they write and
+# push what is the branch's: the record, the labels file and the branch. Those reach the default branch when the
+# branch is merged. There `--write` and `--push` then change the tags, and no file.
+
+NO_TAG_CHANGED_ON_FEATURE = (
+    "feature is checked out, and origin's default branch is main, so no deployment tag was made or deleted here"
+)
+
+
+def a_branch_behind_the_default_branch(tmp_path, monkeypatch) -> tuple[Path, Path, set[str]]:
+    """`main` records the deploys of A and B, and origin holds both tags. `feature` was made before B was recorded,
+    so its record holds A alone. `feature` is checked out. Returns the repository, origin and the two tags."""
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    subprocess.run(["git", "branch", "feature"], cwd=repo, check=True, capture_output=True)
+    deployed_b = "2026-01-02T00:00:00Z"
+    deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    both = {deployment_tag(), deployment_tag(deployed_b)}
+    assert set(tags_in(origin)) == both
+    subprocess.run(["git", "switch", "-q", "feature"], cwd=repo, check=True, capture_output=True)
+    return repo, origin, both
+
+
+def merged_into_main(repo: Path, branch: str) -> None:
+    """`branch` merged into `main` with a merge commit, as a pull request merges it, and `main` pushed, so origin's
+    `main` holds the branch's commits. `main` is left checked out."""
+    for arguments in (
+        ["switch", "-q", "main"],
+        ["merge", "-q", "--no-ff", "-m", f"merge {branch}", branch],
+        ["push", "-q", "origin", "main"],
+    ):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+
+
+def test_write_off_the_default_branch_writes_the_record_and_the_label_and_makes_no_tag(tmp_path, monkeypatch, printed):
+    # A deploy is recorded on a branch. --write there writes the record and adds the tag's entry to the labels
+    # file, and makes no tag. Once the label is written it passes, still with no tag, and says why.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    labels = repo / "deployed-labels.toml"
+    labels.unlink()
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    assert recover.run(repo, write=True) == 1
+
+    assert key(1, ADDRESS_A) in read_baselines(repo)
+    assert tomllib.loads(labels.read_text()) == {deployment_tag(): ""}
+    assert tags_in(repo) == {}
+    labelled(repo)
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+    assert tags_in(repo) == {}
+    assert NO_TAG_CHANGED_ON_FEATURE in [line.strip() for line in printed], printed
+
+
+def test_write_on_a_branch_behind_deletes_no_tag_of_a_deploy_the_default_branch_records(tmp_path, monkeypatch, printed):
+    # The branch's record does not derive the tag of B's deploy, which main records. That says nothing of the tag:
+    # --write on the branch leaves it here, and says why it changes no tag.
+    repo, origin, both = a_branch_behind_the_default_branch(tmp_path, monkeypatch)
+    held = tags_in(repo)
+    assert set(held) == both
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert tags_in(repo) == held
+    assert NO_TAG_CHANGED_ON_FEATURE in [line.strip() for line in printed], printed
+
+
+def test_push_on_a_branch_behind_deletes_no_tag_on_origin(tmp_path, monkeypatch, printed):
+    # This clone does not hold the tag of B's deploy, as one that has not fetched it. --push on the branch sends
+    # the branch, and leaves origin's tags as they are.
+    repo, origin, both = a_branch_behind_the_default_branch(tmp_path, monkeypatch)
+    newer = (both - {deployment_tag()}).pop()
+    subprocess.run(["git", "tag", "-d", newer], cwd=repo, check=True, capture_output=True)
+    there = tags_in(origin)
+
+    printed.clear()
+    assert recover.publish(repo) == 0
+
+    assert tags_in(origin) == there
+    assert git_out(origin, "rev-parse", "refs/heads/feature") == git_out(repo, "rev-parse", "feature")
+
+
+def test_push_off_the_default_branch_pushes_the_branch_and_no_tag(tmp_path, monkeypatch, printed):
+    # A deploy recorded on a branch, and committed. --push sends the branch and no tag, and says why. A second
+    # --push finds nothing to send, and says so of the branch alone.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+
+    printed.clear()
+    assert recover.publish(repo) == 0
+
+    assert tags_in(origin) == {}
+    assert git_out(origin, "rev-parse", "refs/heads/feature") == git_out(repo, "rev-parse", "feature")
+    said = [line.strip() for line in printed]
+    assert (
+        "feature is checked out, and origin's default branch is main, so no deployment tag was pushed or deleted on"
+        " origin"
+    ) in said, printed
+    assert "pushed feature to origin" in said, printed
+    printed.clear()
+    assert recover.publish(repo) == 0
+    assert printed[-1].strip() == "nothing to push: origin holds feature as this clone does", printed
+
+
+def test_write_on_a_default_branch_behind_origins_changes_no_tag(tmp_path, monkeypatch, printed):
+    # Another clone pushed a commit to main, which this clone's main does not contain. Its record can be older
+    # than origin's, so --write here writes the record, makes no tag, and says why.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    other = clone_of(repo.parent / "origin.git", tmp_path / "other")
+    for arguments in (["commit", "-q", "--allow-empty", "-m", "pushed by another clone"], ["push", "-q"]):
+        subprocess.run(["git", *arguments], cwd=other, check=True, capture_output=True)
+    pushed = git_out(other, "rev-parse", "HEAD")
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    assert recover.run(repo, write=True) == 0
+
+    assert key(1, ADDRESS_A) in read_baselines(repo)
+    assert tags_in(repo) == {}
+    assert (
+        f"this clone's main does not contain origin's, which is at {pushed[:10]}, so no deployment tag was made or"
+        " deleted here"
+    ) in [line.strip() for line in printed], printed
+
+
+def test_write_changes_no_tag_and_fails_when_origin_cannot_be_asked_for_its_default_branch(
+    tmp_path, monkeypatch, printed
+):
+    # Only origin can say whether the branch checked out is its default one. With origin out of reach, --write
+    # writes the record, and makes and deletes no tag: here it holds a tag the tool replaces where the tags are
+    # this checkout's. It fails, with git's words, which say where it looked.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    stale = f"deploy/mainnet/state@{head[:10]}"
+    subprocess.run(["git", "tag", stale, head], cwd=repo, check=True, capture_output=True)
+    nowhere = tmp_path / "not-a-repository"
+    subprocess.run(["git", "remote", "set-url", "origin", str(nowhere)], cwd=repo, check=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    assert recover.run(repo, write=True) == 1
+
+    assert key(1, ADDRESS_A) in read_baselines(repo)
+    assert set(tags_in(repo)) == {stale}
+    said = [line.strip() for line in printed]
+    assert "origin could not be asked, so no deployment tag was made or deleted here:" in said, printed
+    assert any(str(nowhere) in line for line in printed), printed
+    assert said[-1] == "origin could not be asked, so this run fails", printed
+
+
+def test_write_off_the_default_branch_removes_the_label_of_a_deploy_it_drops(tmp_path, monkeypatch, printed):
+    # main records two deploys, and their tags are here. On a branch, B's entry is removed from the state file.
+    # --write there drops B from the record and removes B's label, in that run, and names the label with its
+    # words. B's tag stays here. A second run changes nothing.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    deployed_b = "2026-01-02T00:00:00Z"
+    deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    held = tags_in(repo)
+    assert set(held) == {deployment_tag(), deployment_tag(deployed_b)}
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    removed_from_the_state_file(repo, ADDRESS_B)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
+    labels = repo / "deployed-labels.toml"
+    assert tomllib.loads(labels.read_text()) == {deployment_tag(): "the fixture's deploy"}
+    assert tags_in(repo) == held
+    assert any("removed 1 label(s) from deployed-labels.toml" in line for line in printed), printed
+    assert f"{deployment_tag(deployed_b)}: B, deployed from this computer" in [line.strip() for line in printed]
+    left = (repo / "deployed.json").read_text(), labels.read_text()
+    assert recover.run(repo, write=True) == 0
+    assert ((repo / "deployed.json").read_text(), labels.read_text(), tags_in(repo)) == (*left, held)
+
+
+def test_write_carries_a_label_to_a_renamed_state_files_tag_that_was_never_made(tmp_path, monkeypatch):
+    # On a branch a deploy is recorded and labelled, and its tag is not made. Its state file is then renamed.
+    # --write carries the label's words to the tag's new name and removes the entry under the old name, with no
+    # tag held to go by.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    assert tags_in(repo) == {}
+    renamed = deployment_tag().replace("/state@", "/renamed@")
+    mainnet = repo / "deployments" / "mainnet"
+    (mainnet / "state.json").rename(mainnet / "renamed.json")
+
+    assert recover.run(repo, write=True) == 0
+
+    assert tomllib.loads((repo / "deployed-labels.toml").read_text()) == {renamed: "the fixture's deploy"}
+    assert tags_in(repo) == {}
+
+
+def test_the_default_branch_makes_a_merged_branchs_tag_and_changes_no_file(tmp_path, monkeypatch):
+    # A deploy is recorded and labelled on a branch, which is pushed and then merged. On main, --write makes the
+    # deploy's tag and changes no file, so it needs no commit, and --push sends the tag.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    merged_into_main(repo, "feature")
+    assert tags_in(repo) == {} and tags_in(origin) == {}
+
+    assert recover.run(repo, write=True) == 0
+
+    assert set(tags_in(repo)) == {deployment_tag()}
+    assert git_out(repo, "status", "--porcelain") == ""
+    assert recover.publish(repo) == 0
+    assert tags_in(origin) == tags_in(repo)
+
+
+def test_the_default_branch_deletes_the_tag_of_a_deploy_a_merged_branch_dropped_and_changes_no_file(
+    tmp_path, monkeypatch
+):
+    # main records two deploys, and origin holds both tags. On a branch, B's entry is removed from the state file,
+    # --write drops B and its label, and the branch is pushed and then merged. Both tags stay until then. On main,
+    # --write deletes B's tag here and changes no file, and --push deletes it on origin.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    deployed_b = "2026-01-02T00:00:00Z"
+    deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    both = {deployment_tag(), deployment_tag(deployed_b)}
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    removed_from_the_state_file(repo, ADDRESS_B)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    merged_into_main(repo, "feature")
+    assert set(tags_in(repo)) == both and set(tags_in(origin)) == both
+
+    assert recover.run(repo, write=True) == 0
+
+    assert set(tags_in(repo)) == {deployment_tag()}
+    assert git_out(repo, "status", "--porcelain") == ""
+    assert recover.publish(repo) == 0
+    assert set(tags_in(origin)) == {deployment_tag()}
+
+
 # ── the closing line: what is left, as facts ────────────────────────────────────────────────────────
 #
 # A run that fails on its tags ends by saying what is left, one fact per kind: a derived tag with no usable
@@ -5476,10 +5683,10 @@ def test_a_lost_race_to_a_tag_that_is_still_wrong_fails_and_names_it(tmp_path, m
 
 
 def test_two_clones_recording_the_same_contracts_merge_cleanly_and_pass(tmp_path, monkeypatch):
-    # Two developers run `--write` over the same deployments, each commits the record and pushes its
-    # tags, and the second merges the first's branch before pushing its own. The record has a fixed
-    # form - keys sorted, nothing from the time of the run - so the two files are the same and the merge
-    # has nothing to resolve.
+    # Two developers run `--write` over the same deployments, and each commits the record. The first pushes,
+    # with the tag. The second's main does not contain origin's by then, so its `--write` makes no tag: it
+    # merges the first's branch, takes origin's tag, and pushes. The record has a fixed form - keys sorted,
+    # nothing from the time of the run - so the two files are the same and the merge has nothing to resolve.
     from bao_base.deployment_baselines import RECORD, review
 
     first, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
@@ -5499,6 +5706,7 @@ def test_two_clones_recording_the_same_contracts_merge_cleanly_and_pass(tmp_path
         ["git", "pull", "--no-rebase", "-q", "origin", "main"], cwd=second, capture_output=True, text=True
     )
     assert merged.returncode == 0, merged.stdout + merged.stderr
+    assert recover.pull(second) == 0
     assert recover.publish(second) == 0
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=second, check=True, capture_output=True)
 
