@@ -24,8 +24,10 @@ it makes, and corrects where they differ from what the record derives, the tag e
 The deployment tags are the default branch's. Every branch shares them, and each branch has its own record, so
 a deployment tag is made, corrected, deleted, pushed and judged only where origin's default branch is checked
 out and holds origin's tip of it. In any other checkout `--write` writes the record and the labels file,
-`--push` pushes the branch, and the check judges no deployment tag: each says why. After the merge, on the
-default branch, `--write` and `--push` change the tags and no file.
+`--push` pushes the branch, and the check judges no deployment tag: each says why. The check names each tag it
+does not judge: one its record derives that is not here, one here that differs from what its record derives, and
+one here under a name its record does not derive. After the merge, on the default branch, `--write` and `--push`
+change the tags and no file.
 
 Until then a temporary tag, `deploy-pending/<commit>`, keeps each deployed commit on origin: a branch can be
 rewritten, squashed or deleted before its deployment tags are made. In a checkout that is not the default
@@ -1154,7 +1156,27 @@ def _run(args: list[str]) -> int:
             else:
                 if waits:
                     judging = False
-                    LOGGER.info(f"{waits}, so the deployment tags are not judged here")
+                    # What is not judged is named. Whether the default branch makes, corrects or deletes one of
+                    # these depends on that branch's record, which this checkout does not read.
+                    lines = [f"{waits}, so the deployment tags are not judged here:"]
+                    if found.missing_tags:
+                        lines.append(f"  {len(found.missing_tags)} tag(s) this checkout's record derives are not here:")
+                        lines.extend(f"    {tag}" for tag in found.missing_tags)
+                    if found.wrong_tags:
+                        lines.append(
+                            f"  {len(found.wrong_tags)} tag(s) here differ from what this checkout's record derives:"
+                        )
+                        lines.extend(f"    {tag}: {faults}" for tag, faults in found.wrong_tags)
+                    if found.stale_tags:
+                        lines.append(
+                            f"  {len(found.stale_tags)} tag(s) here have a name this checkout's record does not derive:"
+                        )
+                        lines.extend(f"    {tag}" for tag in found.stale_tags)
+                    lines.append(
+                        "  The default branch's record says what the tags are: `yarn verify-audit`, run there, judges"
+                        " each of these"
+                    )
+                    LOGGER.info("\n".join(lines))
                     # The deployment tag of a deploy recorded here is made on the default branch, after the
                     # merge. Until then the deployed commit is kept by a tag on it: a deployment tag, or its
                     # temporary tag. A branch alone does not keep it: a branch is rewritten, squashed and deleted.

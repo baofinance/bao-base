@@ -233,6 +233,11 @@ which branch that is.
   pushes the branch, and the check still checks everything but the deployment tags. So a branch whose record
   is older than the default branch's deletes no tag of a newer deploy, and a deploy that never reaches the
   default branch gets no deployment tag.
+- **The check there names each tag it does not judge**, and passes: a tag its record derives that is not here,
+  a tag here that differs from what its record derives, and a tag here under a name its record does not
+  derive. What the default branch does with each depends on that branch's record. So a branch that drops a
+  deploy names the tag the default branch deletes after the merge, and a branch behind the default branch
+  names the tags of newer deploys, which stay.
 - **Until its deployment tag is made, a temporary tag keeps a deployed commit on origin.** It is named
   `deploy-pending/<commit>`, and is on that commit. A branch does not keep the commit: a squash or a rebase
   leaves it off the default branch, and the branch can be deleted with the merge. In a checkout that is not

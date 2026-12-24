@@ -2208,10 +2208,10 @@ def test_the_check_lists_the_temporary_tags_held_here(fix):
     assert f"  deploy-pending/{other}" in output, output
 
 
-def test_the_check_off_the_default_branch_passes_with_a_tag_its_record_does_not_derive(fix):
+def test_the_check_off_the_default_branch_names_a_tag_its_record_does_not_derive_and_passes(fix):
     # The tool's tag of a deploy this branch's record does not hold, from a later commit, as the default branch's
-    # record may hold a newer deploy. On the default branch the check fails on it. On the branch it says nothing
-    # of the tag.
+    # record may hold a newer deploy. On the default branch the check fails on it. On the branch it passes: it
+    # names the tag as one it does not judge, and says where the tags are judged.
     _recorded(fix)
     made, making = fix.verify_audit("--write")
     assert made == 0, making
@@ -2225,8 +2225,46 @@ def test_the_check_off_the_default_branch_passes_with_a_tag_its_record_does_not_
     status, output = fix.verify_audit()
 
     assert status == 0, output
-    assert _NOT_JUDGED_ON_FEATURE in output, output
-    assert newer not in output, output
+    assert _NOT_JUDGED_ON_FEATURE + ":" in output, output
+    assert "  1 tag(s) here have a name this checkout's record does not derive:" in output, output
+    assert f"    {newer}" in output, output
+    assert (
+        "  The default branch's record says what the tags are: `yarn verify-audit`, run there, judges each of these"
+        in output
+    ), output
+
+
+def test_the_check_off_the_default_branch_names_a_tag_the_record_derives_that_is_not_here(fix):
+    # A deploy recorded on a branch has its temporary tag, and its deployment tag is made on the default branch
+    # after the merge. The check on the branch passes, and names the deployment tag that is not here.
+    head = _recorded(fix)
+    fix.git("checkout", "-q", "-b", "feature")
+    fix.git("tag", f"deploy-pending/{head}", head)
+
+    status, output = fix.verify_audit()
+
+    assert status == 0, output
+    assert _NOT_JUDGED_ON_FEATURE + ":" in output, output
+    assert "  1 tag(s) this checkout's record derives are not here:" in output, output
+    assert f"    {_DEPLOYMENT_TAG}" in output, output
+
+
+def test_the_check_off_the_default_branch_names_a_tag_that_differs_from_what_the_record_derives(fix):
+    # The tag the record derives is here, lightweight, where the record derives an annotated one. On the default
+    # branch the check fails on it. On a branch it passes, as the tag keeps the deployed commit, and names the tag
+    # with how it differs.
+    head = _recorded(fix)
+    fix.git("tag", _DEPLOYMENT_TAG, head)
+    failed, failing = fix.verify_audit()
+    assert failed == 1 and "1 deployment tag(s) differ from what the record derives:" in failing, failing
+    fix.git("checkout", "-q", "-b", "feature")
+
+    status, output = fix.verify_audit()
+
+    assert status == 0, output
+    assert _NOT_JUDGED_ON_FEATURE + ":" in output, output
+    assert "  1 tag(s) here differ from what this checkout's record derives:" in output, output
+    assert f"    {_DEPLOYMENT_TAG}: it was lightweight" in output, output
 
 
 def test_the_check_on_a_detached_head_judges_no_deployment_tag_and_does_not_ask_origin(fix):
