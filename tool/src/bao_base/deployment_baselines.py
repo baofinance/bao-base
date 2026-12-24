@@ -263,9 +263,11 @@ _TOOL_LINE = f"Recorded-in: {RECORD}"
 
 # The form of every name the tool gives a tag (`derived_tags`): the state file's `_tag_prefix`, `@`, its deploy's
 # first block time, then, where two commits' deploys begin in the same second, `@` and the commit's first 10
-# characters. `path` is the state file's path under `deployments/`, without `.json`.
+# characters. `path` is the state file's path under `deployments/`, without `.json`. `when` is all that follows
+# it: what a deploy's tag keeps when its state file is renamed.
 _TOOL_NAME = re.compile(
-    rf"{re.escape(DEPLOY_TAGS)}(?P<path>.+)@\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}-\d{{2}}-\d{{2}}Z(?:@[0-9a-f]{{10}})?"
+    rf"{re.escape(DEPLOY_TAGS)}(?P<path>.+)"
+    r"(?P<when>@\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z(?:@[0-9a-f]{10})?)"
 )
 
 
@@ -410,32 +412,55 @@ def stale_tags(repo_root: Path, baselines: Iterable[Baseline]) -> list[str]:
     contract under it, and every tag named by the commit alone, as they once were, matches none. Those the tool
     replaces (`replaced_tags`) it deletes; any other is the person's to delete.
 
-    A tag of a state file that is gone the tool deletes where that loses nothing (`gone_tags`).
+    A tag of a state file that is gone is an old name too where the record derives a tag of its deploy under
+    another state file, as after a rename (`_replacing`). Any other the tool deletes where that loses nothing
+    (`gone_tags`).
 
     Any other tag is left alone, so a hand-made `deploy/harbor-1.0.1` is not one."""
     return _stale_names(repo_root, held_tags(repo_root), list(baselines))
 
 
 def _replacing(record: list[Baseline], prefixes: set[str]) -> dict[tuple[str | None, str], str]:
-    """Each tag the record derives, by its state file's prefix and its commit: the tag that a stale name under that
-    prefix, on that commit, is an old name of."""
-    return {(_prefix_of(tag, prefixes), built[0].commit): tag for tag, built in derived_tags(record).items()}
+    """Each tag the record derives that a stale name is an old name of, by where the stale name is (`_place`) and
+    the commit it is on.
+
+    Under the prefix of a state file the record holds contracts for, a stale name is an old name of that state
+    file's tag on its commit: keyed by the prefix.
+
+    A name of a state file that is gone is an old name of a deploy whose contracts another state file names, as
+    after the file is renamed: the tag on its commit that ends as it does, with the deploy's time. Keyed by that
+    ending. Where the record derives several such tags, as when two state files name the contracts, none is keyed:
+    which of them the name stands for cannot be told."""
+    under: dict[tuple[str | None, str], str] = {}
+    ending: dict[tuple[str | None, str], list[str]] = {}
+    for tag, built in derived_tags(record).items():
+        prefix = _prefix_of(tag, prefixes)
+        under[(prefix, built[0].commit)] = tag
+        ending.setdefault((tag.removeprefix(prefix or ""), built[0].commit), []).append(tag)
+    return {**under, **{place: tags[0] for place, tags in ending.items() if len(tags) == 1}}
+
+
+def _place(name: str, prefixes: set[str]) -> str | None:
+    """Where `_replacing` keys the stale name `name`: the prefix of its state file, where the record holds contracts
+    for it; else its ending, as the tool names a tag (`_TOOL_NAME`); else None, which no key holds."""
+    named = _TOOL_NAME.fullmatch(name)
+    return _prefix_of(name, prefixes) or (named["when"] if named else None)
 
 
 def replaced_tags(repo_root: Path, baselines: Iterable[Baseline], tags: dict[str, Tag] | None = None) -> dict[str, str]:
     """Each stale tag of `tags` - this clone's when not given - that the tool may delete, to the tag the
     record derives in its place.
 
-    A REPLACED tag is on the same commit as the tag the record derives under its state file's prefix, and
-    is the tool's own (`_the_tools_own`). The commit keeps its tag through the replacement, so deleting it
-    loses nothing. Any other stale tag is not counted."""
+    A REPLACED tag is on the same commit as the tag the record derives in its place (`_replacing`), and is the
+    tool's own (`_the_tools_own`). The commit keeps its tag through the replacement, so deleting it loses
+    nothing. Any other stale tag is not counted."""
     record = list(baselines)
     tags = held_tags(repo_root) if tags is None else tags
     prefixes = {_tag_prefix(state_file) for baseline in record for state_file in baseline.stateFiles}
     replacing = _replacing(record, prefixes)
     replaced: dict[str, str] = {}
     for name in _stale_names(repo_root, tags, record):
-        replacement = replacing.get((_prefix_of(name, prefixes), tags[name].commit))
+        replacement = replacing.get((_place(name, prefixes), tags[name].commit))
         if replacement is not None and _the_tools_own(repo_root, tags[name]):
             replaced[name] = replacement
     return replaced
@@ -532,23 +557,27 @@ def label_error_lines(
 
 
 def add_labels(
-    repo_root: Path, tags: Iterable[str], labels: dict[str, object], derived: dict[str, list[Baseline]]
+    repo_root: Path,
+    tags: Iterable[str],
+    labels: dict[str, object],
+    derived: dict[str, list[Baseline]],
+    replaced: dict[str, str],
 ) -> dict[str, str]:
     """Add an entry to the labels file for each of `tags`, creating the file with a header when absent, and
     return what each entry says. The entries go at the end, an earlier deploy's first. Every line the person
     wrote, comments and layout included, stays as it was: `tomlkit` edits the file as it is written.
 
     An entry carries the words `labels` holds for the same deploy under a name the record no longer
-    derives (`_earlier_entries`), so a renamed tag keeps its label. The earlier entry stays until `--write`
-    removes it (`replaced_labels`). With no such words, or with several that differ, the entry is empty, for
-    the person to fill in. Words of several lines are written as a multi-line string, a line of the file for
-    each."""
+    derives (`_earlier_entries`), so a renamed tag keeps its label. `replaced` is this clone's replaced tags
+    (`replaced_tags`). The earlier entry stays until `--write` removes it (`replaced_labels`). With no such
+    words, or with several that differ, the entry is empty, for the person to fill in. Words of several lines
+    are written as a multi-line string, a line of the file for each."""
     held = held_tags(repo_root)
     added: dict[str, str] = {}
     for tag in tags:
         earlier = {
             text
-            for entry, text in _earlier_entries(tag, derived, labels, held).items()
+            for entry, text in _earlier_entries(tag, derived, labels, held, replaced).items()
             if isinstance(text, str) and text.strip()
         }
         added[tag] = earlier.pop() if len(earlier) == 1 else ""
@@ -561,11 +590,16 @@ def add_labels(
 
 
 def _earlier_entries(
-    tag: str, derived: dict[str, list[Baseline]], labels: dict[str, object], held: dict[str, Tag]
+    tag: str,
+    derived: dict[str, list[Baseline]],
+    labels: dict[str, object],
+    held: dict[str, Tag],
+    replaced: dict[str, str],
 ) -> dict[str, object]:
-    """The entries of `labels` for `tag`'s deploy under a name the record no longer derives: same state
-    file, and either its name by commit alone, `<prefix>@<the commit's first 10 characters>`, or a tag held
-    here on that commit."""
+    """The entries of `labels` for `tag`'s deploy under a name the record no longer derives. Under `tag`'s state
+    file: its name by commit alone, `<prefix>@<the commit's first 10 characters>`, or a tag held here on that
+    commit. Under another state file, as after a rename: a tag held here that `tag` replaces (`replaced`, as
+    `replaced_tags` gives this clone's)."""
     built = derived[tag]
     commit = built[0].commit
     prefix = _prefix_of(tag, map(_tag_prefix, built[0].stateFiles))
@@ -573,20 +607,28 @@ def _earlier_entries(
         entry: text
         for entry, text in labels.items()
         if entry not in derived
-        and entry.startswith(f"{prefix}@")
-        and (entry == f"{prefix}@{commit[:10]}" or (entry in held and held[entry].commit == commit))
+        and (
+            replaced.get(entry) == tag
+            or (
+                entry.startswith(f"{prefix}@")
+                and (entry == f"{prefix}@{commit[:10]}" or (entry in held and held[entry].commit == commit))
+            )
+        )
     }
 
 
-def replaced_labels(repo_root: Path, labels: dict[str, object], derived: dict[str, list[Baseline]]) -> dict[str, str]:
+def replaced_labels(
+    repo_root: Path, labels: dict[str, object], derived: dict[str, list[Baseline]], replaced: dict[str, str]
+) -> dict[str, str]:
     """The entries `--write` removes: each earlier entry of a deploy (`_earlier_entries`) whose words are
-    exactly those of the deploy's own entry. They were carried to the new name, so nothing is lost."""
+    exactly those of the deploy's own entry. They were carried to the new name, so nothing is lost. `replaced` is
+    this clone's replaced tags (`replaced_tags`)."""
     held = held_tags(repo_root)
     return {
         entry: text
         for tag in derived
         if isinstance(labels.get(tag), str)
-        for entry, text in _earlier_entries(tag, derived, labels, held).items()
+        for entry, text in _earlier_entries(tag, derived, labels, held, replaced).items()
         if isinstance(text, str) and text == labels[tag]
     }
 
@@ -829,6 +871,9 @@ def gone_tags(
     judges it. `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), or None when origin
     could not be asked.
 
+    A name the record derives a tag in place of, in each copy held (`replaced_tags`), is not judged here: its
+    deploy stays, under the state file that names its contracts.
+
     The tool deletes such a tag only where that loses nothing:
     - every copy held, this clone's and origin's, is the tool's own (`_the_tools_own`), so no words of a person's
       go with it;
@@ -847,9 +892,12 @@ def gone_tags(
     stale = set(_stale_names(repo_root, names, record))
     staying = {name: tag for name, tag in there.items() if name not in stale}
     fetched = held_objects(repo_root, [there[name].object for name in gone if name in there])
+    replaced_here, replaced_there = replaced_tags(repo_root, record, held), replaced_tags(repo_root, record, there)
     judged: dict[str, Gone] = {}
     for name, state_file in sorted(gone.items()):
         here_copy, there_copy = held.get(name), there.get(name)
+        if (here_copy is None or name in replaced_here) and (there_copy is None or name in replaced_there):
+            continue
         kept, yours = "", False
         if here_copy is not None and not _the_tools_own(repo_root, here_copy):
             kept, yours = "This clone's copy has a message the tool did not write", True
@@ -1241,7 +1289,7 @@ def old_names(
         ]
         theirs = next((copy for copy, replacing_it in judged if replacing_it is None), None)
         copy, replacement = judged[0] if theirs is None else (theirs, None)
-        same_commit = replacing.get((_prefix_of(tag, prefixes), copy.commit))
+        same_commit = replacing.get((_place(tag, prefixes), copy.commit))
         if replacement is not None:
             said = [f"{tag} is now {replacement}, on the same commit."]
         elif same_commit is not None:
@@ -1346,42 +1394,45 @@ def read_baselines(repo_root: Path) -> dict[str, Baseline]:
     }
 
 
-# Where a retired state file goes: under this folder at the repository's root, at its full path, as every parked file
-# does (`deprecated/deployments/mainnet/testEUR.state.json`).
-DEPRECATED = "deprecated"
+def state_files_naming(entries: Iterable[Entry]) -> dict[str, list[str]]:
+    """The state files that name each deployed contract, by `key`: each file once, in the order of `entries`, every
+    entry the state files hold (`read_records`).
+
+    A state file names a contract when one of its entries holds the contract's address and the file gives the
+    chain's id. Whether the rest of the entry can be read makes no difference: an entry `review` reports as
+    unreadable for its source path still names its address."""
+    naming: dict[str, list[str]] = {}
+    for entry in entries:
+        if entry.chain_id and entry.address:
+            files = naming.setdefault(key(entry.chain_id, entry.address), [])
+            if entry.manifest not in files:
+                files.append(entry.manifest)
+    return naming
 
 
-def retired_state_files(repo_root: Path, baselines: Iterable[Baseline]) -> set[str]:
-    """Each state file `baselines` name that is retired: no longer at its path, and at that path under `deprecated/`.
-    Retiring a state file retires its deployment; deleting one does not, so a record removed by mistake stays an
-    orphan the check reports."""
-    return {
-        state_file
-        for baseline in baselines
-        for state_file in baseline.stateFiles
-        if not (repo_root / state_file).exists() and (repo_root / DEPRECATED / state_file).is_file()
-    }
+def out_of_step(
+    baselines: dict[str, Baseline], entries: Iterable[Entry]
+) -> tuple[list[Baseline], list[tuple[Baseline, list[str]]]]:
+    """How the record differs from what the state files in `deployments/` say, `entries` being every entry they
+    hold (`read_records`). Both lists in `key` order:
 
-
-def also_naming(baselines: dict[str, Baseline], taken: dict[str, str]) -> dict[str, Baseline]:
-    """`baselines` with each baseline that names a state file of `taken` naming too the state file that took it, so
-    that retiring the taken file keeps the baseline. Each other baseline is as it was."""
-    named: dict[str, Baseline] = {}
-    for entry_key, baseline in baselines.items():
-        takers = {taken[state_file] for state_file in baseline.stateFiles if state_file in taken}
-        named[entry_key] = replace(baseline, stateFiles=sorted({*baseline.stateFiles, *takers})) if takers else baseline
-    return named
-
-
-def without_retired(baselines: dict[str, Baseline], retired: set[str]) -> dict[str, Baseline]:
-    """`baselines` with each of `retired` taken off every baseline's state files, and each baseline that names no
-    other dropped: the record lists only what live state files name."""
-    kept: dict[str, Baseline] = {}
-    for entry_key, baseline in baselines.items():
-        live = [state_file for state_file in baseline.stateFiles if state_file not in retired]
-        if live:
-            kept[entry_key] = replace(baseline, stateFiles=live)
-    return kept
+    - the baselines no state file names (`state_files_naming`): a deleted state file's, a moved one's, or those of
+      entries removed from a state file that stays. `--write` drops them. A baseline whose address a state file
+      holds without a usable chain id is not one: that address may be this chain's.
+    - each baseline whose `stateFiles` are not the files that name its contract, with those files. `--write` lists
+      them for it. After a state file is renamed, its contracts are named by the file under its new name."""
+    said = list(entries)
+    naming = state_files_naming(said)
+    unplaced = {entry.address.lower() for entry in said if entry.address and not entry.chain_id}
+    unnamed = [
+        baselines[k] for k in sorted(baselines) if k not in naming and baselines[k].address.lower() not in unplaced
+    ]
+    moved = [
+        (baselines[k], naming[k])
+        for k in sorted(baselines)
+        if k in naming and set(naming[k]) != set(baselines[k].stateFiles)
+    ]
+    return unnamed, moved
 
 
 def dependency_baselines(repo_root: Path) -> dict[str, tuple[str, Baseline]]:
@@ -1449,9 +1500,13 @@ class Review:
     recorded: list[Baseline]  # a baseline whose contract a manifest still names
     unrecovered: list[Entry]  # deployed, with no baseline yet
     unreadable: list[Problem]  # a manifest path that cannot be normalised
-    orphaned: list[Baseline]  # a baseline for an address no manifest mentions any more, nor a retired one
-    # (baseline, the retired state files it names): what `--write` takes off the record (`without_retired`).
-    retiring: list[tuple[Baseline, list[str]]]
+    orphaned: list[Baseline]  # every other baseline: no manifest entry that can be identified names its contract
+    # The state files that name each deployed contract (`state_files_naming`), and how the record differs from them
+    # (`out_of_step`): the baselines no state file names, which `--write` drops, and each baseline with the state
+    # files that name its contract where they are not its `stateFiles`, which `--write` lists for it.
+    naming: dict[str, list[str]]
+    unnamed: list[Baseline]
+    moved: list[tuple[Baseline, list[str]]]
     conflicts: list[Problem]  # two manifests describing one address differently, one row per address
     # (baseline, reach) for every recorded commit THIS checkout cannot resolve — see `commit_reach`.
     # The reach is carried rather than a boolean because the remedy differs: a commit on no ref has to
@@ -1575,11 +1630,11 @@ def _inputs_gone(
 def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     """Compare every deployed contract a repository records against the baselines it holds.
 
-    ORPHANED is the one with teeth, and it is why this can enforce "an entry is never removed" without
-    reading git history: deleting a manifest entry leaves its baseline pointing at a contract nothing
-    claims any more. harbor did exactly that - eleven `Minter_v2` implementations dropped in one commit
-    when they were redeployed, still on chain, and nothing in the file says what built them. Once a
-    baseline exists, that deletion cannot happen quietly again.
+    UNNAMED is the one with teeth, and it is why a manifest entry cannot be removed quietly, with no git
+    history read: deleting an entry leaves its baseline for a contract no state file names. harbor did
+    exactly that - eleven `Minter_v2` implementations dropped in one commit when they were redeployed,
+    still on chain, and nothing in the file says what built them. The check fails on such a baseline until
+    the entry is put back, or `--write` drops the baseline.
 
     UNRECOVERED is a backlog, not a fault. Every repository starts with all of them, so failing on it
     would make the check red on the day it lands and red for as long as the backlog takes - which is
@@ -1608,7 +1663,7 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
     # so the read does not happen at all, and every question below that asks about baselines answers
     # empty by itself.
     baselines = {} if ignoring_the_record else read_baselines(repo_root)
-    retired = retired_state_files(repo_root, baselines.values())
+    unnamed, moved = out_of_step(baselines, said)
     claimed = {key(*identity_of(e)) for e in identified}
     # Over EVERY identified entry, not only the unrecorded ones. Merging just the ones without a baseline
     # meant a disagreement about a RECORDED address was never computed, so a complete record drove the
@@ -1742,14 +1797,10 @@ def review(repo_root: Path, *, ignoring_the_record: bool = False) -> Review:
         recorded=[baselines[k] for k in sorted(baselines) if k in claimed],
         unrecovered=unrecovered,
         unreadable=unreadable,
-        orphaned=[
-            baselines[k] for k in sorted(baselines) if k not in claimed and not set(baselines[k].stateFiles) <= retired
-        ],
-        retiring=[
-            (baselines[k], [state_file for state_file in baselines[k].stateFiles if state_file in retired])
-            for k in sorted(baselines)
-            if set(baselines[k].stateFiles) & retired
-        ],
+        orphaned=[baselines[k] for k in sorted(baselines) if k not in claimed],
+        naming=state_files_naming(said),
+        unnamed=unnamed,
+        moved=moved,
         conflicts=conflicts,
         inputs_missing=inputs_missing,
         inputs_unchecked=inputs_unchecked,

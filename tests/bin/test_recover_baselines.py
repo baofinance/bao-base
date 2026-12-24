@@ -2399,11 +2399,21 @@ def test_the_entries_that_cannot_be_read_are_named_when_there_is_nothing_to_reco
 # ── every count has rows, including the two the record itself raises ───────────────────────────────
 #
 # Two conditions are about the manifests and the record rather than about recovery: an address two
-# manifests describe differently, and a baseline no manifest claims any more. `verify-audit` names both;
-# this run reduced them to counts at the top. An orphan IS recorded, so it does not belong among the
-# contracts with no baseline - it gets its own listing, and so does a disagreement.
+# manifests describe differently, and a baseline no state file names. `verify-audit` names both;
+# this run reduced them to counts at the top. Such a baseline IS recorded, so it does not belong among the
+# contracts with no baseline - it gets its own listing, and so does a disagreement. A run that writes drops
+# it, and names it there.
 
 ADDRESS_GHOST = "0x" + "ee" * 20
+
+
+def named_in_the_state_file(repo: Path, name: str, address: str) -> None:
+    """The fixtures' one state file given an entry for the contract `name` at `address`, as its deploy writes one,
+    so a baseline recorded for it is one a state file names. Not committed."""
+    state_file = repo / "deployments" / "mainnet" / "state.json"
+    document = json.loads(state_file.read_text())
+    document["oracles"][address] = {"name": f"{name}/USD", "address": address, "contractPath": f"src/{name}.sol:{name}"}
+    state_file.write_text(json.dumps(document, indent=2) + "\n")
 
 
 def orphan_baseline(address: str, name: str):
@@ -2431,10 +2441,10 @@ def orphan_baseline(address: str, name: str):
     )
 
 
-def test_a_baseline_no_manifest_claims_is_named_in_the_summary(tmp_path, monkeypatch, caplog):
+def test_a_baseline_no_state_file_names_is_named_in_the_summary(tmp_path, monkeypatch, caplog):
     # harbor dropped eleven manifest entries in one commit, leaving eleven baselines nothing claimed and
     # nothing saying what built the contracts still on chain. A count cannot be acted on: the reader
-    # needs the address and the name to know which entry was deleted.
+    # needs the address and the name to know which entry was deleted. A run that only reports lists each.
     from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch = repository_of_oracles(
@@ -2453,17 +2463,19 @@ def test_a_baseline_no_manifest_claims_is_named_in_the_summary(tmp_path, monkeyp
     monkeypatch.setattr(recover, "_creation_payload", created_by_its_own_transaction)
     monkeypatch.chdir(repo)
 
-    recover.run(repo, write=True)
+    recover.run(repo)
 
     printed = "\n".join(caplog.messages)
-    assert ADDRESS_GHOST in printed.lower(), "the orphan is named, not counted"
+    assert "1 recorded but no state file names them:" in printed, printed
+    assert ADDRESS_GHOST in printed.lower(), "the baseline is named, not counted"
     assert "Ghost" in printed, "with the contract it records, which is what says which entry went"
+    assert key(1, ADDRESS_GHOST) in read_baselines(repo), "a run that only reports drops nothing"
 
 
 def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch, caplog):
     # The rule itself, over one run holding all three: an entry review cannot key, an address two
-    # manifests describe differently, and a baseline no manifest claims. Nothing may be counted that is
-    # not also listed, whichever stage or side of the record it came from.
+    # manifests describe differently, and a baseline no state file names, which the run drops. Nothing may
+    # be counted that is not also listed, whichever stage or side of the record it came from.
     from bao_base.deployment_baselines import add, write_baselines
 
     repo, scratch = repository_of_oracles(
@@ -2509,7 +2521,7 @@ def test_every_count_in_the_head_line_has_rows_at_the_end(tmp_path, monkeypatch,
     printed = "\n".join(caplog.messages)
     assert NO_ADDRESS in printed, "the entry that cannot be keyed"
     assert "src/moved/A.sol" in printed, "the disagreement, naming what each manifest says"
-    assert "Ghost" in printed, "and the baseline no manifest claims"
+    assert "Ghost" in printed, "and the baseline no state file names"
 
 
 # ── tier 2: rebuild what the record claims and compare the hash ────────────────────────────────────
@@ -2946,14 +2958,19 @@ def with_submodule(repo: Path) -> Path:
 
 def deployed_from_here(repo: Path, name: str, address: str, value: int, deployed: str) -> str:
     """A deploy of `name` at `address` beginning at `deployed`, built from a commit made here on the current
-    branch, recorded and labelled. Returns that commit: origin does not hold it until the branch is pushed."""
+    branch, with its entry in the state file, recorded and labelled. Returns that commit: origin does not hold
+    it until the branch is pushed."""
     from dataclasses import replace
 
     from bao_base.deployment_baselines import add, write_baselines
 
     # The source the baseline names, so the review reads it at that commit as it would any other.
     (repo / "src" / f"{name}.sol").write_text(contract_source(name, value))
-    for arguments in (["add", f"src/{name}.sol"], ["commit", "-q", "-m", f"{name}, only on this computer"]):
+    named_in_the_state_file(repo, name, address)
+    for arguments in (
+        ["add", f"src/{name}.sol", "deployments/mainnet/state.json"],
+        ["commit", "-q", "-m", f"{name}, only on this computer"],
+    ):
         subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
     made = git_out(repo, "rev-parse", "HEAD")
     built = replace(orphan_baseline(address, name), commit=made, deployTimestamp=deployed)
@@ -3490,6 +3507,7 @@ def test_push_fails_for_a_commit_origin_does_not_hold(tmp_path, monkeypatch, pri
     subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True, capture_output=True)
     # B's own deploy, a day before A's, so its tag is a name of its own.
     deployed_b = "2026-01-02T00:00:00Z"
+    named_in_the_state_file(repo, "B", ADDRESS_B)
     write_baselines(
         repo, add({}, replace(orphan_baseline(ADDRESS_B, "B"), commit=unpushed, deployTimestamp=deployed_b))
     )
@@ -3537,6 +3555,7 @@ def test_push_fails_for_a_commit_on_an_origin_branch_not_held_here(tmp_path, mon
     ):
         subprocess.run(["git", *arguments], cwd=other, check=True, capture_output=True)
     deployed_b = "2026-01-02T00:00:00Z"
+    named_in_the_state_file(repo, "B", ADDRESS_B)
     write_baselines(repo, add({}, replace(orphan_baseline(ADDRESS_B, "B"), commit=on_side, deployTimestamp=deployed_b)))
     with (repo / "deployed-labels.toml").open("a") as labels:
         labels.write(f'"{deployment_tag(deployed_b)}" = "B, built on a side branch"\n')
@@ -4241,41 +4260,218 @@ def a_test_deploy_recorded(repo: Path) -> None:
     write_baselines(repo, add(read_baselines(repo), test_deploy))
 
 
-def test_write_drops_the_entries_only_a_retired_state_file_names(tmp_path, monkeypatch, printed):
-    # The test deploy's state file moved under deprecated/ at its full path retires it: --write takes it off the
-    # record, and says so. The live state file's contract stays.
+def test_write_drops_the_baselines_of_a_deleted_state_file(tmp_path, monkeypatch, printed):
+    # The test deploy's state file is not in deployments/, so no state file names its contract: --write drops the
+    # contract from the record, and names it with the state file it was recorded for. The contract a state file in
+    # deployments/ names stays. A second run changes nothing.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    a_test_deploy_recorded(repo)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
+    assert any("dropped 1 recorded contract(s)" in line and "no state file" in line for line in printed), printed
+    assert any(ADDRESS_B in line and "deployments/mainnet/test.json" in line for line in printed), printed
+    record = (repo / "deployed.json").read_text()
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+    assert (repo / "deployed.json").read_text() == record
+    assert not any("dropped" in line for line in printed), printed
+
+
+def test_a_state_file_under_deprecated_is_not_read(tmp_path, monkeypatch, printed):
+    # The test deploy's state file is kept under deprecated/, at its full path, and names the contract there. That
+    # folder is not read: the contract is dropped as for a deleted state file, and the file stays where it is.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     driven(recover, monkeypatch, repo, deployed_a)
     assert recover.run(repo, write=True) == 0
     a_test_deploy_recorded(repo)
     parked = repo / "deprecated" / "deployments" / "mainnet" / "test.json"
     parked.parent.mkdir(parents=True)
-    parked.write_text("{}\n")
+    naming_b = {"B_USD": {"name": "B/USD", "address": ADDRESS_B, "contractPath": "src/B.sol:B"}}
+    parked.write_text(json.dumps({"network": "mainnet", "chainId": 1, "oracles": naming_b}) + "\n")
+    kept = parked.read_text()
 
     printed.clear()
     assert recover.run(repo, write=True) == 0
 
     assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
-    assert any("retired" in line and "deployments/mainnet/test.json" in line for line in printed), printed
+    assert any("dropped 1 recorded contract(s)" in line for line in printed), printed
+    assert not any("retired" in line for line in printed), printed
+    assert parked.read_text() == kept
 
 
-def test_write_leaves_the_entries_of_a_deleted_state_file(tmp_path, monkeypatch):
-    # Deleted rather than retired, the state file's contract stays on the record: the check's orphan error is what
-    # catches a record removed by mistake.
+def test_write_drops_a_baseline_whose_entry_a_state_file_lost(tmp_path, monkeypatch, printed):
+    # The record holds a contract for the state file in deployments/, which has no entry for it: an entry removed
+    # from a state file that stays. --write drops the contract, and names it. The file's other contract stays.
+    from bao_base.deployment_baselines import add, write_baselines
+
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     driven(recover, monkeypatch, repo, deployed_a)
     assert recover.run(repo, write=True) == 0
-    a_test_deploy_recorded(repo)
+    write_baselines(repo, add(read_baselines(repo), orphan_baseline(ADDRESS_B, "B")))
 
+    printed.clear()
     recover.run(repo, write=True)
 
-    assert set(read_baselines(repo)) == {key(1, ADDRESS_A), key(1, ADDRESS_B)}
+    assert set(read_baselines(repo)) == {key(1, ADDRESS_A)}
+    assert any("dropped 1 recorded contract(s)" in line and "no state file" in line for line in printed), printed
+    assert any(ADDRESS_B in line and "deployments/mainnet/state.json" in line for line in printed), printed
+
+
+def test_write_keeps_a_baseline_whose_entry_the_completion_of_the_state_files_adds(tmp_path, monkeypatch, printed):
+    # A state file has no entry for a recorded contract, and completing the state files adds one, as it does for an
+    # implementation a proxy runs. --write completes the state files before the record follows them, so the
+    # contract keeps its baseline, with the commit that built it.
+    from dataclasses import replace
+
+    from bao_base.deployment_baselines import add, write_baselines
+
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    run_by_a_proxy = replace(orphan_baseline(ADDRESS_B, "A"), commit=head)
+    write_baselines(repo, add(read_baselines(repo), run_by_a_proxy))
+
+    def completing(root: Path) -> list[str]:
+        """The completion's part here: the entry of the contract a proxy runs, added to the state file."""
+        named_in_the_state_file(root, "A", ADDRESS_B)
+        return []
+
+    monkeypatch.setattr(recover, "_complete_state_files", completing)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    assert read_baselines(repo)[key(1, ADDRESS_B)] == run_by_a_proxy
+    assert not any("dropped" in line for line in printed), printed
+
+
+def test_write_moves_a_baseline_to_the_state_file_that_names_it_now(tmp_path, monkeypatch, printed):
+    # The state file is renamed in its folder, so another file names the contract. --write lists that file for the
+    # contract, with the commit that built it; makes the tag under the new name, with the old tag's words; and
+    # deletes the old tag and its label. --push then does the same on origin. A second --write changes nothing.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    old, new = deployment_tag(), deployment_tag().replace("/state@", "/renamed@")
+    assert set(tags_in(origin)) == {old}
+    mainnet = repo / "deployments" / "mainnet"
+    (mainnet / "state.json").rename(mainnet / "renamed.json")
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    recorded = read_baselines(repo)[key(1, ADDRESS_A)]
+    assert recorded.stateFiles == ["deployments/mainnet/renamed.json"] and recorded.commit == head
+    assert any(
+        ADDRESS_A in line and "deployments/mainnet/state.json" in line and "deployments/mainnet/renamed.json" in line
+        for line in printed
+    ), printed
+    assert set(tags_in(repo)) == {new}
+    assert git_out(repo, "rev-parse", f"{new}^{{commit}}") == head
+    assert tomllib.loads((repo / "deployed-labels.toml").read_text()) == {new: "the fixture's deploy"}
+
+    commit(repo, "2026-01-05T00:00:00+00:00", "the state file renamed")
+    assert recover.publish(repo) == 0
+    assert tags_in(origin) == tags_in(repo)
+
+    files = (repo / "deployed.json").read_text(), (repo / "deployed-labels.toml").read_text()
+    assert recover.run(repo, write=True) == 0
+    assert ((repo / "deployed.json").read_text(), (repo / "deployed-labels.toml").read_text()) == files
+    assert set(tags_in(repo)) == {new}
+
+
+def test_a_renamed_state_files_tag_moves_though_origin_holds_its_commit_by_the_tag_alone(
+    tmp_path, monkeypatch, printed
+):
+    # No branch on origin reaches the deploy's commit: origin holds it by the deploy's tag alone. The state file is
+    # renamed. --write makes the tag under the new name here before it deletes the old one, and --push sends the new
+    # name and deletes the old one in one push, so the commit is under a tag on origin throughout.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    for arguments in (
+        ["checkout", "-q", "--orphan", "fresh"],
+        ["commit", "-q", "-m", "a history without the deploy's commit"],
+        ["branch", "-M", "main"],
+        ["push", "-q", "--force", "-u", "origin", "main"],
+    ):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", head, "main"], cwd=repo).returncode == 1
+    old, new = deployment_tag(), deployment_tag().replace("/state@", "/renamed@")
+    mainnet = repo / "deployments" / "mainnet"
+    (mainnet / "state.json").rename(mainnet / "renamed.json")
+    log = logging_pushes(origin)
+
+    assert recover.run(repo, write=True) == 0
+    assert set(tags_in(repo)) == {new}
+    commit(repo, "2026-01-05T00:00:00+00:00", "the state file renamed")
+    printed.clear()
+    assert recover.publish(repo) == 0
+
+    assert tags_in(origin) == tags_in(repo)
+    assert git_out(origin, "rev-parse", f"{new}^{{commit}}") == head
+    pushes = log.read_text().split("push\n")[1:]
+    assert len(pushes) == 1, pushes
+    changed = sorted(line.split(" ")[2] for line in pushes[0].splitlines())
+    assert changed == sorted(["refs/heads/main", f"refs/tags/{new}", f"refs/tags/{old}"]), changed
+
+
+def test_write_lists_each_state_file_that_names_a_recorded_contract(tmp_path, monkeypatch, printed):
+    # A second state file names a contract the record holds for one. --write lists both for it, in the order read,
+    # so the record derives a tag for each. The new tag's label is the person's to write: the run adds an empty
+    # entry for it and fails.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    mainnet = repo / "deployments" / "mainnet"
+    (mainnet / "second.json").write_text((mainnet / "state.json").read_text())
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 1
+
+    assert read_baselines(repo)[key(1, ADDRESS_A)].stateFiles == [
+        "deployments/mainnet/second.json",
+        "deployments/mainnet/state.json",
+    ]
+    assert tomllib.loads((repo / "deployed-labels.toml").read_text()) == {
+        deployment_tag(): "the fixture's deploy",
+        deployment_tag().replace("/state@", "/second@"): "",
+    }
+
+
+def test_push_refuses_while_the_record_is_not_what_the_state_files_say(tmp_path, monkeypatch, printed):
+    # A state file was deleted and the change committed without --write, so the record holds a contract no state
+    # file names. Its tags are of a deployment that is gone: --push pushes nothing, names the contract and --write.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recover.run(repo, write=True) == 0
+    a_test_deploy_recorded(repo)
+    commit(repo, "2026-01-04T00:00:00+00:00", "the record")
+
+    printed.clear()
+    assert recover.publish(repo) == 1
+
+    assert tags_in(origin) == {}, "nothing is pushed"
+    assert any("named by no state file" in line and "so no tag was pushed" in line for line in printed), printed
+    assert any(ADDRESS_B in line for line in printed), printed
+    assert any("Run yarn verify-audit --write" in line for line in printed), printed
 
 
 def test_write_takes_an_older_state_file_and_its_contracts_keep_their_baselines(tmp_path, monkeypatch):
     # bao-base's pauser deploy wrote `state.json`, with no salt prefix, and the record names that file. One --write
-    # takes it into the `<salt prefix>.state.json` beside it and retires it: the entry names the file that took it
-    # alone, and keeps everything else, the commit that built it included. A second --write changes neither file.
+    # takes it into the `<salt prefix>.state.json` beside it, which then names its contract: the entry lists the file
+    # that took it alone, and keeps everything else, the commit that built it included. The older file is moved
+    # under deprecated/. A second --write changes neither file.
     from dataclasses import replace
 
     from bao_base import state_findings
@@ -4329,12 +4525,14 @@ def test_write_takes_an_older_state_file_and_its_contracts_keep_their_baselines(
 
 def an_earlier_contract_recorded(repo: Path, head: str) -> str:
     """The record gains another contract from A's commit and state file, deployed a day before A, so the
-    tag's name moves to its time, which this returns. Its source is A's, which that commit holds."""
+    tag's name moves to its time, which this returns. Its source is A's, which that commit holds. The state
+    file gains its entry, not committed."""
     from dataclasses import replace
 
     from bao_base.deployment_baselines import add, read_baselines, write_baselines
 
     earlier = "2026-01-02T00:00:00Z"
+    named_in_the_state_file(repo, "A", ADDRESS_B)
     sibling = replace(orphan_baseline(ADDRESS_B, "A"), commit=head, deployBlock=50, deployTimestamp=earlier)
     write_baselines(repo, add(read_baselines(repo), sibling))
     return earlier

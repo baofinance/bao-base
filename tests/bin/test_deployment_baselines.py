@@ -32,8 +32,10 @@ from bao_base.deployment_baselines import (
     key,
     label_error_lines,
     label_errors,
+    out_of_step,
     read_baselines,
     remove_labels,
+    replaced_tags,
     stale_tags,
     write_baselines,
 )
@@ -499,7 +501,7 @@ def test_each_label_added_goes_at_the_end(tmp_path):
     )
     derived = derived_tags([april, february])
 
-    add_labels(tmp_path, list(derived), {}, derived)
+    add_labels(tmp_path, list(derived), {}, derived, {})
 
     assert (tmp_path / LABELS).read_text() == (
         theirs
@@ -556,79 +558,45 @@ def test_a_label_added_reads_back_as_written(tmp_path, words):
     (tag,) = derived
     earlier = {f"deploy/mainnet/state@{PAUSER.commit[:10]}": words}
 
-    assert add_labels(tmp_path, [tag], earlier, derived) == {tag: words}
+    assert add_labels(tmp_path, [tag], earlier, derived, {}) == {tag: words}
 
     assert tomllib.loads((tmp_path / LABELS).read_text()) == {tag: words}
 
 
-def test_a_state_file_moved_under_deprecated_is_retired(tmp_path):
-    # Retired: moved, at its full path, under deprecated/ at the root, as a parked file is. Not retired: one still at
-    # its path, though a copy is under deprecated/ too; one deleted; one under deprecated/ at another path.
-    from dataclasses import replace
+def test_a_baseline_whose_address_no_state_file_holds_is_named_by_none():
+    # Three recorded contracts. A state file names the first. No entry holds the second's address. A state file
+    # holds the third's address on another chain. The last two are named by no state file; the first is in step.
+    here, gone, elsewhere = (replace(PAUSER, address="0x" + digit * 40) for digit in "123")
+    record = {key(1, baseline.address): baseline for baseline in (here, gone, elsewhere)}
+    entries = [_entry(1, here.address), _entry(10, elsewhere.address)]
 
-    from bao_base.deployment_baselines import retired_state_files
-
-    for path in (
-        "deprecated/deployments/mainnet/moved.state.json",
-        "deployments/mainnet/live.state.json",
-        "deprecated/deployments/mainnet/live.state.json",
-        "deprecated/deployments/old/elsewhere.state.json",
-    ):
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text("{}\n")
-    named = replace(
-        PAUSER,
-        stateFiles=[
-            "deployments/mainnet/moved.state.json",
-            "deployments/mainnet/live.state.json",
-            "deployments/mainnet/deleted.state.json",
-            "deployments/mainnet/elsewhere.state.json",
-        ],
-    )
-
-    assert retired_state_files(tmp_path, [named]) == {"deployments/mainnet/moved.state.json"}
+    assert out_of_step(record, entries) == ([gone, elsewhere], [])
 
 
-def test_without_the_retired_files_an_entry_only_they_name_is_dropped_and_the_rest_kept():
-    # One entry named only by the retired file is dropped; one named by it and a live file keeps the live one; one
-    # named by a live file alone is as it was. The retired file's deploy then derives no tag.
-    from dataclasses import replace
+def test_a_baseline_stays_while_a_state_file_of_no_chain_holds_its_address():
+    # A state file that gives no usable chain id holds the address, in other letter case. The address may be this
+    # chain's, so the baseline is not called unnamed, and its state files are left as they are.
+    recorded = replace(PAUSER, address="0x" + "Ab" * 20)
+    record = {key(1, recorded.address): recorded}
 
-    from bao_base.deployment_baselines import derived_tags, without_retired
-
-    retired, live = "deployments/mainnet/test.json", "deployments/mainnet/state.json"
-    only = replace(PAUSER, address="0x" + "11" * 20, stateFiles=[retired])
-    both = replace(PAUSER, address="0x" + "22" * 20, stateFiles=[live, retired])
-    alone = replace(PAUSER, address="0x" + "33" * 20, stateFiles=[live])
-    record = {key(1, baseline.address): baseline for baseline in (only, both, alone)}
-
-    kept = without_retired(record, {retired})
-
-    assert kept == {key(1, both.address): replace(both, stateFiles=[live]), key(1, alone.address): alone}
-    assert [tag for tag in derived_tags(record.values()) if tag.startswith("deploy/mainnet/test@")] != [], "before"
-    assert [tag for tag in derived_tags(kept.values()) if tag.startswith("deploy/mainnet/test@")] == [], "after"
+    assert out_of_step(record, [_entry(None, "0x" + "aB" * 20)]) == ([], [])
 
 
-def test_each_entry_an_older_state_file_names_also_names_the_file_that_took_it():
-    # An entry the older state file names, alone or beside another, names the file that took it too, so retiring the
-    # older file leaves the entry, with its commit, block and bytecode. An entry it does not name is as it was.
-    from bao_base.deployment_baselines import also_naming
+def test_a_baseline_names_the_state_files_that_name_its_address_now():
+    # Recorded for a state file that names it no more; two others name its address, one of them twice. It is out of
+    # step, with the files that name it, each once, in the order read. A baseline that lists the files that name it
+    # in another order is in step.
+    renamed, second = "deployments/mainnet/renamed.json", "deployments/mainnet/second.json"
+    moved = replace(PAUSER, address="0x" + "11" * 20, stateFiles=["deployments/mainnet/before.json"])
+    settled = replace(PAUSER, address="0x" + "22" * 20, stateFiles=[second, renamed])
+    record = {key(1, baseline.address): baseline for baseline in (moved, settled)}
+    entries = [
+        replace(_entry(1, address), manifest=state_file)
+        for state_file in (renamed, second, renamed)
+        for address in (moved.address, settled.address)
+    ]
 
-    older, taker, other = (
-        "deployments/mainnet/state.json",
-        "deployments/mainnet/harbor_v1.state.json",
-        "deployments/mainnet/test.json",
-    )
-    alone = replace(PAUSER, address="0x" + "11" * 20, stateFiles=[older])
-    beside = replace(PAUSER, address="0x" + "22" * 20, stateFiles=[older, other])
-    unnamed = replace(PAUSER, address="0x" + "33" * 20, stateFiles=[other])
-    record = {key(1, baseline.address): baseline for baseline in (alone, beside, unnamed)}
-
-    assert also_naming(record, {older: taker}) == {
-        key(1, alone.address): replace(alone, stateFiles=[taker, older]),
-        key(1, beside.address): replace(beside, stateFiles=[taker, older, other]),
-        key(1, unnamed.address): unnamed,
-    }
+    assert out_of_step(record, entries) == ([], [(moved, [renamed, second])])
 
 
 def test_a_baseline_two_state_files_claim_is_in_a_tag_for_each():
@@ -1043,6 +1011,49 @@ def test_a_tag_the_record_derives_is_not_stale_though_its_state_file_is_gone(rep
     git(repo, "tag", derived)
 
     assert stale_tags(repo, [PAUSER]) == []
+
+
+def test_a_gone_tag_of_a_derived_tags_time_on_its_commit_is_replaced_by_it(repo):
+    # The state file was renamed: on the old tag's commit the record derives a tag of the same time, under the
+    # name of the state file that names the contract now. The old name is replaced by it, as an old name under
+    # one state file is, so it is not judged as the tag of a deployment that is gone.
+    recorded = replace(PAUSER, commit=head(repo))
+    (derived,) = derived_tags([recorded])
+    old = derived.replace("deploy/mainnet/state@", "deploy/mainnet/before.state@")
+    git(repo, "tag", "-a", old, "-m", THE_TOOLS_WORDS)
+
+    assert replaced_tags(repo, [recorded]) == {old: derived}
+    assert gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)}) == {}
+
+
+def test_a_gone_tag_of_another_deploy_or_with_a_persons_words_is_not_replaced(repo):
+    # Three tags of state files that are gone. One is of another time on the derived tag's commit. One is of its
+    # time, with a person's words. One is of its time on another commit. None is the tool's tag of the deploy the
+    # record derives a tag for, so none is replaced.
+    recorded = replace(PAUSER, commit=head(repo))
+    (derived,) = derived_tags([recorded])
+    when = derived.partition("@")[2]
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
+    git(repo, "tag", "-a", f"deploy/mainnet/mine.state@{when}", "-m", "my own notes")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "another commit")
+    git(repo, "tag", "-a", f"deploy/mainnet/before.state@{when}", "-m", THE_TOOLS_WORDS)
+
+    assert replaced_tags(repo, [recorded]) == {}
+
+
+def test_a_gone_tag_is_not_replaced_where_two_derived_tags_share_its_time_and_commit(repo):
+    # Two state files name the contract, so the record derives two tags of one time on one commit. Which of them
+    # the old name stands for cannot be told, so it is not replaced, and is judged as the tag of a deployment that
+    # is gone.
+    recorded = replace(
+        PAUSER, commit=head(repo), stateFiles=["deployments/mainnet/state.json", "deployments/mainnet/second.json"]
+    )
+    when = next(iter(derived_tags([recorded]))).partition("@")[2]
+    old = f"deploy/mainnet/before.state@{when}"
+    git(repo, "tag", "-a", old, "-m", THE_TOOLS_WORDS)
+
+    assert replaced_tags(repo, [recorded]) == {}
+    assert list(gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)})) == [old]
 
 
 def test_a_gone_tag_waits_while_origin_cannot_be_asked(repo):

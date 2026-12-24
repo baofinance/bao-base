@@ -261,8 +261,9 @@ These are what the design rests on. Break one and baselines stop being trustwort
    the identity; the chain id is the chain (a name is a label anyone spells differently, and one
    manifest records `chainId: 0`). A recorded `deploymentTime` narrows the block search but is not
    required — the chain's timestamp is authoritative either way.
-2. **Never remove a manifest entry.** The contract stays on chain, so removing its entry orphans its
-   baseline. harbor dropped eleven live `Minter_v2` entries in one commit.
+2. **Remove a manifest entry only to take its contract off the record.** The record follows the manifests
+   in `deployments/`: the check fails on a baseline no manifest names, and `verify-audit --write` drops it.
+   The contract stays on chain. harbor dropped eleven live `Minter_v2` entries in one commit.
 3. **Do not reuse a contract name for a different artefact within one chain**, or the artefact cannot
    be located unambiguously. Redeployments of the same name at new addresses are fine — the address
    distinguishes them.
@@ -273,7 +274,8 @@ These are what the design rests on. Break one and baselines stop being trustwort
 
 1. **Fail on a baseline whose commit no remote has** — including one on a local branch, because CI is
    checking a record everyone will read.
-2. **Fail on an orphaned baseline** — a record whose manifest entry was removed.
+2. **Fail on a baseline no manifest names**, and on one that lists other manifests than name it — the
+   record differs from `deployments/` until `verify-audit --write` has run.
 3. **Fail on a recorded commit this repository no longer holds.**
 4. **Verify `deployed.json` is on the default branch.** A record living only on a feature branch is not
    the repository's record.
@@ -364,9 +366,12 @@ and going back needs each recorded baseline's gitlink closure to still resolve.
   file, so a generator cannot prefer one source over another. Deduping by signature is mechanical and
   sound; anything phrased as "prefer the interface" is unimplementable at that layer.
 - **Bytecode equality with immutables masked does not distinguish siblings.** See above.
-- **The manifest's `deploymentTime` is the deploy script's clock**, written after the broadcast: 2m55s
-  late for `BaoPauser_v1`, and shared across a whole batch of aggregators deployed at different moments.
-  It is used only as an upper bound; the chain's block timestamp is authoritative.
+- **The manifest's `deploymentTime` is the deploy script's time, not the block's.** A script forge runs
+  writes the `block.timestamp` it ran at, which is before the block that mines the deploy: up to 12h49m
+  before, in harbor's `harbor_v1.state.json`. A time taken from a computer's clock after the broadcast is
+  after it: 2m55s for `BaoPauser_v1`. One time is shared across a whole batch of aggregators deployed at
+  different moments. It only places the search for the creation block, which runs both ways from it; the
+  chain's block timestamp is authoritative.
 
 ## Testing the tool
 

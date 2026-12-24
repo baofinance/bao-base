@@ -85,17 +85,59 @@ them — even while still codeless — exactly as it references its own not-yet-
   through `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change. A contract a
   dependency deployed, such as bao-base's pauser, is proved by the dependency's own record (`deployed.json` in its
   checkout): its entry takes the facts from there, in this repository's paths, and the recovery does not look for
-  it. An implementation no record proves takes its source from Etherscan's verified source. A deployment is
-  retired by moving its state file, at its full path, under `deprecated/` (`deprecated/deployments/mainnet/
-  testEUR.state.json`): `verify-audit --write` then takes it off the record, dropping each contract only retired
-  files name. A deleted state file is not retired: its contracts stay on the record, reported as named by no
-  manifest. A tag named as the tool names one (`deploy/<chain>/<file>@<time>`), for a state file that `deployments/`
-  does not hold and the record names no contract of, is the tag of a deployment that is gone: the check fails on
-  it, `verify-audit --write` deletes it here with its label, and `verify-audit --push` deletes it on origin, in its
-  one push. The tool deletes it only where that loses nothing: every copy is the tool's own, lightweight or
-  annotated with the tool's last line, and origin holds its commit by a branch or by a tag that stays. Any other is
-  kept and listed, with the reason and the commands that delete it, and the run fails. A tag for such a state
-  file under any other name is a person's, and is left alone.
+  it. An implementation no record proves takes its source from Etherscan's verified source.
+
+### The record and the tags follow `deployments/`
+
+The record (`deployed.json`) holds the contracts the state files in `deployments/` name, and each lists the state
+files that name its address. The tool reads nothing under `deprecated/`, and no history of a state file from git.
+
+- **The check fails while the record and the state files differ.** It names each recorded contract no state file
+  names, and each that lists other state files than name it. `verify-audit --push` pushes nothing until they agree.
+- **`verify-audit --write` brings the record into step**, after it has completed the state files. It lists for each
+  contract the files that name it, and drops each contract none names, saying which. Each contract keeps the commit
+  that built it.
+- **A deployment leaves the record when its state file is deleted, or moved out of `deployments/`.** A contract
+  leaves it when its entry is removed from a state file. To bring one back, restore its entry in its state file and
+  in `deployed.json` from git, then run `verify-audit --write`, which makes its tag again.
+- **A state file renamed in its folder is a new file.** Its contracts list it, so the record derives a tag under its
+  name for each deploy, on the commit and with the time of the tag under the old name. `verify-audit --write` makes
+  that tag, gives its label the old one's words, and deletes the old tag and its label. `verify-audit --push` sends
+  the new tag and deletes the old one on origin in one push, so origin holds the commit throughout.
+- **Where a second state file names a recorded contract, each file has its tag on the commit.** The new tag needs
+  a label a person writes.
+- **A tag of a deployment that is gone is deleted.** It is named as the tool names one
+  (`deploy/<chain>/<file>@<time>`), for a state file that `deployments/` does not hold and the record names no
+  contract of, and the record derives no tag in its place. The check fails on it, `verify-audit --write` deletes it
+  here with its label, and `verify-audit --push` deletes it on origin, in its one push. The tool deletes it only
+  where that loses nothing: every copy is the tool's own, lightweight or annotated with the tool's last line, and
+  origin holds its commit by a branch or by a tag that stays. Any other is kept and listed, with the reason and the
+  commands that delete it, and the run fails. A tag for such a state file under any other name is a person's, and
+  is left alone.
+
+### A contract several deployments use
+
+A deployed contract is recorded once, by the repository whose build deployed it. A repository that uses it reads
+that record through the dependency it holds in `lib/`.
+
+| Kept | What it is | Where, for a contract several deployments use |
+| --- | --- | --- |
+| State file entry | the contracts one deployment's proxies use | every state file whose proxies use it, in any repository |
+| Record entry (`deployed.json`) | the proof of which commit built its code | once, in the repository whose build deployed it |
+| Tag | holds that commit on origin, under a name people read | one for each state file and commit, in the repository of the record entry |
+
+- A repository whose proxies run another's contract, as harbor's run bao-base's pauser, takes the proof from the
+  record in its checkout of that repository. It copies nothing into its own record and makes no tag. No file and no
+  check of it names a tag of the other repository, so a tag renamed or deleted there changes nothing here.
+- **The repository that built a contract cannot see the proxies of a repository that uses it.** It drops the
+  contract from its record when its own state files stop naming it. The repository that uses it learns when it next
+  moves its dependency: its check fails, since a contract its state file names has no proof. The repair is in the
+  repository that built it: restore the entry in its state file, and `verify-audit --write` records and tags again.
+  The commit is still on origin, since the tool deletes a tag only where origin holds its commit without it. So a
+  contract other repositories use stays named by a state file of the repository that built it, as bao-base's
+  `deployments/mainnet/state.json` names the pauser.
+- **A repository that uses a contract sees the other's record as its checkout holds it.** A contract just deployed
+  there is proved here once the dependency is at a commit that records it.
 
 ## Deploy-Run Lifecycle
 

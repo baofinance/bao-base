@@ -11,13 +11,14 @@ and none is left unchecked in between.
 baseline for every deployed contract that has none, proving each against the chain. That is minutes and
 needs an RPC, which is why it is a switch and not part of every run. It is ADDITIVE and never replaces
 an entry: delete `deployed.json` to rebuild the record from nothing, or delete one entry to correct it.
-The one thing it takes off the record is a retired state file: one moved, at its full path, under
-`deprecated/`, which retires its deployment. Each entry only retired files name is dropped, and the tags of
-that deployment are then derived no more. First it takes each older state file, a deploy's `state.json` with
-no salt prefix, into the one state file beside it, and retires it: each entry it named then names the file
-that took it, and keeps its commit. Then it makes, and corrects where they differ from what the record
-derives, the tag each recorded commit derives - on this computer only, where they and the record can be
-checked before anything is published.
+The record follows the state files in `deployments/`. An entry lists the state files that name its contract,
+so after a state file is renamed it lists the file under its new name, and the deploy's tags take that name.
+An entry no state file names is dropped: a deleted state file's, a moved one's, or one whose state file lost
+its contract. The tags of a state file that is gone are deleted where that loses nothing. `deprecated/` is
+not read. First it takes each older state file, a deploy's `state.json` with no salt prefix, into the one
+state file beside it, which then names its contracts: each entry lists that file, and keeps its commit. Then
+it makes, and corrects where they differ from what the record derives, the tag each recorded commit derives
+- on this computer only, where they and the record can be checked before anything is published.
 
 `--push` publishes the current branch and those tags: only from a clean checkout (`git status` lists
 nothing), and only the names the record derives. One atomic push carries the branch, every tag origin
@@ -781,10 +782,12 @@ def _check_baselines(found: Review) -> int:
     """The record check, which runs BESIDE the tag comparison rather than instead of it.
 
     Purely additive: no repository holds a record yet, so this is green everywhere on the day it lands
-    and cannot break a repo by existing. What it fails on is a baseline for a contract the manifests no
-    longer name - a deletion, which harbor did to eleven live `Minter_v2` implementations in one commit.
-    That STOPS the run, like a dependency disagreement: the tag comparison below is about source that a
-    deleted record can no longer be tied to anything.
+    and cannot break a repo by existing. What it fails on is a record that is not what the state files in
+    `deployments/` say. A baseline for a contract no state file names is a deletion, which harbor did to
+    eleven live `Minter_v2` implementations in one commit: the entry is put back, or `--write` drops the
+    baseline. A baseline that lists other state files than name its contract is one `--write` brings up to
+    date. Either STOPS the run, like a dependency disagreement: the tags are derived from the record, so
+    every finding about them would be about a record `--write` changes.
 
     It also fails on a baseline naming a commit NO REMOTE HAS, which is the stricter of the two
     thresholds `commit_reach` serves. A local run tolerates a commit on a local branch, because writing
@@ -793,31 +796,37 @@ def _check_baselines(found: Review) -> int:
     branch at all, or one this repository has lost, is worse and is reported as what it is.
     """
     failures = 0
-    if found.orphaned:
+    if found.unnamed:
         failures = 1
         LOGGER.error(
             "\n".join(
                 [
-                    f"{len(found.orphaned)} recorded contract(s) are named by no manifest — a deployment record was"
-                    " removed, and the contract is still on chain:",
-                    *(f"  {baseline.chain} {baseline.address} {baseline.contractType}" for baseline in found.orphaned),
+                    f"{len(found.unnamed)} recorded contract(s) are named by no state file in deployments/:",
+                    *(
+                        f"  {baseline.chain} {baseline.address} {baseline.contractType}: recorded for"
+                        f" {', '.join(baseline.stateFiles)}"
+                        for baseline in found.unnamed
+                    ),
+                    "run `yarn verify-audit --write`: it drops each from the record. A tag the record then derives"
+                    " no more is deleted by that run, or listed with the commands that delete it.",
+                    "To keep one, put its entry back in its state file",
                 ]
             )
         )
 
-    if found.retiring:
+    if found.moved:
         failures = 1
-        # A state file moved under deprecated/ retires its deployment; `--write` takes it off the record.
         LOGGER.error(
             "\n".join(
                 [
-                    f"{len(found.retiring)} recorded contract(s) name a retired state file, which the record still"
-                    " lists:",
+                    f"{len(found.moved)} recorded contract(s) are named by other state files than the record lists:",
                     *(
-                        f"  {baseline.chain} {baseline.address} {baseline.contractType}: {', '.join(retired)}"
-                        for baseline, retired in found.retiring
+                        f"  {baseline.chain} {baseline.address} {baseline.contractType}: the record lists"
+                        f" {', '.join(baseline.stateFiles)}; named by {', '.join(files)}"
+                        for baseline, files in found.moved
                     ),
-                    "run `yarn verify-audit --write`, which takes them off the record",
+                    "run `yarn verify-audit --write`: it lists for each the state files that name it, and the tags"
+                    " follow",
                 ]
             )
         )
@@ -1001,8 +1010,8 @@ def _run(args: list[str]) -> int:
         # deployed.json and run this: every contract is then missing, so every one is derived again.
         # A single WRONG entry is corrected the same way, by deleting that entry first, because an
         # overwrite is the one edit a record of what is already deployed should never make silently.
-        # The one removal it makes is of a retired state file: moved under deprecated/ at its full path,
-        # a deliberate act, where a deleted state file stays an orphan the check reports.
+        # The one removal it makes is of an entry no state file in deployments/ names, which the check
+        # reports until then: the record follows the state files.
         #
         # Then the TAGS, over the whole record: each one the record derives is made, or corrected when it
         # is not what the record derives - on this computer only, where they can be checked.

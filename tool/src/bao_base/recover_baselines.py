@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -40,7 +40,6 @@ from bao_base.deployment_baselines import (
     UnreadableRecord,
     add,
     add_labels,
-    also_naming,
     commit_reach,
     delete_replaced_tags,
     derived_tags,
@@ -55,19 +54,18 @@ from bao_base.deployment_baselines import (
     old_names,
     origin_heads,
     origin_tags,
+    out_of_step,
     push_to_origin,
     read_baselines,
     read_labels,
     remove_labels,
     replaced_labels,
     replaced_tags,
-    retired_state_files,
     review,
     stale_tags,
-    without_retired,
     write_baselines,
 )
-from bao_base.deployment_records import Entry, Problem
+from bao_base.deployment_records import Entry, Problem, read_records
 from bao_base.deployment_recovery import (
     all_commits,
     artefact_for,
@@ -191,8 +189,9 @@ def _deployment(address: str, chain: str, claimed: str) -> tuple[tuple[int, str]
     """The block the contract was created in and that block's UTC timestamp, or None.
 
     `claimed` - the manifest's `deploymentTime` - only ESTIMATES where to look, because it is the
-    deploy SCRIPT's clock: written after the broadcast, so usually just after the transaction - 2m55s
-    after, for BaoPauser - and shared across a whole batch of aggregators deployed at different
+    deploy SCRIPT's time. A script forge runs writes the `block.timestamp` it ran at, which is before the
+    block that mines the deploy. A time taken from a computer's clock after the broadcast is after it -
+    2m55s after, for BaoPauser. One time is shared across a whole batch of aggregators deployed at different
     moments. Two mainnet aggregators record a time whose block holds no code at all, so the search
     runs both ways from the estimate, and the head of the chain bounds the half that runs forward.
 
@@ -672,24 +671,25 @@ def _problem_rows(problems: list[Problem]) -> list[tuple[str, str, str, str]]:
 def _listings(account: list[Problem], found: Review, searched: str = "") -> None:
     """Everything this run leaves unsettled: the contracts with no baseline, and what the record raises.
 
-    An orphan IS recorded, so it does not belong among the contracts with no baseline - it is its own
-    listing, as is a disagreement between manifests, which can be about an address that already has a
-    baseline. `verify-audit` names both; this run counted them, and it is the same data either way.
+    A baseline no state file names IS recorded, so it does not belong among the contracts with no baseline
+    - it is its own listing, as is a disagreement between manifests, which can be about an address that
+    already has a baseline. `verify-audit` names both; this run counted them, and it is the same data
+    either way. A run that writes has dropped each such baseline before its review, and lists none.
 
     Called on the early exit as well, because a repository whose keyable contracts all have baselines
     returns before the search - and that is the state a finished one sits in permanently."""
     _listing("not recorded", _problem_rows(account), searched)
     _listing("described by two manifests that disagree", _problem_rows(found.conflicts))
     _listing(
-        "recorded but no manifest claims them any more",
+        "recorded but no state file names them",
         [
             (
                 key(baseline.chainId, baseline.address),
                 baseline.contractType,
                 baseline.source,
-                f"recorded at {baseline.commit[:10]}, and no manifest describes this address",
+                f"recorded at {baseline.commit[:10]}, and no state file holds this address",
             )
-            for baseline in found.orphaned
+            for baseline in found.unnamed
         ],
     )
 
@@ -1045,9 +1045,8 @@ def recover(
                         address=address,
                         contractType=entry.name,
                         source=source,
-                        # EVERY manifest describing it, in the order met - the merge already gathered
-                        # them so a conflict row could name them all, and this is the same fact kept.
-                        stateFiles=list(entry.manifests or (entry.manifest,)),
+                        # Every state file that names it, in the order read: what `--write` keeps this list at.
+                        stateFiles=list(found.naming[entry_key]),
                         commit=built_at,
                         commitTimestamp=made or "",
                         deployBlock=wants.block,
@@ -1198,7 +1197,8 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
     label is in error is neither made nor corrected, since it would only be wrong.
 
     A deployment tag the record does not derive (`stale_tags`) is deleted here when the tool replaces this
-    clone's copy (`delete_replaced_tags`); `--push` deletes it on origin. Any other is judged by what origin
+    clone's copy (`delete_replaced_tags`); `--push` deletes it on origin. The tag of a renamed state file is
+    one: the record derives its deploy's tag under the file's new name. Any other is judged by what origin
     holds, so origin is asked for its tags and branches then, and only then (`old_names`). One of a state file
     that is gone, which the tool deletes, is deleted here with its label, and `--push` deletes it on origin. The
     rest are reported and left, each with the commands that delete it. When origin cannot be asked, no such tag
@@ -1248,10 +1248,10 @@ def _tag_step(root: Path, baselines: Iterable[Baseline]) -> str:
         missing = [tag for tag in derived if tag not in labels]
         carried: dict[str, str] = {}
         if missing:
-            added = add_labels(root, missing, labels, derived)
+            added = add_labels(root, missing, labels, derived, replaced)
             carried = {tag: text for tag, text in added.items() if text}
             labels = {**labels, **added}
-        dropped = remove_labels(root, replaced_labels(root, labels, derived))
+        dropped = remove_labels(root, replaced_labels(root, labels, derived, replaced))
         labels = {entry: text for entry, text in labels.items() if entry not in dropped}
         errors = label_errors(labels, derived)
         in_error = {tag for tag, _ in errors}
@@ -1376,6 +1376,27 @@ def publish(root: Path) -> int:
         for entry in found.unrecovered:
             LOGGER.info(f"  {key(*identity_of(entry))}  {entry.name}")
         LOGGER.info("Run yarn verify-audit --write to record them, commit, then run yarn verify-audit --push again.")
+        return 1
+    # The tags are derived from the record, so one that is not what the state files say derives the tags of a
+    # deployment that is gone, or of a state file under its earlier name.
+    if found.unnamed:
+        LOGGER.info(
+            f"{len(found.unnamed)} recorded contract(s) are named by no state file in deployments/, so no tag was pushed:"
+        )
+        for baseline in found.unnamed:
+            LOGGER.info(f"  {key(baseline.chainId, baseline.address)}  {baseline.contractType}")
+    if found.moved:
+        LOGGER.info(
+            f"{len(found.moved)} recorded contract(s) are named by other state files than the record lists, so no tag"
+            " was pushed:"
+        )
+        for baseline, _ in found.moved:
+            LOGGER.info(f"  {key(baseline.chainId, baseline.address)}  {baseline.contractType}")
+    if found.unnamed or found.moved:
+        LOGGER.info(
+            "Run yarn verify-audit --write, which brings the record into step with the state files, commit, then"
+            " run yarn verify-audit --push again."
+        )
         return 1
     recorded = [*found.recorded, *found.orphaned]
     with _stage("tags", "push the tags"):
@@ -1565,28 +1586,48 @@ def run(
     try:
         state_problems: list[str] = []
         if write and not regenerate:
-            # An older state file, a deploy's `state.json` with no salt prefix, is taken into the state file beside it
-            # and retired. The record's entries it named then name the file that took it too, so the retirement below
-            # keeps them, each with the commit that built it.
+            # An older state file, a deploy's `state.json` with no salt prefix, is taken into the state file beside it,
+            # which then names its contracts.
             with _stage("older state files", "take each older state file into the state file beside it"):
-                taken, state_problems = take_older_state_files(root)
+                _, state_problems = take_older_state_files(root)
             for problem in state_problems:
                 LOGGER.info(f"  {problem}")
-            # A state file moved under deprecated/ at its full path retires its deployment: the record keeps only what
-            # live state files name, so the retired file's tags are derived no more. First, so nothing after reads it.
-            recorded_now = also_naming(read_baselines(root), taken)
-            retired = retired_state_files(root, recorded_now.values())
-            if retired:
-                kept = without_retired(recorded_now, retired)
-                write_baselines(root, kept)
-                LOGGER.info(
-                    f"retired {len(retired)} state file(s), {', '.join(sorted(retired))}: dropped"
-                    f" {len(recorded_now) - len(kept)} recorded contract(s) only they named",
-                )
             # Before the review, so a library a state file now records is one the recovery proves; and again after
             # it, for the links of each library it proved. Not before a regeneration, which never reads the existing
             # record.
             state_problems += _complete_state_files(root)
+            # The record follows the state files in deployments/ (`out_of_step`). Once they are complete, so an
+            # implementation a proxy runs has its entry, and its baseline stays. Before the review, so everything
+            # after reads the record as written. Each baseline keeps the commit that built it.
+            recorded_now = read_baselines(root)
+            unnamed, moved = out_of_step(recorded_now, read_records(root))
+            if unnamed or moved:
+                gone = {key(baseline.chainId, baseline.address) for baseline in unnamed}
+                listing = {
+                    key(baseline.chainId, baseline.address): replace(baseline, stateFiles=files)
+                    for baseline, files in moved
+                }
+                write_baselines(
+                    root, {k: listing.get(k, baseline) for k, baseline in recorded_now.items() if k not in gone}
+                )
+            if moved:
+                LOGGER.info(f"{len(moved)} recorded contract(s) now list the state files that name them:")
+                for baseline, files in moved:
+                    LOGGER.info(
+                        f"  {baseline.chain} {baseline.address} {baseline.contractType}:"
+                        f" {', '.join(baseline.stateFiles)} -> {', '.join(files)}"
+                    )
+            if unnamed:
+                LOGGER.info(f"dropped {len(unnamed)} recorded contract(s) that no state file in deployments/ names:")
+                for baseline in unnamed:
+                    LOGGER.info(
+                        f"  {baseline.chain} {baseline.address} {baseline.contractType}: recorded for"
+                        f" {', '.join(baseline.stateFiles)}, built from {baseline.commit[:10]}"
+                    )
+                LOGGER.info(
+                    f"  To bring one back, restore its entry in its state file and in {RECORD} from git, then run"
+                    " yarn verify-audit --write again"
+                )
         with _stage("review", "review the manifests and the record"):
             found = review(root, ignoring_the_record=regenerate)
         # A deployed contract is a chain AND an address: `0xA8643E35…` is `Aggregator_stETH_AAPL_arbitrum`
@@ -1650,8 +1691,8 @@ def run(
                 return 1
             LOGGER.info("nothing to recover")
             # Nothing to RECORD is not nothing to do: the tags are the other half of the repair, and this
-            # is the ending a converted repository reaches every time. Over the whole record, orphans too:
-            # an orphan's contract is still on chain, and a tag that is not correct is corrected.
+            # is the ending a converted repository reaches every time. Over the whole record, a baseline
+            # whose manifest entry cannot be identified included: its state file still names its contract.
             tags_left = _tag_step(root, [*found.recorded, *found.orphaned]) if write else ""
             _listings(list(found.unreadable), found)
             if found.unreadable:

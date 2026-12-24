@@ -64,11 +64,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bao_base import BAO_BASE
-from bao_base.deployment_baselines import DEPRECATED, Baseline, dependency_baselines, key
+from bao_base.deployment_baselines import Baseline, dependency_baselines, key
 from bao_base.deployment_records import _archived, _not_ignored
 from bao_base.forge_config import forge_config
 
 LOGGER = logging.getLogger(__name__)
+
+# Where an older state file goes once taken: under this folder at the repository's root, at its full path, as every
+# parked file does (`deprecated/deployments/mainnet/state.json`). Nothing reads a state file there.
+DEPRECATED = "deprecated"
 
 # The writer, in bao-base, wherever bao-base is checked out.
 WRITER = BAO_BASE / "script" / "deployment" / "StateFileUpdate.s.sol"

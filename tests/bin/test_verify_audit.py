@@ -1725,24 +1725,51 @@ def _recorded(fix, contract="Foo", addresses=(ADDRESS_AA,)):
     return head
 
 
-def test_the_check_names_the_entries_of_a_retired_state_file_and_the_repair(fix):
-    # A test deploy's state file moved under deprecated/ at its full path: until --write takes it off the record, the
-    # check names the contract it alone names, with the repair. It is not reported as named by no manifest.
+def test_the_check_names_the_baselines_no_state_file_names_and_the_repair(fix):
+    # A test deploy's state file is not in deployments/, though deprecated/ keeps a copy that names its contract.
+    # Until --write drops the contract from the record, the check names it, with the state file it is recorded for,
+    # what --write does, and how to keep it.
     import json
 
     head = _recorded(fix)
     record = json.loads(_record_of(head, (ADDRESS_AA, ADDRESS_BB)))
     record["baselines"][f"1/{ADDRESS_BB}"]["stateFiles"] = ["deployments/mainnet/test.json"]
     fix.write("deployed.json", json.dumps(record))
-    fix.write("deprecated/deployments/mainnet/test.json", "{}\n")
+    kept = {"contractSource": "src/Foo.sol", "contractType": "Foo", "deploymentTime": "2026-01-01T00:00:00Z"}
+    fix.write(
+        "deprecated/deployments/mainnet/test.json",
+        json.dumps({"network": "mainnet", "chainId": 1, "implementations": {ADDRESS_BB: kept}}),
+    )
 
     status, output = fix.verify_audit()
 
     assert status == 1, output
-    assert "1 recorded contract(s) name a retired state file" in output, output
+    assert "1 recorded contract(s) are named by no state file in deployments/" in output, output
     assert any(ADDRESS_BB in line and "deployments/mainnet/test.json" in line for line in output.splitlines()), output
-    assert "run `yarn verify-audit --write`, which takes them off the record" in output, output
-    assert "named by no manifest" not in output, output
+    assert not any(ADDRESS_AA in line for line in output.splitlines()), output
+    assert "run `yarn verify-audit --write`: it drops each from the record" in output, output
+    assert "To keep one, put its entry back in its state file" in output, output
+
+
+def test_the_check_names_a_baseline_recorded_for_other_state_files_than_name_it(fix):
+    # The record lists a state file for a contract that another state file names now, as after a rename. The check
+    # names the contract, the file the record lists, the file that names it, and the repair.
+    import json
+
+    head = _recorded(fix)
+    record = json.loads(_record_of(head, (ADDRESS_AA,)))
+    record["baselines"][f"1/{ADDRESS_AA}"]["stateFiles"] = ["deployments/mainnet/before.json"]
+    fix.write("deployed.json", json.dumps(record))
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert "1 recorded contract(s) are named by other state files than the record lists" in output, output
+    assert any(
+        ADDRESS_AA in line and "deployments/mainnet/before.json" in line and "deployments/mainnet/state.json" in line
+        for line in output.splitlines()
+    ), output
+    assert "run `yarn verify-audit --write`: it lists for each the state files that name it" in output, output
 
 
 def test_a_library_whose_commit_no_tag_holds_fails_naming_it(fix):

@@ -208,6 +208,35 @@ def test_deleting_a_manifest_entry_orphans_its_baseline(repo):
 
     assert [b.contractType for b in found.orphaned] == ["Foo"]
     assert found.recorded == []
+    assert found.unnamed == found.orphaned, "no state file holds its address, so `--write` drops it"
+
+
+def test_a_baseline_whose_entry_cannot_be_identified_is_still_named(repo):
+    # The entry gives a source path no remapping covers, so it cannot be identified and claims no baseline. Its
+    # state file still holds the address, so the baseline is not one `--write` drops, and names the file it did.
+    write_baselines(repo, add({}, baseline_for()))
+    unusable = {"contractSource": "elsewhere/Foo.sol", "contractType": "Foo"}
+    (repo / "deployments" / "mainnet" / "state.json").write_text(
+        json.dumps({"network": "mainnet", "chainId": 1, "implementations": {"0xAA": unusable}})
+    )
+
+    found = review(repo)
+
+    assert len(found.unreadable) == 1 and [b.contractType for b in found.orphaned] == ["Foo"]
+    assert found.unnamed == [] and found.moved == []
+
+
+def test_a_baseline_recorded_for_a_state_file_that_names_it_no_more_is_to_move(repo):
+    # The record lists a state file that is not there; the state file in deployments/ names the address. The
+    # baseline is still claimed, and is reported with the file that names it now.
+    recorded = replace(baseline_for(), stateFiles=["deployments/mainnet/before.json"])
+    write_baselines(repo, add({}, recorded))
+
+    found = review(repo)
+
+    assert found.recorded == [recorded] and found.unnamed == []
+    assert found.moved == [(recorded, ["deployments/mainnet/state.json"])]
+    assert found.naming == {key(1, "0xAA"): ["deployments/mainnet/state.json"]}
 
 
 def test_an_address_matches_however_either_side_spells_it(repo):
