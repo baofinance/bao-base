@@ -21,11 +21,20 @@ commit. Then
 it makes, and corrects where they differ from what the record derives, the tag each recorded commit derives
 - on this computer only, where they and the record can be checked before anything is published.
 
-The tags are the default branch's. Every branch shares them, and each branch has its own record, so a tag is
-made, corrected, deleted, pushed and judged only where origin's default branch is checked out and holds
-origin's tip of it. In any other checkout `--write` writes the record and the labels file, `--push` pushes the
-branch, and the check judges no tag: each says why. After the merge, on the default branch, `--write` and
-`--push` change the tags and no file.
+The deployment tags are the default branch's. Every branch shares them, and each branch has its own record, so
+a deployment tag is made, corrected, deleted, pushed and judged only where origin's default branch is checked
+out and holds origin's tip of it. In any other checkout `--write` writes the record and the labels file,
+`--push` pushes the branch, and the check judges no deployment tag: each says why. After the merge, on the
+default branch, `--write` and `--push` change the tags and no file.
+
+Until then a temporary tag, `deploy-pending/<commit>`, keeps each deployed commit on origin: a branch can be
+rewritten, squashed or deleted before its deployment tags are made. In a checkout that is not the default
+branch's, `--write` makes one on each deployed commit that no deployment tag of origin's is on, and `--push`
+sends it with the branch. The check there fails on a deployed commit that has no deployment tag on it and no
+temporary tag here. Once a deployment tag is on the commit, `--write` deletes the temporary tag here and
+`--push` deletes it on origin. A temporary tag of a deploy that was dropped before its deployment tag was made
+stays. The check lists each temporary tag held here, and `git push origin --delete <tag>` and `git tag -d
+<tag>` remove one.
 
 `--push` publishes the current branch and those tags: only from a clean checkout (`git status` lists
 nothing), and only the names the record derives. One atomic push carries the branch, every tag origin
@@ -103,16 +112,20 @@ from bao_base.checks import THEME
 from bao_base.deployment_baselines import (
     DEPLOY_TAGS,
     LABELS,
+    PENDING_TAGS,
     RECORD,
     OriginUnanswered,
     Review,
     Tag,
+    held_tags,
     off_default_branch,
     old_names,
     origin_heads,
     origin_tags,
+    pending_tags,
     read_baselines,
     review,
+    unkept_commits,
 )
 from bao_base.deployment_recovery import export_commit, install_toolchain
 from bao_base.recover_baselines import publish, pull, run
@@ -1027,12 +1040,14 @@ def _run(args: list[str]) -> int:
         #
         # Then the TAGS, over the whole record: each one the record derives is made, or corrected when it
         # is not what the record derives - on this computer only, where they can be checked. Only where
-        # origin's default branch is checked out: the tags are that branch's (`off_default_branch`).
+        # origin's default branch is checked out: the tags are that branch's (`off_default_branch`). In any
+        # other checkout a temporary tag (`PENDING_TAGS`) is made on each deployed commit that no deployment
+        # tag of origin's is on.
         #
         # `--push` publishes them with the current branch: only from a clean checkout, and only those
         # names. One atomic push carries the branch and the tags, so the branch never reaches a CI that
-        # lacks its tags. From any other branch it carries the branch alone. Here it changes what
-        # `git push -u` does: `origin/<branch>`, and the upstream of a branch that tracks nothing.
+        # lacks its tags. From any other branch it carries the branch and those temporary tags. Here it
+        # changes what `git push -u` does: `origin/<branch>`, and the upstream of a branch that tracks nothing.
         #
         # Given together they run in that order, each attempted whatever the one before did, exactly as
         # `--pull; --write; --push` would be.
@@ -1122,6 +1137,8 @@ def _run(args: list[str]) -> int:
         judging = bool(found.missing_tags or found.wrong_tags or found.stale_tags)
         origin: dict[str, Tag] = {}
         heads: dict[str, str] = {}
+        record = [*found.recorded, *found.orphaned]
+        temporary = pending_tags(held_tags(Path.cwd(), PENDING_TAGS))
         if judging:
             try:
                 waits = off_default_branch(Path.cwd())
@@ -1138,6 +1155,31 @@ def _run(args: list[str]) -> int:
                 if waits:
                     judging = False
                     LOGGER.info(f"{waits}, so the deployment tags are not judged here")
+                    # The deployment tag of a deploy recorded here is made on the default branch, after the
+                    # merge. Until then the deployed commit is kept by a tag on it: a deployment tag, or its
+                    # temporary tag. A branch alone does not keep it: a branch is rewritten, squashed and deleted.
+                    unkept = {
+                        commit: tags
+                        for commit, tags in unkept_commits(record, held_tags(Path.cwd())).items()
+                        if f"{PENDING_TAGS}{commit}" not in temporary
+                    }
+                    if unkept:
+                        gaps = 1
+                        LOGGER.error(
+                            "\n".join(
+                                [
+                                    f"{len(unkept)} recorded commit(s) have no tag here, neither a deployment tag nor"
+                                    " a temporary tag:",
+                                    *(
+                                        f"  {commit[:10]}: the commit of {', '.join(tags)}"
+                                        for commit, tags in unkept.items()
+                                    ),
+                                    "run `yarn verify-audit --pull --write`: it takes origin's deployment tags, and"
+                                    " makes a temporary tag on each commit none of them is on. Commit"
+                                    f" {RECORD} and {LABELS} where it changed them, then run `yarn verify-audit --push`",
+                                ]
+                            )
+                        )
 
         if judging and found.missing_tags:
             gaps = 1
@@ -1215,7 +1257,6 @@ def _run(args: list[str]) -> int:
             # A deployment tag under a name the record does not derive: GitHub would list its deploy twice, or
             # list a deployment that is gone. What deletes it depends on what origin holds.
             lines = [f"{len(found.stale_tags)} deployment tag(s) here have a name the record no longer derives:"]
-            record = [*found.recorded, *found.orphaned]
             here = Here(Path.cwd(), Path.cwd())
             old_here = [
                 old for old in old_names(Path.cwd(), record, origin, heads, here) if old.tag in found.stale_tags
@@ -1236,6 +1277,19 @@ def _run(args: list[str]) -> int:
                 lines.append(f"  {problem.entry.chain_id}/{problem.entry.address} {problem.reason}")
                 lines.append(f"    claimed by {', '.join(problem.entry.manifests or (problem.entry.manifest,))}")
             LOGGER.error("\n".join(lines))
+
+        # A temporary tag here can be of a deploy another branch records, or of one that was dropped before its
+        # deployment tag was made: this checkout cannot say which. So each is listed, and none is a failure.
+        if temporary:
+            LOGGER.info(
+                "\n".join(
+                    [
+                        f"{len(temporary)} temporary tag(s) are held here, each keeping a commit until a deployment"
+                        " tag is on it:",
+                        *(f"  {tag}" for tag in temporary),
+                    ]
+                )
+            )
 
         if gaps:
             return 1

@@ -36,6 +36,7 @@ from bao_base.deployment_baselines import (
     Made,
     OldName,
     OriginUnanswered,
+    Pending,
     PushStopped,
     Review,
     Tag,
@@ -68,6 +69,7 @@ from bao_base.deployment_baselines import (
     review,
     stale_tags,
     write_baselines,
+    write_pending_tags,
 )
 from bao_base.deployment_records import Entry, Problem, read_records
 from bao_base.deployment_recovery import (
@@ -1200,12 +1202,17 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]
     was never made here. The label of a deploy this run dropped from the record is removed: `earlier` names
     its tag, and the record derives none in its place.
 
-    The tags are the default branch's (`off_default_branch`). In any other checkout none is made, corrected or
-    deleted, and the run says why. Where origin cannot be asked, none is either, and the run fails.
+    The deployment tags are the default branch's (`off_default_branch`). In any other checkout none is made,
+    corrected or deleted, and the run says why. Where origin cannot be asked, none is either, and the run fails.
 
-    It makes and deletes tags from this clone alone: the record, the labels and the tags here. Taking origin's
-    tags is `--pull`'s, and publishing these is `--push`'s. A tag whose label is in error is neither made nor
-    corrected, since it would only be wrong.
+    In such a checkout a deployed commit that no deployment tag of origin's is on gets a temporary tag, which
+    keeps it until its deployment tag is made on the default branch. A temporary tag is deleted here once a
+    deployment tag is on its commit (`write_pending_tags`). Origin is asked for its tags for that, and where it
+    cannot be asked no temporary tag changes.
+
+    It makes and deletes deployment tags from this clone alone: the record, the labels and the tags here. Taking
+    origin's tags is `--pull`'s, and publishing these is `--push`'s. A tag whose label is in error is neither
+    made nor corrected, since it would only be wrong.
 
     A deployment tag the record does not derive (`stale_tags`) is deleted here when the tool replaces this
     clone's copy (`delete_replaced_tags`); `--push` deletes it on origin. The tag of a renamed state file is
@@ -1224,14 +1231,18 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]
         derived = derived_tags(recorded)
         replaced = replaced_tags(root, recorded)
         stale = [tag for tag in stale_tags(root, recorded) if tag not in replaced]
-        # Origin's answers come before any tag changes: whether the tags are this checkout's, then what origin
-        # holds of each stale tag the tool does not replace.
+        # Origin's answers come before any tag changes: whether the tags are this checkout's, then its tags. Where
+        # they are this checkout's, those say what origin holds of each stale tag the tool does not replace. Where
+        # they are not, those say which deployed commits a deployment tag keeps.
         waits = unanswered = ""
         found: list[OldName] = []
+        there: dict[str, Tag] = {}
         try:
             waits = off_default_branch(root)
+            if waits or stale:
+                there = origin_tags(root)
             if stale and not waits:
-                asked = old_names(root, recorded, origin_tags(root), origin_heads(root), Here(root, root))
+                asked = old_names(root, recorded, there, origin_heads(root), Here(root, root))
                 found = [old for old in asked if old.tag in stale]
         except OriginUnanswered as refusal:
             unanswered = str(refusal)
@@ -1266,11 +1277,15 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]
         errors = label_errors(labels, derived)
         in_error = {tag for tag, _ in errors}
         sound = {tag: str(labels[tag]) for tag in derived if tag not in in_error}
-        made, deleted = Made([], [], []), Deleted([], [])
+        made, deleted, pending = Made([], [], []), Deleted([], []), Pending([], [], [])
         if ours:
             made = make_tags(root, recorded, sound)
             unmade = {tag for tag, _ in made.unmade}
             deleted = delete_replaced_tags(root, recorded, {tag for tag in sound if tag not in unmade})
+        # The deployment tags that say which commits are kept: this clone's where the tags are its own, as
+        # `--push` makes them origin's, and origin's elsewhere.
+        if not unanswered:
+            pending = write_pending_tags(root, recorded, held_tags(root) if ours else there, making=not ours)
 
     if carried:
         LOGGER.info(f"{len(carried)} renamed tag(s) labelled with the words of their entry under an earlier name:")
@@ -1328,6 +1343,21 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]
         LOGGER.info(f"  {unanswered}")
     if waits:
         LOGGER.info(f"{waits}, so no deployment tag was made or deleted here")
+    if pending.made:
+        LOGGER.info(
+            f"created {len(pending.made)} temporary tag(s), each keeping a deployed commit until its deployment tag"
+            " is made:"
+        )
+        for tag, standing_for in pending.made:
+            LOGGER.info(f"  {tag}: the commit of {', '.join(standing_for)}")
+    if pending.unmade:
+        LOGGER.info(f"{len(pending.unmade)} temporary tag(s) could not be made:")
+        for tag, why in pending.unmade:
+            LOGGER.info(f"  {tag}: {why}")
+    if pending.deleted:
+        LOGGER.info(f"deleted {len(pending.deleted)} temporary tag(s) here, each on a commit a deployment tag keeps:")
+        for tag in pending.deleted:
+            LOGGER.info(f"  {tag}")
     still_held = [old.tag for old in left_here] + deleted.kept
     # What is left is the developer's: check, commit, publish. `--write` cannot know what origin holds, so
     # it names `--push` whenever it changed a file or a tag, and leaves the branch to it: `--push` sends the
@@ -1337,7 +1367,11 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]
         files = " and ".join(changed)
         checking = f"the tags and {files}" if ours else files
         LOGGER.info(f"next: check {checking}, commit {files}, then run yarn verify-audit --push")
-    elif not errors and not still_held and (made.created or made.corrected or deleted.deleted or gone):
+    elif (
+        not errors
+        and not still_held
+        and (made.created or made.corrected or deleted.deleted or gone or pending.made or pending.deleted)
+    ):
         LOGGER.info("next: check the tags, then run yarn verify-audit --push")
     left = [f"{len(still_held)} {held_stale}"] if still_held else []
     left += ["origin could not be asked"] if unanswered else []
@@ -1348,6 +1382,7 @@ def _tag_step(root: Path, baselines: Iterable[Baseline], earlier: dict[str, str]
             (sum(tag in derived for tag, _ in errors), "tag(s) the record derives have no usable label"),
             (sum(tag not in derived for tag, _ in errors), f"label(s) in {LABELS} name no tag the record derives"),
             (len(made.unmade), "tag(s) the record derives could not be made"),
+            (len(pending.unmade), "temporary tag(s) could not be made"),
         )
         if count
     ]
@@ -1361,8 +1396,11 @@ def publish(root: Path) -> int:
     now is, and the upstream of a branch that tracks nothing. The record is read as it stands, and no contract
     is searched for.
 
-    The tags are the default branch's (`off_default_branch`). From any other checkout the branch alone is
-    pushed: no tag is judged, sent or deleted, and the run says why.
+    The deployment tags are the default branch's (`off_default_branch`). From any other checkout none is judged,
+    sent or deleted, and the run says why. The branch goes with the temporary tag of each deployed commit that
+    no deployment tag of origin's is on, which keeps the commit on origin. A temporary tag made by `--write` is
+    sent; one that is not here stops the push. From every checkout, a temporary tag on origin is deleted there
+    once a deployment tag is on its commit.
 
     Only from a clean checkout: `git status` lists nothing. The push sends commits, so a change no commit
     holds - staged, not staged, a new file, a submodule moved or changed inside - would be left behind
@@ -1552,6 +1590,19 @@ def publish(root: Path) -> int:
         LOGGER.info(f"deleted {len(sent.gone)} tag(s) on origin that the record no longer derives:")
         for tag, why in sent.gone:
             LOGGER.info(f"  {tag}: {why}.")
+    if sent.pending_pushed:
+        LOGGER.info(
+            f"pushed {len(sent.pending_pushed)} temporary tag(s) to origin, each keeping a deployed commit until its"
+            " deployment tag is made:"
+        )
+        for tag in sent.pending_pushed:
+            LOGGER.info(f"  {tag}")
+    if sent.pending_deleted:
+        LOGGER.info(
+            f"deleted {len(sent.pending_deleted)} temporary tag(s) on origin, each on a commit a deployment tag keeps:"
+        )
+        for tag in sent.pending_deleted:
+            LOGGER.info(f"  {tag}")
     left = ["origin holds what this clone has not taken"] if sent.to_pull else []
     left += [
         f"{count} {what}"
@@ -1566,7 +1617,16 @@ def publish(root: Path) -> int:
     if left:
         LOGGER.info(_failing(left))
         return 1
-    if not (sent.branch_moved or sent.upstream_set or sent.pushed or sent.replaced or sent.deleted or sent.gone):
+    if not (
+        sent.branch_moved
+        or sent.upstream_set
+        or sent.pushed
+        or sent.replaced
+        or sent.deleted
+        or sent.gone
+        or sent.pending_pushed
+        or sent.pending_deleted
+    ):
         there = branch if waits else f"{branch} and every tag the record derives,"
         LOGGER.info(f"nothing to push: origin holds {there} as this clone does")
     return 0

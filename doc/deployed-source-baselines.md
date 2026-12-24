@@ -164,8 +164,9 @@ list, and if they all vanished tomorrow nothing would be lost but the view.
 
 **The record that says what the tags are is the default branch's.** Every branch shares the tags, and each
 branch has its own record. A branch's record can be behind the default branch's, ahead of it, or both. So a
-tag is made, corrected, deleted, pushed and judged only where origin's default branch is checked out and
-holds origin's tip of it ("The tags are the default branch's", below).
+deployment tag is made, corrected, deleted, pushed and judged only where origin's default branch is checked
+out and holds origin's tip of it. Until a deploy recorded on another branch has its deployment tag, a
+temporary tag on the deployed commit is the pin ("The tags are the default branch's", below).
 
 **Old dependency versions must stay fetchable.** Moving forward freely depends on being able to go
 back, and going back needs each recorded baseline's gitlink closure to still resolve.
@@ -182,10 +183,11 @@ do, and given together they run in this order:
   replaces the one held here, and origin's branches are fetched.
 - `lib/bao-base/run verify-audit --write` — **the fix**, run when the check fails, the way `fmt` answers
   `fmt --check`. The record to this clone: it records, writes the labels file and tags locally, and never
-  pushes. It makes, corrects and deletes tags only on the default branch.
+  pushes. It makes, corrects and deletes deployment tags only on the default branch. On any other branch it
+  makes a temporary tag on each deployed commit that no deployment tag of origin's is on.
 - `lib/bao-base/run verify-audit --push` — this clone to origin: it publishes the current branch and the
   tags the record derives, only from a clean checkout (`git status` lists nothing), in one atomic push.
-  From a branch other than the default one it publishes the branch alone.
+  From a branch other than the default one it publishes the branch and those temporary tags.
   Origin takes all of it or none, so the branch never reaches a CI that lacks its tags. Anything that
   stops one of them stops all of them, and is named. Here it changes what `git push -u` changes: the
   `origin/<branch>` the push moves, and the upstream of a branch that tracks nothing, so an editor no longer
@@ -213,31 +215,51 @@ do, and given together they run in this order:
    one atomic push.
 
 These are the steps on the default branch. On any other branch the same steps write and push the record, the
-label and the branch, and the tag is made after the merge, as the next section gives.
+label, the branch and a temporary tag on the deployed commit. The deployment tag is made after the merge, as
+the next section gives.
 
 ### The tags are the default branch's
 
-Every branch shares the tags, and each branch has its own record. The record that says what the tags are is
-the one at the tip of origin's default branch: `main`, in most repositories. The tool asks origin which
-branch that is.
+Every branch shares the tags, and each branch has its own record. The record that says what the deployment
+tags are is the one at the tip of origin's default branch: `main`, in most repositories. The tool asks origin
+which branch that is.
 
-- **On the default branch, holding origin's tip of it,** `--write` makes, corrects and deletes tags, `--push`
-  sends them and deletes them on origin, and the check fails on a tag that is not what the record derives.
-- **In any other checkout no tag is made, changed, pushed or judged**, and each command says why. That is
-  another branch, a default branch that does not contain origin's, and a commit on no branch, which is how CI
-  checks out a pull request. `--write` still writes the record and the labels file, `--push` still pushes the
-  branch, and the check still checks everything but the tags. So a branch whose record is older than the
-  default branch's deletes no tag of a newer deploy, and a deploy that never reaches the default branch gets
-  no tag.
-- **A deploy recorded on a branch gets its tag after the merge.** The pull request carries the record and the
-  label. Once it is merged, the check on the default branch fails on the tag that is not there, in CI too. On
-  the default branch, with origin's commits pulled: `lib/bao-base/run verify-audit --pull --write`, then
-  `lib/bao-base/run verify-audit --push`. They change no file, so there is nothing to commit and no second
-  pull request. Then re-run the CI run that failed. The same two commands delete the tag of a deploy the
-  merged branch dropped from the record.
-- **Until its tag is made, a branch is what keeps a deployed commit on origin.** A merge commit carries the
-  commit to the default branch. A squash or a rebase does not, so there the branch stays until the tag is on
-  origin.
+- **On the default branch, holding origin's tip of it,** `--write` makes, corrects and deletes deployment
+  tags, `--push` sends them and deletes them on origin, and the check fails on a deployment tag that is not
+  what the record derives.
+- **In any other checkout no deployment tag is made, changed, pushed or judged**, and each command says why.
+  That is another branch, a default branch that does not contain origin's, and a commit on no branch, which
+  is how CI checks out a pull request. `--write` still writes the record and the labels file, `--push` still
+  pushes the branch, and the check still checks everything but the deployment tags. So a branch whose record
+  is older than the default branch's deletes no tag of a newer deploy, and a deploy that never reaches the
+  default branch gets no deployment tag.
+- **Until its deployment tag is made, a temporary tag keeps a deployed commit on origin.** It is named
+  `deploy-pending/<commit>`, and is on that commit. A branch does not keep the commit: a squash or a rebase
+  leaves it off the default branch, and the branch can be deleted with the merge. In a checkout that is not
+  the default branch's, `--write` makes the temporary tag of each deployed commit that no deployment tag of
+  origin's is on, and `--push` sends it with the branch, in the one push. A deploy from a commit the default
+  branch already holds gets one too: the rule is the one fact, that no deployment tag is on the commit.
+- **The check off the default branch fails on a deployed commit no tag keeps**: one with no deployment tag on
+  it, and no temporary tag here. That is what CI's run for a pull request finds when the branch was pushed
+  with `git push`, which does not send the temporary tag. `lib/bao-base/run verify-audit --pull --write`, then
+  `lib/bao-base/run verify-audit --push`, on the branch, put it right.
+- **A deploy recorded on a branch gets its deployment tag after the merge.** The pull request carries the
+  record and the label. Once it is merged, the check on the default branch fails on the tag that is not
+  there, in CI too. On the default branch, with origin's commits pulled:
+  `lib/bao-base/run verify-audit --pull --write`, then `lib/bao-base/run verify-audit --push`. They change no
+  file, so there is nothing to commit and no second pull request. Then re-run the CI run that failed. The
+  same two commands delete the tag of a deploy the merged branch dropped from the record.
+- **A temporary tag is deleted once a deployment tag is on its commit.** `--push` deletes it on origin, in
+  the push that sends the deployment tag. `--write` deletes it here, once a deployment tag is on the commit
+  both here and on origin. Both do so from any branch, so a clone that still holds one drops it at its next
+  `--pull --write`.
+- **A temporary tag of a deploy that was dropped stays.** A deploy recorded on a branch and then taken off the
+  record, or on a branch that is never merged, gets no deployment tag, so nothing deletes its temporary tag.
+  The tool cannot tell it from the tag of a deploy another branch still records. The check lists each
+  temporary tag held here. To remove one: `git push origin --delete deploy-pending/<commit>`, then
+  `git tag -d deploy-pending/<commit>`.
+- **A deploy is recorded from a clone whose origin is the repository.** From a fork, `--push` sends the
+  temporary tag to the fork, and the check on the pull request fails on the commit no tag keeps.
 - **Where origin cannot be asked,** `--write` changes no tag and fails, and the check fails where a tag is
   not what the record derives: neither can tell whether the tags are this checkout's.
 
@@ -322,12 +344,14 @@ These are what the design rests on. Break one and baselines stop being trustwort
 5. **Re-verify that each recorded commit still builds the recorded bytecode.** This is the check that
    makes the record enforceable rather than asserted, and the one that would have caught both defects
    found while building it. Expensive; sample or run on change if a full pass is too slow.
-6. **Do not delete tags** (see below), and enable tag protection on the pattern the record generates.
+6. **Do not delete tags** (see below), and enable tag protection on the pattern the record generates. Leave
+   `deploy-pending/*` unprotected: those are the temporary tags, which the tool makes and deletes.
 7. **Report unrecovered contracts, never fail on them.** Every repository starts with all of them, and a
    check that is red for the length of a migration is one people learn to skip.
-8. **Judge the tags on the default branch alone.** The run for a pull request, and the run for any other
-   branch, check the record and judge no tag. The run for the default branch fails until the tags are what
-   its record derives ("The tags are the default branch's", above).
+8. **Judge the deployment tags on the default branch alone.** The run for a pull request, and the run for any
+   other branch, check the record and judge no deployment tag. They fail on a deployed commit that has no
+   deployment tag on it and no temporary tag, so the checkout must hold origin's tags. The run for the default
+   branch fails until the tags are what its record derives ("The tags are the default branch's", above).
 
 ### On the repository
 

@@ -23,6 +23,7 @@ from bao_base.deployment_baselines import (
     Conflict,
     Gone,
     OriginUnanswered,
+    Pending,
     Tag,
     UnknownSchema,
     add,
@@ -30,6 +31,7 @@ from bao_base.deployment_baselines import (
     commit_reach,
     derived_tags,
     gone_tags,
+    held_tags,
     identity_of,
     key,
     label_error_lines,
@@ -40,12 +42,15 @@ from bao_base.deployment_baselines import (
     origin_heads,
     origin_tags,
     out_of_step,
+    pending_tags,
     push_to_origin,
     read_baselines,
     remove_labels,
     replaced_tags,
     stale_tags,
+    unkept_commits,
     write_baselines,
+    write_pending_tags,
 )
 from bao_base.deployment_records import Entry
 from bao_base.deployment_recovery import GitFailed
@@ -1201,23 +1206,232 @@ def test_off_the_default_branch_cannot_be_said_when_origin_cannot_be_asked(repo,
         off_default_branch(repo)
 
 
-def test_push_to_origin_off_the_default_branch_pushes_the_branch_and_no_tag(repo, tmp_path):
-    # `feature` records a deploy from its own commit and holds the tag its record derives. Origin holds the tool's
-    # tag of a deploy this record does not hold. Pushed without the tags, as from a branch that is not the default
-    # one, the branch reaches origin, the derived tag is not sent, and origin's tag is not deleted.
+# ── a temporary tag keeps a deployed commit until a deployment tag is on it ──────────────────────────
+#
+# The deployment tags are made on the default branch, so a deploy recorded on another branch has none until that
+# branch is merged. A branch moves, is squashed and is deleted, so until then a temporary tag keeps the deployed
+# commit: `deploy-pending/<commit>`, lightweight, on the commit its name gives. A recorded commit is kept when a
+# deployment tag is on it, and then needs no temporary one.
+
+SECOND_TAG = "deploy/mainnet/state@2026-04-01T00-00-00Z"
+
+
+def temporary(commit: str) -> str:
+    """The name of the temporary tag that keeps `commit`."""
+    return f"deploy-pending/{commit}"
+
+
+def test_a_temporary_tag_is_named_by_the_commit_it_is_on(repo):
+    # A temporary tag is a tag under the prefix that is named by the commit it is on, lightweight or annotated. One
+    # on another commit than its name gives, or with any other name, is a person's.
+    first = head(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "another commit")
+    second = head(repo)
+    git(repo, "tag", temporary(first), first)
+    git(repo, "tag", "-a", temporary(second), "-m", "words", second)
+    git(repo, "tag", temporary("0" * 40), second)
+    git(repo, "tag", "deploy-pending/review", second)
+
+    held = held_tags(repo, "deploy-pending/")
+
+    assert set(held) == {temporary(first), temporary(second), temporary("0" * 40), "deploy-pending/review"}
+    assert pending_tags(held) == {temporary(first): first, temporary(second): second}
+
+
+def test_a_recorded_commit_is_kept_by_a_deployment_tag_on_it_and_by_no_other_tag():
+    # A commit the record derives a tag on is kept by any deployment tag on it, here a release's. A tag of
+    # another kind on it keeps nothing, and neither does a deployment tag on another commit. A commit that is not
+    # kept comes with each tag the record derives on it: two, where two state files name the contract.
+    on_it, elsewhere = Tag(PAUSER.commit, PAUSER.commit), Tag("c" * 40, "c" * 40)
+    twice = replace(PAUSER, stateFiles=[STATE_FILE, "deployments/mainnet/second.json"])
+    second_files_tag = PAUSER_TAG.replace("/state@", "/second@")
+
+    assert unkept_commits([PAUSER], {"deploy/harbor-1.0": on_it}) == {}
+    assert unkept_commits([PAUSER], {"v1.0": on_it, "deploy/harbor-1.0": elsewhere}) == {PAUSER.commit: [PAUSER_TAG]}
+    assert unkept_commits([PAUSER], {}) == {PAUSER.commit: [PAUSER_TAG]}
+    assert unkept_commits([twice], {}) == {PAUSER.commit: [second_files_tag, PAUSER_TAG]}
+    assert unkept_commits([], {}) == {}
+
+
+def test_a_temporary_tag_is_made_on_each_unkept_commit_and_a_second_run_makes_none(repo):
+    # Two deploys from two commits, and origin holds a deployment tag on neither. Each commit gets its temporary
+    # tag, lightweight, named with the tag the record derives on the commit. A second run has none to make.
+    first = replace(PAUSER, commit=head(repo))
+    git(repo, "commit", "-q", "--allow-empty", "-m", "the second deploy's source")
+    second = replace(PAUSER, address="0x" + "bb" * 20, commit=head(repo), deployTimestamp="2026-04-01T00:00:00Z")
+
+    done = write_pending_tags(repo, [first, second], {}, making=True)
+
+    assert done == Pending(
+        [(temporary(first.commit), [PAUSER_TAG]), (temporary(second.commit), [SECOND_TAG])], [], []
+    ), done
+    assert named(repo, temporary(first.commit)) == (first.commit, "commit")
+    assert named(repo, temporary(second.commit)) == (second.commit, "commit")
+    assert write_pending_tags(repo, [first, second], {}, making=True) == Pending([], [], [])
+
+
+def test_a_temporary_tag_is_made_lightweight_in_a_clone_set_to_sign_every_tag(repo):
+    # git set to sign every tag (`tag.gpgSign`) wants a message for each tag it makes. The temporary tag is made
+    # lightweight all the same: it has no message to sign.
+    commit = head(repo)
+    git(repo, "config", "tag.gpgSign", "true")
+
+    done = write_pending_tags(repo, [replace(PAUSER, commit=commit)], {}, making=True)
+
+    assert done == Pending([(temporary(commit), [PAUSER_TAG])], [], []), done
+    assert named(repo, temporary(commit)) == (commit, "commit")
+
+
+def test_a_temporary_tag_is_deleted_once_a_deployment_tag_here_and_there_is_on_its_commit(repo):
+    # The temporary tag stays while a deployment tag is on its commit only on origin, or only here: this clone
+    # has not taken the first, and origin does not hold the second. With one in both places it is deleted.
+    commit = head(repo)
+    recorded = replace(PAUSER, commit=commit)
+    git(repo, "tag", temporary(commit))
+    there = {"deploy/harbor-1.0": Tag(commit, commit)}
+
+    assert write_pending_tags(repo, [recorded], there, making=True) == Pending([], [], [])
+    git(repo, "tag", "deploy/harbor-1.0")
+    assert write_pending_tags(repo, [recorded], {}, making=True) == Pending([], [], [])
+    assert temporary(commit) in held_tags(repo, "deploy-pending/")
+
+    assert write_pending_tags(repo, [recorded], there, making=True) == Pending([], [temporary(commit)], [])
+    assert held_tags(repo, "deploy-pending/") == {}
+
+
+def test_a_tag_under_the_temporary_prefix_that_is_not_the_tools_is_left(repo):
+    # Two tags under the temporary prefix that are a person's: one named for another commit than it is on, and one
+    # named for no commit. A deployment tag is on their commit, here and on origin, and the tool still leaves both.
+    first = head(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "another commit")
+    commit = head(repo)
+    git(repo, "tag", temporary(first), commit)
+    git(repo, "tag", "deploy-pending/review", commit)
+    git(repo, "tag", "deploy/harbor-1.0")
+    there = {"deploy/harbor-1.0": Tag(commit, commit)}
+
+    assert write_pending_tags(repo, [replace(PAUSER, commit=commit)], there, making=True) == Pending([], [], [])
+    assert set(held_tags(repo, "deploy-pending/")) == {temporary(first), "deploy-pending/review"}
+
+
+def test_a_temporary_tag_on_origin_keeps_no_commit_for_a_tag_the_tool_deletes(repo):
+    # The tool's tag of a deploy the record does not hold, on a commit no branch of origin reaches. Origin holds
+    # a temporary tag on that commit. A temporary tag is itself one to be deleted, so it keeps nothing: the tool
+    # keeps the deployment tag, as the person's to delete. A release tag on the commit does keep it, and then the
+    # tool deletes the deployment tag.
+    pushed = head(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "only here")
+    commit = head(repo)
+    git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
+    heads = {"refs/heads/main": pushed}
+
+    kept = gone_tags(repo, [PAUSER], {temporary(commit): Tag(commit, commit)}, heads)[GONE]
+
+    assert kept.yours and "No branch on origin reaches its commit" in kept.kept, kept
+    assert gone_tags(repo, [PAUSER], {"v1.0": Tag(commit, commit)}, heads)[GONE].kept == ""
+
+
+def test_push_to_origin_off_the_default_branch_sends_the_temporary_tag_with_the_branch(repo):
+    # `feature` records a deploy from its own commit. It holds the deployment tag its record derives, and the
+    # temporary tag of that commit. Origin holds the tool's tag of a deploy this record does not hold. Pushed as
+    # from a branch that is not the default one, the branch and the temporary tag reach origin. The deployment
+    # tag is not sent, and origin's tag is not deleted.
     git(repo, "tag", "-a", GONE, "-m", THE_TOOLS_WORDS)
     git(repo, "push", "-q", "origin", f"refs/tags/{GONE}")
     git(repo, "tag", "-d", GONE)
     git(repo, "switch", "-qc", "feature")
     git(repo, "commit", "-q", "--allow-empty", "-m", "the deployed source")
-    recorded = replace(PAUSER, commit=head(repo))
+    commit = head(repo)
+    recorded = replace(PAUSER, commit=commit)
     (derived,) = derived_tags([recorded])
     labels = {derived: "the pauser"}
     assert make_tags(repo, [recorded], labels).created == [derived]
+    git(repo, "tag", temporary(commit))
 
     sent = push_to_origin(repo, [recorded], origin_tags(repo), origin_heads(repo), labels, "feature", with_tags=False)
 
     assert (sent.pushed, sent.gone, sent.to_write, sent.refused) == ([], [], [], []), sent
-    assert sent.branch_moved, sent
-    assert origin_heads(repo)["refs/heads/feature"] == head(repo)
-    assert set(origin_tags(repo)) == {GONE}
+    assert (sent.pending_pushed, sent.pending_deleted, sent.branch_moved) == ([temporary(commit)], [], True), sent
+    assert origin_heads(repo)["refs/heads/feature"] == commit
+    assert origin_tags(repo) == {GONE: origin_tags(repo)[GONE], temporary(commit): Tag(commit, commit)}
+
+
+def test_push_to_origin_waits_for_a_temporary_tag_that_is_not_here(repo):
+    # The record derives a tag on a commit origin holds no deployment tag on, and the commit's temporary tag is
+    # not here: making it is `--write`'s. Nothing is pushed, the branch included.
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "the deployed source")
+    recorded = replace(PAUSER, commit=head(repo))
+    (derived,) = derived_tags([recorded])
+    labels = {derived: "the pauser"}
+
+    sent = push_to_origin(repo, [recorded], origin_tags(repo), origin_heads(repo), labels, "feature", with_tags=False)
+
+    assert sent.to_write == [(temporary(head(repo)), "it is not here")], sent
+    assert not sent.branch_moved and "refs/heads/feature" not in origin_heads(repo), sent
+
+
+def test_push_to_origin_puts_a_tag_under_a_temporary_name_on_the_commit_its_name_gives(repo):
+    # Origin holds a tag under the deployed commit's temporary name, on another commit. The push replaces it with
+    # this clone's, which is on the commit, and says where origin's was.
+    elsewhere = head(repo)
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "the deployed source")
+    commit = head(repo)
+    recorded = replace(PAUSER, commit=commit)
+    (derived,) = derived_tags([recorded])
+    labels = {derived: "the pauser"}
+    git(repo, "push", "-q", "origin", f"{elsewhere}:refs/tags/{temporary(commit)}")
+    git(repo, "tag", temporary(commit))
+
+    sent = push_to_origin(repo, [recorded], origin_tags(repo), origin_heads(repo), labels, "feature", with_tags=False)
+
+    assert sent.replaced == [(temporary(commit), f"it is on {elsewhere[:10]}, not the commit its name gives")], sent
+    assert (sent.pending_pushed, sent.to_write, sent.refused) == ([], [], []), sent
+    assert origin_tags(repo)[temporary(commit)] == Tag(commit, commit)
+
+
+def test_push_to_origin_deletes_the_temporary_tag_of_a_commit_a_deployment_tag_on_origin_keeps(repo):
+    # Origin holds a deployment tag on the deployed commit, and the commit's temporary tag. Off the default
+    # branch the push sends no temporary tag for that commit, and deletes origin's: the deployment tag keeps the
+    # commit. This clone's copy is left, as the push deletes no tag here.
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "the deployed source")
+    commit = head(repo)
+    recorded = replace(PAUSER, commit=commit)
+    (derived,) = derived_tags([recorded])
+    labels = {derived: "the pauser"}
+    assert make_tags(repo, [recorded], labels).created == [derived]
+    git(repo, "tag", temporary(commit))
+    git(repo, "push", "-q", "origin", "feature", f"refs/tags/{derived}", f"refs/tags/{temporary(commit)}")
+
+    sent = push_to_origin(repo, [recorded], origin_tags(repo), origin_heads(repo), labels, "feature", with_tags=False)
+
+    assert (sent.pending_pushed, sent.pending_deleted, sent.to_write) == ([], [temporary(commit)], []), sent
+    assert set(origin_tags(repo)) == {derived}
+    assert temporary(commit) in held_tags(repo, "deploy-pending/")
+
+
+def test_push_to_origin_on_the_default_branch_sends_the_deployment_tag_and_deletes_the_temporary_one(repo):
+    # As after a squash merge with the branch deleted: main does not reach the deployed commit, and origin holds
+    # it by its temporary tag alone. On the default branch the push sends the deployment tag, which origin can
+    # take as it holds the commit, and deletes the temporary one. Origin then holds the commit by the deployment
+    # tag.
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "the deployed source")
+    commit = head(repo)
+    git(repo, "tag", temporary(commit))
+    git(repo, "push", "-q", "origin", f"refs/tags/{temporary(commit)}")
+    git(repo, "switch", "-q", "main")
+    git(repo, "branch", "-q", "-D", "feature")
+    recorded = replace(PAUSER, commit=commit)
+    (derived,) = derived_tags([recorded])
+    labels = {derived: "the pauser"}
+    assert make_tags(repo, [recorded], labels).created == [derived]
+
+    sent = push_to_origin(repo, [recorded], origin_tags(repo), origin_heads(repo), labels, "main", with_tags=True)
+
+    assert (sent.pushed, sent.pending_pushed, sent.pending_deleted) == ([derived], [], [temporary(commit)]), sent
+    assert (sent.waiting, sent.to_write, sent.refused) == ([], [], []), sent
+    there = origin_tags(repo)
+    assert set(there) == {derived} and there[derived].commit == commit, there

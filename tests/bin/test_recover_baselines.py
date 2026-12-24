@@ -2907,6 +2907,11 @@ def deployment_tag(when: str = DEPLOYED) -> str:
     return f"deploy/mainnet/state@{when.replace(':', '-')}"
 
 
+def temporary_tag(commit: str) -> str:
+    """The temporary tag that keeps `commit` until a deployment tag is on it."""
+    return f"deploy-pending/{commit}"
+
+
 def recorded_and_committed(recover, repo: Path) -> int:
     """`--write`, then the record committed, as a developer does before `--push`. Returns `--write`'s
     exit status."""
@@ -3645,14 +3650,20 @@ def test_push_sets_a_branch_that_tracks_nothing_to_track_origins(tmp_path, monke
 
 
 def test_push_sets_the_upstream_when_origin_holds_everything_else(tmp_path, monkeypatch, printed):
-    # The branch is on origin, pushed without `-u`, as `--push` left one before it set upstreams. Nothing else
-    # is to send, and the push still runs, to set the upstream: the run is not "nothing to push".
+    # The branch is on origin with the temporary tags of its deployed commits, pushed without `-u`, as `--push`
+    # left one before it set upstreams. Nothing else is to send, and the push still runs, to set the upstream:
+    # the run is not "nothing to push".
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     subprocess.run(["git", "checkout", "-q", "-b", "release"], cwd=repo, check=True, capture_output=True)
     deployed_from_here(repo, "B", ADDRESS_B, 2, "2026-01-02T00:00:00Z")
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    subprocess.run(["git", "push", "-q", "origin", "release"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "push", "-q", "origin", "release", "refs/tags/deploy-pending/*:refs/tags/deploy-pending/*"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
 
     printed.clear()
     assert recover.publish(repo) == 0
@@ -5244,9 +5255,12 @@ def merged_into_main(repo: Path, branch: str) -> None:
         subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
 
 
-def test_write_off_the_default_branch_writes_the_record_and_the_label_and_makes_no_tag(tmp_path, monkeypatch, printed):
+def test_write_off_the_default_branch_writes_the_record_and_the_label_and_makes_no_deployment_tag(
+    tmp_path, monkeypatch, printed
+):
     # A deploy is recorded on a branch. --write there writes the record and adds the tag's entry to the labels
-    # file, and makes no tag. Once the label is written it passes, still with no tag, and says why.
+    # file, and makes no deployment tag. The deployed commit's temporary tag is the one tag here. Once the label
+    # is written the run passes, still with no deployment tag, and says why.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     labels = repo / "deployed-labels.toml"
     labels.unlink()
@@ -5257,17 +5271,18 @@ def test_write_off_the_default_branch_writes_the_record_and_the_label_and_makes_
 
     assert key(1, ADDRESS_A) in read_baselines(repo)
     assert tomllib.loads(labels.read_text()) == {deployment_tag(): ""}
-    assert tags_in(repo) == {}
+    assert set(tags_in(repo)) == {temporary_tag(head)}
     labelled(repo)
     printed.clear()
     assert recover.run(repo, write=True) == 0
-    assert tags_in(repo) == {}
+    assert set(tags_in(repo)) == {temporary_tag(head)}
     assert NO_TAG_CHANGED_ON_FEATURE in [line.strip() for line in printed], printed
 
 
 def test_write_on_a_branch_behind_deletes_no_tag_of_a_deploy_the_default_branch_records(tmp_path, monkeypatch, printed):
     # The branch's record does not derive the tag of B's deploy, which main records. That says nothing of the tag:
-    # --write on the branch leaves it here, and says why it changes no tag.
+    # --write on the branch leaves it here, and says why it changes no tag. It makes no temporary tag either:
+    # origin's deployment tag of A keeps the commit of the one deploy the branch records.
     repo, origin, both = a_branch_behind_the_default_branch(tmp_path, monkeypatch)
     held = tags_in(repo)
     assert set(held) == both
@@ -5294,11 +5309,12 @@ def test_push_on_a_branch_behind_deletes_no_tag_on_origin(tmp_path, monkeypatch,
     assert git_out(origin, "rev-parse", "refs/heads/feature") == git_out(repo, "rev-parse", "feature")
 
 
-def test_push_off_the_default_branch_pushes_the_branch_and_no_tag(tmp_path, monkeypatch, printed):
-    # A deploy recorded on a branch, and committed. --push sends the branch and no tag, and says why. A second
-    # --push finds nothing to send, and says so of the branch alone.
+def test_push_off_the_default_branch_sends_the_temporary_tag_and_no_deployment_tag(tmp_path, monkeypatch, printed):
+    # A deploy recorded on a branch, and committed. --push sends the branch and the temporary tag of the deployed
+    # commit, in one push, and no deployment tag, and says so. A second --push finds nothing to send.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
+    log = logging_pushes(origin)
     subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
@@ -5306,22 +5322,50 @@ def test_push_off_the_default_branch_pushes_the_branch_and_no_tag(tmp_path, monk
     printed.clear()
     assert recover.publish(repo) == 0
 
-    assert tags_in(origin) == {}
+    assert tags_in(origin) == {temporary_tag(head): (head, "commit")}
     assert git_out(origin, "rev-parse", "refs/heads/feature") == git_out(repo, "rev-parse", "feature")
+    pushes = log.read_text().split("push\n")[1:]
+    assert len(pushes) == 1, pushes
+    changed = sorted(line.split(" ")[2] for line in pushes[0].splitlines())
+    assert changed == sorted(["refs/heads/feature", f"refs/tags/{temporary_tag(head)}"]), changed
     said = [line.strip() for line in printed]
     assert (
         "feature is checked out, and origin's default branch is main, so no deployment tag was pushed or deleted on"
         " origin"
     ) in said, printed
     assert "pushed feature to origin" in said, printed
+    assert (
+        "pushed 1 temporary tag(s) to origin, each keeping a deployed commit until its deployment tag is made:" in said
+    ), printed
+    assert temporary_tag(head) in said, printed
     printed.clear()
     assert recover.publish(repo) == 0
     assert printed[-1].strip() == "nothing to push: origin holds feature as this clone does", printed
 
 
-def test_write_on_a_default_branch_behind_origins_changes_no_tag(tmp_path, monkeypatch, printed):
+def test_push_off_the_default_branch_says_to_write_where_the_temporary_tag_is_not_here(tmp_path, monkeypatch, printed):
+    # A deploy recorded on a branch and committed, and the deployed commit's temporary tag is not here. --push
+    # sends nothing, the branch included, and names --write, which makes the tag.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    subprocess.run(["git", "tag", "-d", temporary_tag(head)], cwd=repo, check=True, capture_output=True)
+
+    printed.clear()
+    assert recover.publish(repo) == 1
+
+    assert tags_in(origin) == {} and git_out(origin, "branch", "--list", "feature") == ""
+    said = [line.strip() for line in printed]
+    assert f"{temporary_tag(head)}: it is not here" in said, printed
+    assert "Run yarn verify-audit --write, then yarn verify-audit --push again" in said, printed
+
+
+def test_write_on_a_default_branch_behind_origins_makes_no_deployment_tag(tmp_path, monkeypatch, printed):
     # Another clone pushed a commit to main, which this clone's main does not contain. Its record can be older
-    # than origin's, so --write here writes the record, makes no tag, and says why.
+    # than origin's, so --write here writes the record, makes no deployment tag, and says why. As on any branch
+    # whose tags are not its own, it makes the deployed commit's temporary tag.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     other = clone_of(repo.parent / "origin.git", tmp_path / "other")
     for arguments in (["commit", "-q", "--allow-empty", "-m", "pushed by another clone"], ["push", "-q"]):
@@ -5332,7 +5376,7 @@ def test_write_on_a_default_branch_behind_origins_changes_no_tag(tmp_path, monke
     assert recover.run(repo, write=True) == 0
 
     assert key(1, ADDRESS_A) in read_baselines(repo)
-    assert tags_in(repo) == {}
+    assert set(tags_in(repo)) == {temporary_tag(head)}
     assert (
         f"this clone's main does not contain origin's, which is at {pushed[:10]}, so no deployment tag was made or"
         " deleted here"
@@ -5363,15 +5407,15 @@ def test_write_changes_no_tag_and_fails_when_origin_cannot_be_asked_for_its_defa
 
 
 def test_write_off_the_default_branch_removes_the_label_of_a_deploy_it_drops(tmp_path, monkeypatch, printed):
-    # main records two deploys, and their tags are here. On a branch, B's entry is removed from the state file.
-    # --write there drops B from the record and removes B's label, in that run, and names the label with its
-    # words. B's tag stays here. A second run changes nothing.
+    # main records two deploys, and their tags are here and on origin. On a branch, B's entry is removed from the
+    # state file. --write there drops B from the record and removes B's label, in that run, and names the label
+    # with its words. B's tag stays here. A second run changes nothing.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     deployed_b = "2026-01-02T00:00:00Z"
     deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
     driven(recover, monkeypatch, repo, deployed_a)
     assert recorded_and_committed(recover, repo) == 0
-    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    assert recover.publish(repo) == 0
     held = tags_in(repo)
     assert set(held) == {deployment_tag(), deployment_tag(deployed_b)}
     subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
@@ -5392,14 +5436,14 @@ def test_write_off_the_default_branch_removes_the_label_of_a_deploy_it_drops(tmp
 
 
 def test_write_carries_a_label_to_a_renamed_state_files_tag_that_was_never_made(tmp_path, monkeypatch):
-    # On a branch a deploy is recorded and labelled, and its tag is not made. Its state file is then renamed.
-    # --write carries the label's words to the tag's new name and removes the entry under the old name, with no
-    # tag held to go by.
+    # On a branch a deploy is recorded and labelled, and its deployment tag is not made. Its state file is then
+    # renamed. --write carries the label's words to the tag's new name and removes the entry under the old name,
+    # with no deployment tag held to go by. The deployed commit keeps its one temporary tag.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
     driven(recover, monkeypatch, repo, deployed_a)
     assert recover.run(repo, write=True) == 0
-    assert tags_in(repo) == {}
+    assert set(tags_in(repo)) == {temporary_tag(head)}
     renamed = deployment_tag().replace("/state@", "/renamed@")
     mainnet = repo / "deployments" / "mainnet"
     (mainnet / "state.json").rename(mainnet / "renamed.json")
@@ -5407,12 +5451,13 @@ def test_write_carries_a_label_to_a_renamed_state_files_tag_that_was_never_made(
     assert recover.run(repo, write=True) == 0
 
     assert tomllib.loads((repo / "deployed-labels.toml").read_text()) == {renamed: "the fixture's deploy"}
-    assert tags_in(repo) == {}
+    assert set(tags_in(repo)) == {temporary_tag(head)}
 
 
 def test_the_default_branch_makes_a_merged_branchs_tag_and_changes_no_file(tmp_path, monkeypatch):
-    # A deploy is recorded and labelled on a branch, which is pushed and then merged. On main, --write makes the
-    # deploy's tag and changes no file, so it needs no commit, and --push sends the tag.
+    # A deploy is recorded and labelled on a branch, which is pushed with the deployed commit's temporary tag and
+    # then merged. On main, --write makes the deploy's tag, deletes the temporary one here and changes no file, so
+    # it needs no commit. --push sends the tag and deletes the temporary one on origin.
     repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
     origin = repo.parent / "origin.git"
     subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
@@ -5420,7 +5465,7 @@ def test_the_default_branch_makes_a_merged_branchs_tag_and_changes_no_file(tmp_p
     assert recorded_and_committed(recover, repo) == 0
     assert recover.publish(repo) == 0
     merged_into_main(repo, "feature")
-    assert tags_in(repo) == {} and tags_in(origin) == {}
+    assert set(tags_in(repo)) == {temporary_tag(head)} == set(tags_in(origin))
 
     assert recover.run(repo, write=True) == 0
 
@@ -5457,6 +5502,143 @@ def test_the_default_branch_deletes_the_tag_of_a_deploy_a_merged_branch_dropped_
     assert git_out(repo, "status", "--porcelain") == ""
     assert recover.publish(repo) == 0
     assert set(tags_in(origin)) == {deployment_tag()}
+
+
+# ── a temporary tag keeps a deployed commit until its deployment tag is made ─────────────────────────
+#
+# A deploy recorded on a branch has no deployment tag until the branch is merged, and a branch is squashed,
+# rewritten and deleted. So `--write` on the branch makes a temporary tag on the deployed commit,
+# `deploy-pending/<commit>`, and `--push` sends it with the branch. A deployment tag on a commit keeps it. Once
+# one is there, `--write` deletes the temporary tag here and `--push` deletes it on origin.
+
+
+def test_write_off_the_default_branch_makes_a_temporary_tag_on_each_deployed_commit(tmp_path, monkeypatch, printed):
+    # Two deploys are recorded on a branch: A from a commit main holds, B from a commit of the branch. Origin
+    # holds a deployment tag on neither commit, so --write makes a temporary tag on each, lightweight, and names
+    # each with the deployment tag the record derives on its commit. A second run makes none, and says nothing
+    # of them.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    deployed_b = "2026-01-02T00:00:00Z"
+    made_b = deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    assert recover.run(repo, write=True) == 0
+
+    assert tags_in(repo) == {temporary_tag(head): (head, "commit"), temporary_tag(made_b): (made_b, "commit")}
+    said = [line.strip() for line in printed]
+    assert "created 2 temporary tag(s), each keeping a deployed commit until its deployment tag is made:" in said, (
+        printed
+    )
+    assert f"{temporary_tag(made_b)}: the commit of {deployment_tag(deployed_b)}" in said, printed
+    assert f"{temporary_tag(head)}: the commit of {deployment_tag()}" in said, printed
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+    assert len(tags_in(repo)) == 2
+    assert not any("temporary tag" in line for line in printed), printed
+
+
+def test_write_on_the_default_branch_makes_no_temporary_tag(tmp_path, monkeypatch):
+    # On main a deploy's commit is kept by its deployment tag, made in that run. Where that tag is not made, for
+    # want of a label, no temporary tag stands in for it: the run fails until the label is written.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    (repo / "deployed-labels.toml").unlink()
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    assert recover.run(repo, write=True) == 1
+
+    assert tags_in(repo) == {}
+    labelled(repo)
+    assert recover.run(repo, write=True) == 0
+    assert set(tags_in(repo)) == {deployment_tag()}
+
+
+def test_the_default_branch_replaces_the_temporary_tag_after_a_squash_merge_with_the_branch_deleted(
+    tmp_path, monkeypatch, printed
+):
+    # B is deployed from a commit of a branch, and recorded there. --write makes the commit's temporary tag, and
+    # --push sends it with the branch. The branch is then merged as one new commit, as a squash merge does, and
+    # deleted: main does not reach the deployed commit, and origin holds it by the temporary tag alone. On main,
+    # --write makes B's deployment tag, deletes the temporary one here and changes no file. --push sends the one
+    # and deletes the other on origin, in one push, so origin holds the commit throughout.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    driven(recover, monkeypatch, repo, deployed_a)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=repo, check=True, capture_output=True)
+    deployed_b = "2026-01-02T00:00:00Z"
+    made_b = deployed_from_here(repo, "B", ADDRESS_B, 2, deployed_b)
+    assert recorded_and_committed(recover, repo) == 0
+    assert recover.publish(repo) == 0
+    assert set(tags_in(origin)) == {deployment_tag(), temporary_tag(made_b)}
+    for arguments in (
+        ["switch", "-q", "main"],
+        ["merge", "-q", "--squash", "feature"],
+        ["commit", "-q", "-m", "B's deploy, as one commit"],
+        ["push", "-q", "origin", "main"],
+        ["push", "-q", "origin", "--delete", "feature"],
+        ["branch", "-q", "-D", "feature"],
+    ):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+    assert git_out(origin, "branch", "--contains", made_b) == ""
+    assert git_out(origin, "tag", "--contains", made_b) == temporary_tag(made_b)
+    log = logging_pushes(origin)
+
+    printed.clear()
+    assert recover.run(repo, write=True) == 0
+
+    both = {deployment_tag(), deployment_tag(deployed_b)}
+    assert set(tags_in(repo)) == both
+    assert git_out(repo, "status", "--porcelain") == ""
+    said = [line.strip() for line in printed]
+    assert "deleted 1 temporary tag(s) here, each on a commit a deployment tag keeps:" in said, printed
+    assert temporary_tag(made_b) in said, printed
+    printed.clear()
+    assert recover.publish(repo) == 0
+    assert set(tags_in(origin)) == both
+    assert git_out(origin, "tag", "--contains", made_b) == deployment_tag(deployed_b)
+    pushes = log.read_text().split("push\n")[1:]
+    assert len(pushes) == 1, pushes
+    changed = sorted(line.split(" ")[2] for line in pushes[0].splitlines())
+    assert changed == sorted([f"refs/tags/{deployment_tag(deployed_b)}", f"refs/tags/{temporary_tag(made_b)}"]), changed
+    said = [line.strip() for line in printed]
+    assert "deleted 1 temporary tag(s) on origin, each on a commit a deployment tag keeps:" in said, printed
+
+
+def test_write_deletes_a_temporary_tag_once_the_deployment_tag_is_pulled(tmp_path, monkeypatch, printed):
+    # A deploy is recorded on a branch in one clone, and pushed with its temporary tag. Another clone merges the
+    # branch, and on main makes and pushes the deployment tag, which deletes the temporary tag on origin. The
+    # first clone still holds the temporary tag. --write there keeps it while the deployment tag is not here.
+    # Once --pull has taken the deployment tag, --write deletes the temporary one, and says so.
+    first, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = first.parent / "origin.git"
+    subprocess.run(["git", "switch", "-q", "-c", "feature"], cwd=first, check=True, capture_output=True)
+    driven(recover, monkeypatch, first, deployed_a)
+    assert recorded_and_committed(recover, first) == 0
+    assert recover.publish(first) == 0
+    second = clone_of(origin, tmp_path / "second")
+    for arguments in (
+        ["merge", "-q", "--no-ff", "-m", "merge feature", "origin/feature"],
+        ["push", "-q", "origin", "main"],
+    ):
+        subprocess.run(["git", *arguments], cwd=second, check=True, capture_output=True)
+    driven(recover, monkeypatch, second, deployed_a)
+    assert recover.run(second, write=True) == 0
+    assert recover.publish(second) == 0
+    assert set(tags_in(origin)) == {deployment_tag()}
+
+    driven(recover, monkeypatch, first, deployed_a)
+    assert recover.run(first, write=True) == 0
+    assert set(tags_in(first)) == {temporary_tag(head)}
+    assert recover.pull(first) == 0
+    printed.clear()
+    assert recover.run(first, write=True) == 0
+
+    assert set(tags_in(first)) == {deployment_tag()}
+    said = [line.strip() for line in printed]
+    assert "deleted 1 temporary tag(s) here, each on a commit a deployment tag keeps:" in said, printed
+    assert temporary_tag(head) in said, printed
 
 
 # ── the closing line: what is left, as facts ────────────────────────────────────────────────────────

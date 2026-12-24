@@ -101,13 +101,19 @@ files that name its address. The tool reads nothing under `deprecated/`, and no 
   leaves it when its entry is removed from a state file. `verify-audit --write` removes the deploy's label in the
   run that drops it. To bring one back, restore its entry in its state file, in `deployed.json` and in
   `deployed-labels.toml` from git, then run `verify-audit --write`.
-- **The tags are the default branch's.** Every branch shares the tags, and each branch has its own record. The
-  record at the tip of origin's default branch says what the tags are. So the tool makes, corrects, deletes, pushes
-  and judges a tag only where that branch is checked out and holds origin's tip of it. In any other checkout
-  `verify-audit --write` writes the record and the labels file, `verify-audit --push` pushes the branch, the check
-  judges no tag, and each says why. Once the branch is merged, on the default branch, `verify-audit --pull --write`
-  and then `verify-audit --push` make and delete the tags, and change no file. Until they have run, the check there
-  fails. `doc/deployed-source-baselines.md` gives the steps.
+- **The deployment tags are the default branch's.** Every branch shares the tags, and each branch has its own
+  record. The record at the tip of origin's default branch says what the tags are. So the tool makes, corrects,
+  deletes, pushes and judges a deployment tag only where that branch is checked out and holds origin's tip of it. In
+  any other checkout `verify-audit --write` writes the record and the labels file, `verify-audit --push` pushes the
+  branch, the check judges no deployment tag, and each says why. Once the branch is merged, on the default branch,
+  `verify-audit --pull --write` and then `verify-audit --push` make and delete the tags, and change no file. Until
+  they have run, the check there fails. `doc/deployed-source-baselines.md` gives the steps.
+- **A temporary tag keeps a deployed commit until its deployment tag is made.** A branch can be rewritten, squashed
+  or deleted before then. So off the default branch `verify-audit --write` makes `deploy-pending/<commit>` on each
+  deployed commit that no deployment tag of origin's is on, and `verify-audit --push` sends it with the branch. The
+  check there fails on a deployed commit that has no deployment tag on it and no temporary tag here. Once a
+  deployment tag is on the commit, `verify-audit --write` deletes the temporary tag here and `verify-audit --push`
+  deletes it on origin.
 - **A state file renamed in its folder is a new file.** Its contracts list it, so the record derives a tag under its
   name for each deploy, on the commit and with the time of the tag under the old name. `verify-audit --write` gives
   the new tag's label the old one's words and removes the old label. On the default branch it makes the new tag and

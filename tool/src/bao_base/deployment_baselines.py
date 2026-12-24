@@ -224,6 +224,13 @@ def identity_of(entry: Entry) -> tuple[int, str]:
 # exactly these tags and of no other.
 DEPLOY_TAGS = "deploy/"
 
+# Every temporary tag starts with this, followed by the commit it is on: `deploy-pending/<commit>`. A deployment
+# tag is made on the default branch (`off_default_branch`), so a deploy recorded on another branch has none until
+# that branch is merged. A branch can be rewritten, squashed or deleted before then, so a temporary tag keeps the
+# deployed commit on origin until a deployment tag is on that commit. It is made lightweight: it names no deploy, and
+# says nothing the deployment tag will not say.
+PENDING_TAGS = "deploy-pending/"
+
 # The one tag fetch, used by `verify-audit --pull`: every tag origin has, with origin's
 # version of a deployment tag replacing the one held here. A plain `--tags` fetch refuses to replace a tag
 # a clone already holds ("would clobber existing tag"), so a tag corrected in one clone would stop every
@@ -696,14 +703,15 @@ def origin_tags(repo_root: Path) -> dict[str, Tag]:
     return {name: Tag(found, commits.get(name, found)) for name, found in objects.items()}
 
 
-def held_tags(repo_root: Path) -> dict[str, Tag]:
-    """The deployment tags this clone holds, by name."""
+def held_tags(repo_root: Path, under: str = DEPLOY_TAGS) -> dict[str, Tag]:
+    """The tags this clone holds whose names start with `under`, by name: the deployment tags, unless another
+    prefix is given."""
     listed = subprocess.run(
         [
             "git",
             "for-each-ref",
             "--format=%(refname:strip=2) %(objectname) %(objecttype) %(*objectname)",
-            f"refs/tags/{DEPLOY_TAGS}",
+            f"refs/tags/{under}",
         ],
         cwd=repo_root,
         capture_output=True,
@@ -714,6 +722,26 @@ def held_tags(repo_root: Path) -> dict[str, Tag]:
         name, found, kind, peeled = (line.split(" ") + [""])[:4]
         held[name] = Tag(found, peeled if kind == "tag" else found)
     return held
+
+
+def pending_tags(tags: dict[str, Tag]) -> dict[str, str]:
+    """Those of `tags` that are temporary tags, each to the commit it keeps: named `deploy-pending/<commit>`
+    (`PENDING_TAGS`), and on that commit. The name is what makes one: an annotated tag so named keeps its commit as
+    a lightweight one does. A tag under the prefix on another commit than its name gives, or named for no commit,
+    is a person's."""
+    return {name: tag.commit for name, tag in tags.items() if name == f"{PENDING_TAGS}{tag.commit}"}
+
+
+def unkept_commits(baselines: Iterable[Baseline], tags: dict[str, Tag]) -> dict[str, list[str]]:
+    """Each commit a tag the record derives is on that no deployment tag of `tags` is on, to the derived tags on
+    it. A deployment tag on a commit keeps the commit, whatever deploy it names. A tag of any other kind is its
+    owner's to move or delete, so it keeps none."""
+    kept = {tag.commit for name, tag in tags.items() if name.startswith(DEPLOY_TAGS)}
+    unkept: dict[str, list[str]] = {}
+    for name, built in derived_tags(baselines).items():
+        if built[0].commit not in kept:
+            unkept.setdefault(built[0].commit, []).append(name)
+    return unkept
 
 
 def origin_heads(repo_root: Path) -> dict[str, str]:
@@ -864,6 +892,58 @@ def make_tags(repo_root: Path, baselines: Iterable[Baseline], labels: dict[str, 
     return Made(created, corrected, unmade)
 
 
+@dataclass(frozen=True)
+class Pending:
+    """What `write_pending_tags` did here."""
+
+    made: list[tuple[str, list[str]]]  # (temporary tag, the tags the record derives on its commit)
+    deleted: list[str]
+    unmade: list[tuple[str, str]]  # (temporary tag, git's words)
+
+
+def write_pending_tags(
+    repo_root: Path, baselines: Iterable[Baseline], there: dict[str, Tag], *, making: bool
+) -> Pending:
+    """`--write`: make here each temporary tag the record wants, and delete here each one whose commit a
+    deployment tag keeps. `push_to_origin` sends them and deletes them on origin; this touches nothing outside
+    the clone.
+
+    `there` holds the deployment tags that say which commits are kept: origin's, off the default branch, and this
+    clone's own on it, which `--push` makes origin's (`off_default_branch`).
+
+    `making` is whether this checkout makes temporary tags, which is off the default branch. There each commit a
+    derived tag is on that no deployment tag of `there` is on (`unkept_commits`) gets its temporary tag. On the
+    default branch the deployment tag itself is made, so no temporary one is.
+
+    A temporary tag (`pending_tags`) is deleted once a deployment tag is on its commit both here and in `there`.
+    With one in `there` alone, this clone has not taken it, and the commit would be left with no tag here. With
+    one here alone, origin holds none, and the temporary tag is the one `making` makes.
+
+    A tag held under a temporary name on another commit is a person's: git refuses to make the temporary tag over
+    it, and its words are returned."""
+    held = pending_tags(held_tags(repo_root, PENDING_TAGS))
+    made: list[tuple[str, list[str]]] = []
+    unmade: list[tuple[str, str]] = []
+    for commit, derived in (unkept_commits(baselines, there) if making else {}).items():
+        name = f"{PENDING_TAGS}{commit}"
+        if name in held:
+            continue
+        # `--no-sign`: git set to sign every tag (`tag.gpgSign`) wants a message, and a lightweight tag has none.
+        done = subprocess.run(["git", "tag", "--no-sign", name, commit], cwd=repo_root, capture_output=True, text=True)
+        if done.returncode != 0:
+            said = (done.stderr or done.stdout or "").strip()
+            unmade.append((name, said.splitlines()[-1] if said else f"git tag exited {done.returncode}"))
+        else:
+            made.append((name, derived))
+    kept = {tag.commit for tag in held_tags(repo_root).values()} & {
+        tag.commit for name, tag in there.items() if name.startswith(DEPLOY_TAGS)
+    }
+    deleted = sorted(name for name, commit in held.items() if commit in kept)
+    for name in deleted:
+        subprocess.run(["git", "tag", "-d", name], cwd=repo_root, capture_output=True, text=True, check=True)
+    return Pending(made, deleted, unmade)
+
+
 def _reaches(repo_root: Path, commit: str, descendant: str) -> bool:
     """Whether `descendant`, a commit or ref, reaches `commit` here. git answers 0 for "reaches it" and 1 for
     "does not". Anything else reaches no commit either: a tag on a tree, or an object this clone does not
@@ -935,8 +1015,8 @@ def gone_tags(
     The tool deletes such a tag only where that loses nothing:
     - every copy held, this clone's and origin's, is the tool's own (`_the_tools_own`), so no words of a person's
       go with it;
-    - origin holds each copy's commit without the tag (`_origin_holds`): by a branch, or by a tag that is not
-      stale. A stale tag is one to be deleted, so it keeps no commit.
+    - origin holds each copy's commit without the tag (`_origin_holds`): by a branch, or by a tag that is neither
+      stale nor temporary (`PENDING_TAGS`). Each of those is one to be deleted, so it keeps no commit.
 
     Any other is kept. Deleting it is the person's when a copy is not the tool's own, or origin holds its commit by
     nothing else. Where the tool cannot judge, the tag stays the tool's to delete: origin lists an object this
@@ -947,7 +1027,7 @@ def gone_tags(
     names = {*held, *origin}
     gone = _gone_names(repo_root, names, record)
     stale = set(_stale_names(repo_root, names, record))
-    staying = {name: tag for name, tag in origin.items() if name not in stale}
+    staying = {name: tag for name, tag in origin.items() if name not in stale and not name.startswith(PENDING_TAGS)}
     fetched = held_objects(repo_root, [origin[name].object for name in gone if name in origin])
     replaced_here, replaced_there = replaced_tags(repo_root, record, held), replaced_tags(repo_root, record, origin)
     judged: dict[str, Gone] = {}
@@ -972,8 +1052,8 @@ def gone_tags(
                     break
                 if not holds:
                     kept = (
-                        f"No branch on origin reaches its commit, {commit[:10]}, and no tag there but those the"
-                        " record no longer derives"
+                        f"No branch on origin reaches its commit, {commit[:10]}, and no tag there but temporary"
+                        " ones and those the record no longer derives"
                     )
                     yours = True
                     break
@@ -1047,6 +1127,8 @@ class Pushed:
     replaced: list[tuple[str, str]]  # (tag, how origin's copy differed from what the record derives), forced
     deleted: list[tuple[str, str]]  # (replaced tag, its replacement), deleted on origin
     gone: list[tuple[str, str]]  # (tag of a deploy the record does not hold, what is true of it), deleted on origin
+    pending_pushed: list[str]  # temporary tags new on origin
+    pending_deleted: list[str]  # temporary tags deleted on origin, each on a commit a deployment tag keeps
     branch_moved: bool  # origin's branch moved to this clone's tip
     upstream_set: bool  # the branch tracked nothing, and now tracks origin's
 
@@ -1066,8 +1148,14 @@ def push_to_origin(
     deletes: in one atomic push, or not at all. Nothing here changes but what `git push -u` changes:
     `origin/<branch>`, and the upstream of a branch that tracks nothing.
 
-    `with_tags` is whether the tags are this checkout's (`off_default_branch`). Where they are not, the branch
-    alone is judged and pushed: no tag is sent, and none is deleted.
+    `with_tags` is whether the deployment tags are this checkout's (`off_default_branch`). Where they are not, no
+    deployment tag is judged, sent or deleted. Each commit a derived tag is on that origin holds no deployment tag
+    on (`unkept_commits`) is then kept by its temporary tag (`PENDING_TAGS`): origin's, or this clone's, which is
+    sent by the rule of a deployment tag below. One that is not here is to write.
+
+    A temporary tag origin holds (`pending_tags`) is deleted in the push once a deployment tag is on its commit
+    when the push lands: one origin holds that this push leaves in place, or one this push sends. From any
+    checkout: that is a fact about origin, the same whichever record is checked out.
 
     `origin` and `heads` are what origin listed (`origin_tags`, `origin_heads`), and every object `origin`
     lists for these tags is held here, so origin's copy is read and judged like this clone's (`_faults`).
@@ -1114,6 +1202,18 @@ def push_to_origin(
     to_write: list[tuple[str, str]] = []
     waiting: list[tuple[str, str, list[str]]] = []
     sending: list[tuple[str, str, list[str]]] = []  # (tag, the lease: what origin held, its copy's faults)
+
+    def placed(tag: str, commit: str, lease: str, faults: list[str]) -> None:
+        """A tag here on `commit` that origin lacks or holds wrong: sent where origin holds `commit` once the push
+        lands, waiting where it does not, and to pull where only a fetch could say."""
+        holds = _reaches(repo_root, commit, tip) or _origin_holds(repo_root, commit, origin, heads)
+        if holds is None:
+            to_pull.append((tag, f"origin lists a commit this clone has not fetched, which may reach {commit[:10]}"))
+        elif holds:
+            sending.append((tag, lease, faults))
+        else:
+            waiting.append((tag, commit, _contains(repo_root, "branch", commit)))
+
     for tag, built in (derived_tags(record) if with_tags else {}).items():
         here, there = held.get(tag), origin.get(tag)
         here_faults = ["it is not here"] if here is None else _faults(repo_root, here, built, labels[tag])
@@ -1130,16 +1230,22 @@ def push_to_origin(
         if here is None or here_faults:
             to_write.append((tag, ", ".join(here_faults)))
             continue
-        lease = "" if there is None else there.object
-        holds = _reaches(repo_root, here.commit, tip) or _origin_holds(repo_root, here.commit, origin, heads)
-        if holds is None:
-            to_pull.append(
-                (tag, f"origin lists a commit this clone has not fetched, which may reach {here.commit[:10]}")
-            )
-        elif holds:
-            sending.append((tag, lease, there_faults))
+        placed(tag, here.commit, "" if there is None else there.object, there_faults)
+    # Where the deployment tags are not sent, each commit origin holds none of them on is kept by its temporary tag.
+    # A tag origin holds under that name on another commit is replaced, as a deployment tag origin holds wrong is.
+    pending_here = pending_tags(held_tags(repo_root, PENDING_TAGS))
+    for commit in {} if with_tags else unkept_commits(record, origin):
+        name = f"{PENDING_TAGS}{commit}"
+        there = origin.get(name)
+        if there is not None and there.commit == commit:
+            continue
+        if name not in pending_here:
+            to_write.append((name, "it is not here"))
+            continue
+        if there is None:
+            placed(name, commit, "", [])
         else:
-            waiting.append((tag, here.commit, _contains(repo_root, "branch", here.commit)))
+            placed(name, commit, there.object, [f"it is on {there.commit[:10]}, not the commit its name gives"])
     there_tip = heads.get(tip_ref)
     behind = "" if there_tip is None or _reaches(repo_root, there_tip, tip) else there_tip
     replaced = replaced_tags(repo_root, record, origin) if with_tags else {}
@@ -1147,21 +1253,28 @@ def push_to_origin(
     gone = {tag: judged for tag, judged in judged_gone.items() if not judged.kept}
     to_write += [(tag, judged.why) for tag, judged in gone.items() if tag in held]
     removing = [tag for tag in gone if tag in origin]
+    # The commits a deployment tag is on once the push lands: each one origin holds that this push neither
+    # deletes nor replaces, and each one this push sends.
+    changing = {*replaced, *removing, *(tag for tag, _, _ in sending)}
+    kept = {tag.commit for name, tag in origin.items() if name.startswith(DEPLOY_TAGS) and name not in changing}
+    kept |= {held[tag].commit for tag, _, _ in sending if tag in held}
+    unneeded = sorted(name for name, commit in pending_tags(origin).items() if commit in kept)
     if to_pull or to_write or waiting or behind:
-        return Pushed(to_pull, to_write, waiting, behind, [], [], [], [], [], False, False)
-    if not sending and not replaced and not removing and there_tip == tip and tracks:
-        return Pushed([], [], [], "", [], [], [], [], [], False, False)
+        return Pushed(to_pull, to_write, waiting, behind, [], [], [], [], [], [], [], False, False)
+    if not sending and not replaced and not removing and not unneeded and there_tip == tip and tracks:
+        return Pushed([], [], [], "", [], [], [], [], [], [], [], False, False)
 
+    deleting = [*replaced, *removing, *unneeded]
     leases = {
         **{tag: lease for tag, lease, _ in sending},
-        **{tag: origin[tag].object for tag in [*replaced, *removing]},
+        **{tag: origin[tag].object for tag in deleting},
     }
     reported = _leased_push(
         repo_root,
         leases,
         [
             *(f"refs/tags/{tag}" for tag, _, _ in sending),
-            *(f":refs/tags/{tag}" for tag in [*replaced, *removing]),
+            *(f":refs/tags/{tag}" for tag in deleting),
             f"{tip_ref}:{tip_ref}",
         ],
         set_upstream=not tracks,
@@ -1187,17 +1300,20 @@ def push_to_origin(
                     " yarn verify-audit --push again"
                 )
             refused.append((tag, why))
-        return Pushed([], [], [], "", refused, [], [], [], [], False, False)
+        return Pushed([], [], [], "", refused, [], [], [], [], [], [], False, False)
+    new = [tag for tag, _, _ in sending if reported[f"refs/tags/{tag}"][0] == "*"]
     return Pushed(
         [],
         [],
         [],
         "",
         [],
-        [tag for tag, _, _ in sending if reported[f"refs/tags/{tag}"][0] == "*"],
+        [tag for tag in new if not tag.startswith(PENDING_TAGS)],
         [(tag, ", ".join(faults)) for tag, _, faults in sending if reported[f"refs/tags/{tag}"][0] == "+"],
         sorted(replaced.items()),
         [(tag, gone[tag].why) for tag in removing],
+        [tag for tag in new if tag.startswith(PENDING_TAGS)],
+        unneeded,
         reported[tip_ref][0] in ("*", " "),
         not tracks,
     )

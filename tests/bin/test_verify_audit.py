@@ -2140,19 +2140,72 @@ _NOT_JUDGED_ON_FEATURE = (
 )
 
 
-def test_the_check_off_the_default_branch_passes_without_the_tag_its_record_derives(fix):
-    # A deploy recorded on a branch: its tag is made on the default branch, once the branch is merged. So on the
-    # branch the check does not fail on the tag that is not here, and says why.
-    _recorded(fix)
+def test_the_check_off_the_default_branch_passes_with_the_temporary_tag(fix):
+    # A deploy recorded on a branch: its deployment tag is made on the default branch, once the branch is merged.
+    # Until then --write on the branch makes the deployed commit's temporary tag. The check there does not fail on
+    # the deployment tag that is not here, and says why.
+    head = _recorded(fix)
     failed, failing = fix.verify_audit()
     assert failed == 1 and "not here" in failing, failing
     fix.git("checkout", "-q", "-b", "feature")
+    made, making = fix.verify_audit("--write")
+    assert made == 0, making
+    assert fix.git("tag", "--list") == f"deploy-pending/{head}"
 
     status, output = fix.verify_audit()
 
     assert status == 0, output
     assert _NOT_JUDGED_ON_FEATURE in output, output
     assert "covers every deployed contract" in output, output
+
+
+def test_the_check_off_the_default_branch_fails_on_a_recorded_commit_no_tag_keeps(fix):
+    # On a branch, a deployed commit with neither a deployment tag nor its temporary tag is kept by the branch
+    # alone, which can be rewritten or deleted. The check fails: it names the commit, the tag the record derives on
+    # it, and the repair.
+    head = _recorded(fix)
+    fix.git("checkout", "-q", "-b", "feature")
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert _NOT_JUDGED_ON_FEATURE in output, output
+    assert "1 recorded commit(s) have no tag here, neither a deployment tag nor a temporary tag:" in output, output
+    assert f"  {head[:10]}: the commit of {_DEPLOYMENT_TAG}" in output, output
+    assert "run `yarn verify-audit --pull --write`" in output and "then run `yarn verify-audit --push`" in output, (
+        output
+    )
+
+
+def test_the_check_on_the_default_branch_fails_without_the_deployment_tag_though_the_temporary_tag_is_here(fix):
+    # The default branch after a branch's deploy is merged, before its deployment tag is made: the temporary tag is
+    # here, as a fetch brings it. It does not stand in on the default branch. The check fails on the deployment
+    # tag that is not here, and names the repair.
+    head = _recorded(fix)
+    fix.git("tag", f"deploy-pending/{head}", head)
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert "1 deployment tag(s) the record derives are not here" in output, output
+    assert "run `yarn verify-audit --pull --write`" in output, output
+
+
+def test_the_check_lists_the_temporary_tags_held_here(fix):
+    # A temporary tag here can be of a deploy another branch records, or of one that was dropped again: the check
+    # cannot tell which. A passing check lists each, as information.
+    _recorded(fix)
+    made, making = fix.verify_audit("--write")
+    assert made == 0, making
+    fix.git("commit", "-q", "--allow-empty", "-m", "the source of another branch's deploy")
+    other = fix.git("rev-parse", "HEAD")
+    fix.git("tag", f"deploy-pending/{other}", other)
+
+    status, output = fix.verify_audit()
+
+    assert status == 0, output
+    assert "1 temporary tag(s) are held here, each keeping a commit until a deployment tag is on it:" in output, output
+    assert f"  deploy-pending/{other}" in output, output
 
 
 def test_the_check_off_the_default_branch_passes_with_a_tag_its_record_does_not_derive(fix):
@@ -2176,10 +2229,12 @@ def test_the_check_off_the_default_branch_passes_with_a_tag_its_record_does_not_
     assert newer not in output, output
 
 
-def test_the_check_on_a_detached_head_judges_no_tag_and_does_not_ask_origin(fix):
-    # CI checks out a pull request as a commit, on no branch. No tag is judged there, whatever origin says: origin
-    # is out of reach here, so a pass shows it was not asked.
-    _recorded(fix)
+def test_the_check_on_a_detached_head_judges_no_deployment_tag_and_does_not_ask_origin(fix):
+    # CI checks out a pull request as a commit, on no branch, with the tags origin holds: here the deployed
+    # commit's temporary tag. No deployment tag is judged there, whatever origin says: origin is out of reach
+    # here, so a pass shows it was not asked.
+    head = _recorded(fix)
+    fix.git("tag", f"deploy-pending/{head}", head)
     fix.git("checkout", "-q", "--detach")
     fix.git("remote", "set-url", "origin", str(fix.root / "not-a-repository"))
 
@@ -2187,6 +2242,24 @@ def test_the_check_on_a_detached_head_judges_no_tag_and_does_not_ask_origin(fix)
 
     assert status == 0, output
     assert "HEAD is detached, so the deployment tags are not judged here" in output, output
+
+
+def test_the_check_on_a_detached_head_fails_on_a_recorded_commit_no_tag_keeps_and_does_not_ask_origin(fix):
+    # A pull request whose branch was pushed without the deployed commit's temporary tag: CI's checkout holds no
+    # tag on that commit, so the check fails there. Origin is out of reach here, and git's words, which would
+    # name where it looked, are not in the output: it was not asked.
+    head = _recorded(fix)
+    fix.git("checkout", "-q", "--detach")
+    nowhere = fix.root / "not-a-repository"
+    fix.git("remote", "set-url", "origin", str(nowhere))
+
+    status, output = fix.verify_audit()
+
+    assert status == 1, output
+    assert "HEAD is detached, so the deployment tags are not judged here" in output, output
+    assert "1 recorded commit(s) have no tag here, neither a deployment tag nor a temporary tag:" in output, output
+    assert f"  {head[:10]}: the commit of {_DEPLOYMENT_TAG}" in output, output
+    assert str(nowhere) not in output, output
 
 
 def test_the_check_fails_on_a_tag_finding_when_origin_cannot_be_asked_for_its_default_branch(fix):
