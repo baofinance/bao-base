@@ -26,6 +26,7 @@ src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | hasAnyRole        |   2636 | 2.636e+03 |
 | initialize        | 163781 | 1.638e+05 |
 | mint              |  49124 | 4.912e+04 |
+| name              |   3246 | 3.246e+03 |
 | nonces            |   2710 | 2.710e+03 |
 | owner             |   4618 | 4.618e+03 |
 | permit            |  57422 | 5.742e+04 |
@@ -37,20 +38,6 @@ src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | transferFrom      |  35767 | 3.577e+04 |
 | transferOwnership |   7964 | 7.964e+03 |
 | upgradeToAndCall  |  41694 | 4.169e+04 |
-
-test/mocks/MintableBurnableERC20_v2_Reinit.sol:MintableBurnableERC20_v2_Reinit
-| function name     |    max |   display |
-|-------------------|--------|-----------|
-| balanceOf         |   2712 | 2.712e+03 |
-| hasAnyRole        |   2614 | 2.614e+03 |
-| initialize        | 163991 | 1.640e+05 |
-| mint              |  31980 | 3.198e+04 |
-| owner             |   2580 | 2.580e+03 |
-| proxiableUUID     |    393 | 3.930e+02 |
-| reinitializeV1    |   3790 | 3.790e+03 |
-| reinitializeV2    |  27860 | 2.786e+04 |
-| symbol            |   3236 | 3.236e+03 |
-| transferOwnership |   7986 | 7.986e+03 |
 
 test/mocks/MockImplementationOZOwnable.sol:MockImplementationOZOwnable
 | function name    |   max |   display |

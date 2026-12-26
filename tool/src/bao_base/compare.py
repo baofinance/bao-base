@@ -49,12 +49,16 @@ import pandas as pd
 from bao_base import forge_tables
 
 HEADER_RE = re.compile(r"^#\s*regression:\s*(.*)$", re.MULTILINE)
-# `parse_tables` treats a first cell of "function name" as a heading, so the table round-trips.
+# The second column's heading, "max", is a word and not a number: that is how `parse_tables` tells the heading row
+# from the rows, so the table round-trips.
 GAS_COLUMNS = ("function name", "max", "display")
 
 
 def parse_tables(text):
     """Parse a `path line + github table` file into OrderedDict[path -> OrderedDict[name -> value]].
+
+    A row is told by its second cell, a number, and never by its first: a function called `name` is a row like any
+    other. The heading row's second cell names the value's column, so it holds no number.
 
     Tolerant of the old 2-column format (name | value) and the new 3-column one
     (name | value | display), with values in integer or scientific notation.
@@ -73,12 +77,12 @@ def parse_tables(text):
         if len(cells) < 2:
             continue
         name = cells[0]
-        if name.lower() in ("function name", "contract", "file", "name") or set(name) <= set("-: "):
-            continue  # header / separator row
+        if set(name) <= set("-: "):
+            continue  # the separator row
         try:
             value = float(cells[1])
         except ValueError:
-            continue
+            continue  # the heading row: its second cell names a column
         if current is None:
             current = "(unknown)"
             tables.setdefault(current, OrderedDict())
@@ -135,9 +139,9 @@ def render_tables(sections):
 
     Only the block assembly is shared, because that is what `parse_tables` reads back — every
     regression type must produce the same structure, but each chooses its own columns beyond the
-    first two. The first column must hold a heading `parse_tables` recognises (so the header row is
-    not mistaken for data) and the second must hold the value the merge compares; anything after
-    those is informational and is ignored on the way back in.
+    first two. The second column must hold the value the merge compares, under a heading that is a
+    word and not a number (so `parse_tables` does not read the header row as data); anything after
+    the first two is informational and is ignored on the way back in.
 
     The `# regression:` header is the caller's to prepend, since each type states its policy
     differently.

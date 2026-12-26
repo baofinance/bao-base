@@ -49,8 +49,9 @@ gas_reports_ignore = [
   "DerivedTokenHolder",
   "BaoOwnableAdapter",
   "MockImplementationWithState",
-  # mocks that stand in for a contract the code calls: the gas of a stand-in is the gas of test code
+  # contracts written for the tests alone: the gas of their functions is the gas of test code
   "ERC1967ProxyLeftUninitialized",
+  "MintableBurnableERC20_v2_Reinit",
   "MockERC20",
 ]
 

@@ -253,6 +253,18 @@ def test_removed_row_flags_and_drops():
     assert "bar" not in vals
 
 
+def test_a_row_named_as_a_heading_is_merged():
+    # `name` is a function of every ERC20, and `file` and `contract` are words a heading's first cell uses. Each is
+    # a row like any other: its value is merged, and its change reported.
+    rc, vals, _, err = run_merge(
+        committed({"name": 3000, "file": 4000, "contract": 5000}),
+        fresh({"name": 9000, "file": 4000, "contract": 5000}),
+    )
+    assert vals == {"name": 9000, "file": 4000, "contract": 5000}
+    assert rc == 1
+    assert "regressed: src/X.sol:X :: name: 3000.0 -> 9000.0" in err
+
+
 def test_no_change_holds_everything():
     rc, vals, out, _ = run_merge(committed({"foo": 100000, "bar": 5000}), fresh({"foo": 100000, "bar": 5000}))
     assert rc == 0

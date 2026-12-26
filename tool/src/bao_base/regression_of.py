@@ -8,8 +8,8 @@ from the run's output, and compares it against the baseline in `regression/<type
   regression-of sizes     -> regression/sizes.txt
 
 It exits 1 when the file changed, printing the difference, and 0 when it did not: `yarn sizes && yarn gas`
-stops at the first file that moved. A gas row is the function's average over every call the whole suite
-makes, so a new test that calls a function in a new state moves its row with no source change. A run that fails ends
+stops at the first file that moved. A gas row is the most gas of any call the whole suite makes to the function,
+so a new test that calls it in a costlier state moves its row with no source change. A run that fails ends
 regression-of as it ended, with its exit status or by its signal (`bao_base.program`), and nothing is written.
 
 The baseline read, the compare, and the write-only-on-change decision live in the shared `ratchet`
