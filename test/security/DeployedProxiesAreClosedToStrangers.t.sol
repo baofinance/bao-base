@@ -2,12 +2,17 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {MockHarborOwnable} from "@bao-test/deployment/FactoryDeployer.t.sol";
-import {DeployedProxiesAreClosedToStrangers} from "@bao-test/security/DeployedProxiesAreClosedToStrangers.sol";
+import {MockImplementationOZOwnable} from "@bao-test/mocks/MockImplementationOZOwnable.sol";
+import {
+    DeployedProxiesAreClosedToStrangers,
+    ProxiesRefuseStrangers
+} from "@bao-test/security/DeployedProxiesAreClosedToStrangers.sol";
 import {DeployRunSecurityTest, DeployRunThroughFactory} from "@bao-test/security/DeployRunSecurityTest.sol";
 import {InitializerThatRunsAgain} from "@bao-test/security/SecondInitialization.t.sol";
 import {OwnerInitializedByTheMixinAlone} from "@bao-test/security/UninitializedProxyTakeover.t.sol";
 import {ForwardingStranger} from "@bao-test/security/attackers/ForwardingStranger.sol";
 import {HarborOwnable} from "@bao/HarborOwnable.sol";
+import {IHarborOwnable} from "@bao/interfaces/IHarborOwnable.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
@@ -32,24 +37,39 @@ contract OwnershipTakenByAnyCaller is UUPSUpgradeable, HarborOwnable {
     function _authorizeUpgrade(address) internal override onlyOwner {}
 }
 
+/// @notice An upgradeable contract whose initializer is guarded, and which anyone can upgrade. A deploy run accepts
+///         it, because its initializer is guarded.
+contract UpgradedByAnyCaller is UUPSUpgradeable, HarborOwnable {
+    function initialize(address deployerOwner_, address pendingOwner_) external {
+        _initializeOwner(deployerOwner_, pendingOwner_);
+    }
+
+    /// @dev Lacks `onlyOwner`.
+    function _authorizeUpgrade(address) internal override {}
+}
+
 /// @title The proxies a deploy leaves are closed to strangers: bao-base's instance, and the controls
-/// @notice THE ISSUE and THE DEFENSE are on `DeployedProxiesAreClosedToStrangers`, with the tests every instance
-///         inherits: the replay and the campaign.
+/// @notice THE ISSUE and THE DEFENSE are on `ProxiesRefuseStrangers`, with the tests every instance inherits: the
+///         replay, the upgrade and the campaign.
 ///
 ///         THE TESTS here. The deploy is a run that deploys two proxies, one for each guard a run reads:
 ///         OpenZeppelin's `initializer`, and the ownership mixin's once-only check. The inherited tests run over
-///         them. The four tests in this file are the controls. Each shows that an inherited test fails on the
-///         unprotected form: the replay on an initializer with no guard, the campaign's two checks on a function
-///         with no access check, the campaign's own check on a stranger it cannot call through, and the record on
-///         a deploy with no proxy.
+///         them. The first test shows that both proxies are watched. The others are the controls. Each shows that
+///         an inherited test fails on the unprotected form: the replay on an initializer with no guard, the upgrade
+///         on an implementation that anyone can upgrade, the campaign's two checks on a function with no access
+///         check, the campaign's own check on a stranger it cannot call through, and the record on a deploy with no
+///         proxy.
 contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, DeployedProxiesAreClosedToStrangers {
+    address private guardedByOpenZeppelin;
+    address private guardedByTheMixin;
+
     function setUp() public {
         (DeployRunThroughFactory run, DeploymentTypes.State memory state) = _deployRunThrough(
             _ensureBaoFactory(),
             "closed_to_strangers"
         );
-        address guardedByOpenZeppelin = address(new MockHarborOwnable());
-        address guardedByTheMixin = address(new OwnerInitializedByTheMixinAlone());
+        guardedByOpenZeppelin = address(new MockHarborOwnable());
+        guardedByTheMixin = address(new OwnerInitializedByTheMixinAlone());
 
         vm.startStateDiffRecording();
         run.deployProxyAndRecord(
@@ -74,7 +94,7 @@ contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, Deplo
 
     // ───────── The record of the deploy ─────────
 
-    /// The run deployed two proxies, and both are watched, each with the implementation and the owner the run gave it.
+    /// The run deployed two proxies, and both are watched, each with the implementation the run gave it.
     function test_theRunsTwoProxies_areWatched() public {
         assertEq(_deployedProxies.length, 2, "both proxies of the run are watched");
         assertEq(
@@ -88,14 +108,14 @@ contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, Deplo
             "the second is the proxy guarded by the ownership mixin"
         );
         assertEq(
-            _deployedProxies[0].implementation,
-            _implementationOf(_deployedProxies[0].proxy),
-            "the first proxy's implementation is read from its creation code"
+            _campaignTargets[_deployedProxies[0].proxy].implementation,
+            guardedByOpenZeppelin,
+            "the first proxy's implementation"
         );
         assertEq(
-            _deployedProxies[1].implementation,
-            _implementationOf(_deployedProxies[1].proxy),
-            "the second proxy's implementation is read from its creation code"
+            _campaignTargets[_deployedProxies[1].proxy].implementation,
+            guardedByTheMixin,
+            "the second proxy's implementation"
         );
     }
 
@@ -117,9 +137,32 @@ contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, Deplo
         bytes memory initialization = abi.encodeCall(InitializerThatRunsAgain.initialize, (address(this)));
         address proxy = address(new ERC1967Proxy(address(new InitializerThatRunsAgain()), initialization));
 
-        (bool answered, ) = _replayInitialization(proxy, initialization);
+        (bool answered, ) = _callAsAStranger(proxy, initialization);
 
         assertTrue(answered, "the initializer ran a second time, for a stranger");
+    }
+
+    // ───────── The upgrade's control ─────────
+
+    /// A deploy run accepts a contract whose initializer is guarded and which anyone can upgrade. The stranger's
+    /// upgrade goes through, and the proxy runs the stranger's contract.
+    function test_aStrangersUpgrade_goesThroughOnAProxyThatAnyoneCanUpgrade() public {
+        (DeployRunThroughFactory run, DeploymentTypes.State memory state) = _deployRunThrough(
+            _ensureBaoFactory(),
+            "upgraded_by_any_caller"
+        );
+        address proxy = run.deployProxyAndRecord(
+            state,
+            "victim",
+            address(new UpgradedByAnyCaller()),
+            abi.encodeCall(UpgradedByAnyCaller.initialize, (address(run), finalOwner))
+        );
+        (address strangersContract, bytes memory upgrade) = _upgradeToTheStrangersContract();
+
+        (bool answered, ) = _callAsAStranger(proxy, upgrade);
+
+        assertTrue(answered, "the stranger's upgrade went through");
+        assertEq(_implementationOf(proxy), strangersContract, "the proxy runs the stranger's contract");
     }
 
     // ───────── The campaign's controls ─────────
@@ -142,13 +185,17 @@ contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, Deplo
             abi.encodeCall(OwnershipTakenByAnyCaller.initialize, (address(run), finalOwner))
         );
         _watchTheProxiesDeployedIn(vm.stopAndReturnStateDiff());
-        DeployedProxy memory deployed = _deployedProxies[_deployedProxies.length - 1];
-        assertEq(deployed.proxy, proxy, "the run deployed the contract, and it is watched");
+        assertEq(
+            _deployedProxies[_deployedProxies.length - 1].proxy,
+            proxy,
+            "the run deployed the contract, and it is watched"
+        );
+        address payable stranger = _campaignTargets[proxy].stranger;
 
-        OwnershipTakenByAnyCaller(deployed.stranger).takeOwnership();
-        UUPSUpgradeable(deployed.stranger).upgradeToAndCall(strangersContract, "");
+        OwnershipTakenByAnyCaller(stranger).takeOwnership();
+        UUPSUpgradeable(stranger).upgradeToAndCall(strangersContract, "");
 
-        vm.expectRevert(abi.encodeWithSelector(ProxyOwnerChanged.selector, proxy, address(run), deployed.stranger));
+        vm.expectRevert(abi.encodeWithSelector(ProxyOwnerChanged.selector, proxy, address(run), stranger));
         this.invariant_noStrangersCallChangesAProxysOwner();
         vm.expectRevert(
             abi.encodeWithSelector(ProxyImplementationChanged.selector, proxy, implementation, strangersContract)
@@ -159,13 +206,71 @@ contract DeployedProxiesAreClosedToStrangersTest is DeployRunSecurityTest, Deplo
     /// A stranger called through its own function fails the campaign's own check: forge calls that function only
     /// when it lacks the interface of the proxy's implementation.
     function test_aStrangerCalledThroughItsOwnFunction_failsTheCampaignsCheck() public {
-        DeployedProxy memory deployed = _deployedProxies[0];
+        address proxy = _deployedProxies[0].proxy;
+        address payable stranger = _campaignTargets[proxy].stranger;
 
-        ForwardingStranger(deployed.stranger).calledWithNoInterface();
+        ForwardingStranger(stranger).calledWithNoInterface();
 
-        vm.expectRevert(
-            abi.encodeWithSelector(StrangerCalledWithoutItsProxysInterface.selector, deployed.proxy, deployed.stranger)
-        );
+        vm.expectRevert(abi.encodeWithSelector(StrangerCalledWithoutItsProxysInterface.selector, proxy, stranger));
         this.invariant_theCampaignCallsEachProxyThroughItsImplementationsFunctions();
+    }
+}
+
+/// @title Proxies watched at their addresses are closed to strangers: bao-base's instance, and the controls
+/// @notice THE ISSUE and THE DEFENSE are on `ProxiesRefuseStrangers`, with the replay and the upgrade, which this
+///         instance inherits.
+///
+///         THE TESTS here. No record of a deploy holds the two proxies. The first runs the implementation it was
+///         deployed on. The second was upgraded since its deployment. The inherited tests run over them. The two
+///         tests in this file are controls: an upgrade that opens a proxy, and an instance that watches no proxy.
+contract ProxiesWatchedAtTheirAddressesTest is ProxiesRefuseStrangers {
+    address private owner = makeAddr("owner");
+
+    function setUp() public {
+        bytes memory deployment = abi.encodeCall(MockHarborOwnable.initialize, (address(this), owner, 123));
+        address implementation = address(new MockHarborOwnable());
+        address asDeployed = address(new ERC1967Proxy(implementation, deployment));
+        address upgraded = address(new ERC1967Proxy(implementation, deployment));
+        UUPSUpgradeable(upgraded).upgradeToAndCall(address(new OwnerInitializedByTheMixinAlone()), "");
+
+        _watchTheProxy(asDeployed, deployment);
+        _watchTheProxy(upgraded, abi.encodeCall(OwnerInitializedByTheMixinAlone.initialize, (address(this), owner)));
+    }
+
+    /// An upgrade opens a proxy that was closed. OpenZeppelin's guard alone holds the first implementation's
+    /// initializer, and the ownership mixin's alone holds the second's. The proxy refuses the stranger before the
+    /// upgrade. After it, the mixin's slot is empty, and the stranger's initialization makes the stranger the owner.
+    function test_anUpgradeToAnotherGuard_opensTheProxyToAStrangersInitialization() public {
+        address takeover = makeAddr("the owner the stranger's initialization names");
+        address proxy = address(
+            new ERC1967Proxy(
+                address(new MockImplementationOZOwnable()),
+                abi.encodeCall(MockImplementationOZOwnable.initialize, (address(this), 123))
+            )
+        );
+        (bool answeredBefore, ) = _callAsAStranger(
+            proxy,
+            abi.encodeCall(MockImplementationOZOwnable.initialize, (takeover, 123))
+        );
+        assertFalse(answeredBefore, "the proxy refuses the stranger before the upgrade");
+
+        UUPSUpgradeable(proxy).upgradeToAndCall(address(new OwnerInitializedByTheMixinAlone()), "");
+        (bool answered, ) = _callAsAStranger(
+            proxy,
+            abi.encodeCall(OwnerInitializedByTheMixinAlone.initialize, (takeover, takeover))
+        );
+
+        assertTrue(answered, "the initializer ran after the upgrade, for a stranger");
+        assertEq(IHarborOwnable(proxy).owner(), takeover, "the owner is the one the stranger named");
+    }
+
+    /// An instance that watches no proxy fails both tests, so it does not pass with nothing tested.
+    function test_withNoProxyWatched_bothTestsFail() public {
+        delete _deployedProxies;
+
+        vm.expectRevert(NoProxyWatched.selector);
+        this.test_everyDeployedProxy_refusesItsInitializationFromAStranger();
+        vm.expectRevert(NoProxyWatched.selector);
+        this.test_everyDeployedProxy_refusesAStrangersUpgrade();
     }
 }
