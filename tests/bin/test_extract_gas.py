@@ -99,6 +99,35 @@ def test_excluded_path_returns_none():
     assert result is None
 
 
+def sample_table_of(file: str, contract: str) -> str:
+    """Gas table of one function, `deposit`, for the contract of a file."""
+    return textwrap.dedent(
+        f"""\
+        | {file}:{contract} Contract |                 |        |        |        |         |
+        | Function Name | Min             | Avg    | Median | Max    | # Calls |
+        | deposit       | 100000          | 200000 | 150000 | 462711 | 12      |"""
+    )
+
+
+def test_a_contract_under_script_is_left_out():
+    """A contract under script/ runs in a script or in a test, where no gas is paid: its table is left out."""
+    table = sample_table_of(
+        "script/config/markets/ConfigMarket_BTC_fxUSD_mainnet.sol", "ConfigMarket_BTC_fxUSD_mainnet"
+    )
+    assert extract_gas.toNamedDataFrame(table) is None
+
+
+def test_a_mock_is_kept_under_its_own_name():
+    """forge files a call under the contract that was deployed. The calls the tests make to a mock derived from a
+    contract of src/ are in the mock's table, so that table is kept, under the mock's name."""
+    result = extract_gas.toNamedDataFrame(sample_table_of("test/mocks/MockStabilityPool.sol", "MockStabilityPool"))
+    assert result is not None
+    df, path = result
+    assert path == "test/mocks/MockStabilityPool.sol:MockStabilityPool"
+    assert list(df["function name"]) == ["deposit"]
+    assert list(df["max"]) == [462711]
+
+
 def test_overloaded_function_signatures():
     module = extract_gas
     result = module.toNamedDataFrame(sample_table_with_overloads())

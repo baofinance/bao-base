@@ -4,10 +4,13 @@ import pandas as pd
 
 from bao_base import forge_tables, log
 
-# Paths to include in gas regression (prefix match)
+# The folders whose contracts the gas regression keeps (prefix match):
+# - src/: the code that runs on a chain, where gas is paid.
+# - test/mocks/: forge files a call under the contract that was deployed. A mock derived from a contract of src/ is a
+#   contract of its own, so the calls the tests make to it are in its table and not in the table of the contract it
+#   derives from.
 INCLUDE_PATHS = [
     "src/",
-    "script/",
     "test/mocks/",
 ]
 

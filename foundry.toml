@@ -49,6 +49,9 @@ gas_reports_ignore = [
   "DerivedTokenHolder",
   "BaoOwnableAdapter",
   "MockImplementationWithState",
+  # mocks that stand in for a contract the code calls: the gas of a stand-in is the gas of test code
+  "ERC1967ProxyLeftUninitialized",
+  "MockERC20",
 ]
 
 # The compiler: at most 0.8.30, for every file. The pragmas allow later versions, and one test fixture pins 0.8.28,
