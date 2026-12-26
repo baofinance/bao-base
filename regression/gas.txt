@@ -38,11 +38,6 @@ src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | transferOwnership |   7964 | 7.964e+03 |
 | upgradeToAndCall  |  41694 | 4.169e+04 |
 
-test/mocks/ERC1967ProxyLeftUninitialized.sol:ERC1967ProxyLeftUninitialized
-| function name   |    max |   display |
-|-----------------|--------|-----------|
-| fallback        | 191497 | 1.915e+05 |
-
 test/mocks/MintableBurnableERC20_v2_Reinit.sol:MintableBurnableERC20_v2_Reinit
 | function name     |    max |   display |
 |-------------------|--------|-----------|
@@ -57,8 +52,8 @@ test/mocks/MintableBurnableERC20_v2_Reinit.sol:MintableBurnableERC20_v2_Reinit
 | symbol            |   3236 | 3.236e+03 |
 | transferOwnership |   7986 | 7.986e+03 |
 
-test/mocks/MockERC20.sol:MockERC20
-| function name   |   max |   display |
-|-----------------|-------|-----------|
-| balanceOf       |  2648 | 2.648e+03 |
-| mint            | 68438 | 6.844e+04 |
+test/mocks/MockImplementationOZOwnable.sol:MockImplementationOZOwnable
+| function name    |   max |   display |
+|------------------|-------|-----------|
+| initialize       | 70777 | 7.078e+04 |
+| upgradeToAndCall | 10992 | 1.099e+04 |
