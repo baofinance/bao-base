@@ -70,7 +70,9 @@ them — even while still codeless — exactly as it references its own not-yet-
   forge's gas plus what memory up to forge's memory limit costs, so the memory limit bounds the run's memory. A state
   file records the
   implementations, the external libraries they link, and the proxies, each with the commit the run deployed
-  from (`DEPLOY_SOURCE_COMMIT`, which run-script sets from a clean tree). A deploy records an implementation's
+  from (`DEPLOY_SOURCE_COMMIT`, which run-script sets from a clean tree). Each proxy has its `salt`, and so has each
+  implementation BaoFactory created (`_deployContractAndRecord`): with the file's `baoFactory` it gives the contract's
+  address. An implementation a deploy created without the factory has none. A deploy records an implementation's
   proxy key, address and time; `save` takes its source, its contract and the libraries it links from its code
   and the build's artifact (`ArtifactCodeLib`), and records each library the same way. A proxy's
   `implementationHistory` lists the implementations it has run, the first the one it was created on; `save` refuses a proxy
@@ -81,8 +83,9 @@ them — even while still codeless — exactly as it references its own not-yet-
   reads every schema the serializer has written; the serializer writes only the newest (schema 2).
   `verify-audit --write` completes the files of earlier deploys (`tool/src/bao_base/state_findings.py`): each implementation's
   source and libraries from the record, each library it links, each proxy's later implementations from its
-  `Upgraded` events on Etherscan, and an entry for each implementation a proxy runs that has none; all written
-  through `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change. A contract a
+  `Upgraded` events on Etherscan, an entry for each implementation a proxy runs that has none, and an
+  implementation's salt where another state file here or in a dependency records it; all written through
+  `script/deployment/StateFileUpdate.s.sol`. The check fails on a file it would change. A contract a
   dependency deployed, such as bao-base's pauser, is proved by the dependency's own record (`deployed.json` in its
   checkout): its entry takes the facts from there, in this repository's paths, and the recovery does not look for
   it. An implementation no record proves takes its source from Etherscan's verified source.

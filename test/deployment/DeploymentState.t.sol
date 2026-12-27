@@ -521,8 +521,8 @@ contract DeploymentStateTest is Test {
     // ========== LOAD / SAVE ROUND TRIP TESTS ==========
 
     /// @dev A saved state loads back with every field it was saved with: an implementation's libraries in ascending
-    ///      order, another's left unrecorded, the commits, and a proxy's two implementations in order. The file is a
-    ///      regression file, kept: time and chain are pinned so it is stable.
+    ///      order, another's left unrecorded, the salt, the commits, and a proxy's two implementations in order. The
+    ///      file is a regression file, kept: time and chain are pinned so it is stable.
     function test_loadSave_roundTrip() public {
         string memory path = string.concat(
             vm.projectRoot(),
@@ -544,6 +544,7 @@ contract DeploymentStateTest is Test {
         linking.libraries = new address[](2);
         (linking.libraries[0], linking.libraries[1]) = (address(0xB0), address(0xA0));
         linking.librariesRecorded = true;
+        linking.salt = "roundtrip_test::ETH::minterImplementation";
         linking.commit = "0123456789abcdef0123456789abcdef01234567";
         DeploymentState.recordImplementation(state, linking);
         DeploymentState.recordImplementation(
@@ -583,9 +584,11 @@ contract DeploymentStateTest is Test {
         assertEq(back.libraries.length, 2, "both libraries");
         assertEq(back.libraries[0], address(0xA0), "in ascending order");
         assertEq(back.libraries[1], address(0xB0), "the second");
+        assertEq(back.salt, linking.salt, "its salt");
         assertEq(back.commit, linking.commit, "its commit");
         back = _implementationAt(loaded, makeAddr("impl0"));
         assertFalse(back.librariesRecorded, "the other's libraries still not recorded");
+        assertEq(back.salt, "", "no salt");
         assertEq(back.commit, "", "and no commit");
         assertEq(loaded.proxies.length, 1, "one proxy");
         assertEq(loaded.proxies[0].id, "ETH::minter", "proxy id preserved");

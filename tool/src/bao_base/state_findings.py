@@ -32,6 +32,11 @@ the recovery proves it. One no record proves and Etherscan holds no verified sou
 not show, is a problem, and the file is not rewritten: the writer refuses a proxy running an implementation with no
 entry.
 
+An implementation BaoFactory created has a salt, which its deploy recorded in the state file of the repository that ran
+it. An implementation entry added here takes the salt that a state file of this repository or of a dependency records
+for its address, and so does an entry with none, such as one added before the dependency's state file recorded the
+salt. Where none records one, the entry has none.
+
 A file is not rewritten where the rewrite would drop a fact it holds. Schema 1 gave each proxy one `implementation`,
 which hand edits set to a later implementation than its deploy's; schema 2 lists a proxy's implementations from its
 deploy's, so that one must be among the implementations its events name. A schema-1 file with nothing to add is
@@ -66,6 +71,7 @@ from pathlib import Path
 from bao_base import BAO_BASE
 from bao_base.deployment_baselines import Baseline, dependency_baselines, key
 from bao_base.deployment_records import _archived, _not_ignored
+from bao_base.deployment_recovery import checkouts_by_repository
 from bao_base.forge_config import forge_config
 
 LOGGER = logging.getLogger(__name__)
@@ -230,6 +236,29 @@ def state_files(root: Path) -> list[Path]:
     return _not_ignored(root, present)
 
 
+def recorded_salts(root: Path) -> dict[str, str]:
+    """The salt of each implementation BaoFactory created, keyed by `key`, as the state files of `root` and of each
+    dependency checked out under it record it. Two salts for one contract are refused, naming the second's file: a
+    salt and the factory give one address, so one of the two is wrong."""
+    dependencies = [
+        checkout for checkouts in checkouts_by_repository(root).values() for checkout in checkouts if checkout != root
+    ]
+    salts: dict[str, str] = {}
+    for checkout in [root, *dependencies]:
+        for state_file in state_files(checkout):
+            document = json.loads(state_file.read_text())
+            for address, entry in (document.get("implementations") or {}).items():
+                if "salt" not in entry:
+                    continue
+                held = salts.setdefault(key(int(document["chainId"]), address), entry["salt"])
+                if held != entry["salt"]:
+                    raise UnreadableStateFile(
+                        f"{os.path.relpath(state_file, root)}: {address} has the salt {entry['salt']}, and another"
+                        f" state file gives it {held}"
+                    )
+    return salts
+
+
 def _links(baseline: Baseline) -> list[str]:
     return sorted({address.lower() for address in baseline.libraries.values()})
 
@@ -241,15 +270,22 @@ def findings(
     history: Callable[[str], History] | None = None,
     verified: Callable[[str], tuple[str, str] | None] | None = None,
     elsewhere: dict[str, tuple[str, Baseline]] | None = None,
+    salts: dict[str, str] | None = None,
 ) -> Findings:
     """What `document`, a state file read, takes from `baselines`, the record, and from `elsewhere`, the dependencies'
     records, each baseline with the prefix that makes its paths this repository's. `created(address, estimate)` is
     the time of a contract's creation, `YYYY-MM-DDTHH:MM:SSZ`, searched for near `estimate`, or None where the chain
     shows none. `history(proxy)` is the implementations a proxy took, from its events; with none, the proxies' events
     are not looked at. `verified(address)` is the file and contract of the source Etherscan holds verified for an
-    implementation, or None; with none, the implementations proxies run with no entry are not looked at."""
+    implementation, or None; with none, the implementations proxies run with no entry are not looked at. `salts` is
+    each salt a state file records (`recorded_salts`)."""
     found = Findings()
     chain_id = int(document["chainId"])
+
+    def salt_of(address: str) -> dict[str, object]:
+        """The `salt` field of the implementation at `address`, where a state file records its salt."""
+        salt = (salts or {}).get(key(chain_id, address))
+        return {} if salt is None else {"salt": salt}
 
     def proved(address: str) -> tuple[str, Baseline] | None:
         """The baseline proving the contract at `address`, this repository's or else a dependency's, with the prefix
@@ -279,11 +315,17 @@ def findings(
                 f"{address} records the libraries {sorted(entry['libraries'])}, and its code links {wanted}"
             )
             continue
-        if "libraries" not in entry or entry["contractSource"] != prefix + baseline.source:
+        salt = salt_of(address)
+        if (
+            "libraries" not in entry
+            or entry["contractSource"] != prefix + baseline.source
+            or (salt and "salt" not in entry)
+        ):
             found.implementations[address.lower()] = {
                 "contractSource": prefix + baseline.source,
                 "contractType": baseline.contractType,
                 "libraries": wanted,
+                **salt,
             }
 
     implementations = document.get("implementations") or {}
@@ -367,6 +409,7 @@ def findings(
                     "contractType": baseline.contractType,
                     "libraries": _links(baseline),
                     "deploymentTime": baseline.deployTimestamp,
+                    **salt_of(address),
                 }
                 continue
             named = verified(address)
@@ -388,6 +431,7 @@ def findings(
                     "contractSource": named[0],
                     "contractType": named[1],
                     "deploymentTime": when,
+                    **salt_of(address),
                 }
 
     held = {address.lower(): entry for address, entry in (document.get("libraries") or {}).items()}
@@ -545,12 +589,13 @@ def complete(
     verified: Callable[[str, str, int], tuple[str, str] | None],
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> list[str]:
-    """Each state file under `root` completed with what `baselines` prove and the proxies' events, and the problems
-    that stopped an entry. `created(address, network, estimate)` finds a contract's creation; `history(proxy, network,
-    chain id)` a proxy's implementations; `verified(address, network, chain id)` the file and contract of an
-    implementation's verified source."""
+    """Each state file under `root` completed with what `baselines` prove, the salts recorded and the proxies' events,
+    and the problems that stopped an entry. `created(address, network, estimate)` finds a contract's creation;
+    `history(proxy, network, chain id)` a proxy's implementations; `verified(address, network, chain id)` the file and
+    contract of an implementation's verified source."""
     problems: list[str] = []
     elsewhere = dependency_baselines(root)
+    salts = recorded_salts(root)
     for state_file in state_files(root):
         document = json.loads(state_file.read_text())
         network, chain_id = str(document["network"]), int(document["chainId"])
@@ -563,6 +608,7 @@ def complete(
                 lambda proxy: history(proxy, network, chain_id),
                 lambda address: verified(address, network, chain_id),
                 elsewhere,
+                salts,
             )
         except UnreadableStateFile as unreadable:
             raise UnreadableStateFile(f"{name}: {unreadable}") from None
@@ -594,6 +640,7 @@ def incomplete(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, in
     implementations: `take_older_state_files` takes it, or says why not."""
     counted: list[tuple[str, int]] = []
     elsewhere = dependency_baselines(root)
+    salts = recorded_salts(root)
     for state_file in state_files(root):
         document = json.loads(state_file.read_text())
         try:
@@ -603,6 +650,7 @@ def incomplete(root: Path, baselines: dict[str, Baseline]) -> list[tuple[str, in
                 lambda address, estimate: estimate,
                 verified=lambda address: ("", ""),
                 elsewhere=elsewhere,
+                salts=salts,
             )
         except UnreadableStateFile as unreadable:
             raise UnreadableStateFile(f"{os.path.relpath(state_file, root)}: {unreadable}") from None

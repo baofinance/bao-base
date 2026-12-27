@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 
 from bao_base import state_findings
-from bao_base.deployment_baselines import Baseline, key
+from bao_base.deployment_baselines import Baseline, key, write_baselines
 
 MINTER = "0x00000000000000000000000000000000000000aa"
 CONFIG = "0x00000000000000000000000000000000000000c0"
@@ -620,6 +620,107 @@ def test_an_entry_a_dependency_proves_is_completed_only_where_it_differs(source,
         if completed
         else {}
     )
+
+
+# ── the salt of an implementation BaoFactory created ──────────────────────────────────────────────────
+
+_SALT = "harbor_v1::HarborPauser_v1"
+
+
+@pytest.mark.parametrize(
+    "elsewhere", [_proved_by_bao_base(_PAUSER_RECORD), {}], ids=["a dependency proves it", "Etherscan names its source"]
+)
+def test_an_implementation_added_takes_the_salt_a_state_file_records(elsewhere):
+    # The pauser takes the salt recorded for it on this chain. V2, which no state file records a salt for, takes none,
+    # though a contract at its address has one on another chain.
+    found = state_findings.findings(
+        _schema_2_proxy([PAUSER, V2]),
+        _record(),
+        lambda address, estimate: _PAUSER_CREATED,
+        verified=lambda address: ("src/BaoPauser_v1.sol", "BaoPauser_v1"),
+        elsewhere=elsewhere,
+        salts={key(1, PAUSER): _SALT, key(10, V2): "s_v1::other"},
+    )
+
+    assert found.implementations[PAUSER]["salt"] == _SALT
+    assert "salt" not in found.implementations[V2]
+
+
+@pytest.mark.parametrize("recorded", [{}, {"salt": _SALT}], ids=["none recorded: completed", "recorded: left"])
+def test_an_entry_with_no_salt_takes_the_one_a_state_file_records(recorded):
+    # An entry written before the dependency's state file recorded the salt, complete in all else.
+    document = _schema_2_proxy([PAUSER])
+    entry = {"contractSource": "lib/bao-base/src/BaoPauser_v1.sol", "contractType": "BaoPauser_v1", "libraries": []}
+    document["implementations"] = {PAUSER: {"proxy": "ETH::minter", **entry, **recorded}}
+
+    found = state_findings.findings(
+        document,
+        _record(),
+        _never,
+        verified=_no_source,
+        elsewhere=_proved_by_bao_base(_PAUSER_RECORD),
+        salts={key(1, PAUSER): _SALT},
+    )
+
+    assert found.implementations == ({} if recorded else {PAUSER: {**entry, "salt": _SALT}})
+
+
+def _with_bao_base(repo, tmp_path_factory, implementations: dict) -> None:
+    """Mount `lib/bao-base`, a dependency whose record proves the pauser, and whose state file holds
+    `implementations`."""
+    origin = tmp_path_factory.mktemp("bao-base-origin")
+    subprocess.run(["git", "init", "-q", str(origin)], check=True)
+    write_baselines(origin, _record(_PAUSER_RECORD))
+    _add(origin, "harbor_v1.state.json", {**_done(), "implementations": implementations})
+    who = ["-c", "user.email=t@t", "-c", "user.name=test"]
+    subprocess.run(["git", "add", "-A"], cwd=origin, check=True)
+    subprocess.run(["git", *who, "commit", "-qm", "deployed"], cwd=origin, check=True)
+    subprocess.run(
+        ["git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "lib/bao-base"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_the_recorded_salts_are_this_repositorys_and_its_dependencies(repo, tmp_path_factory):
+    # Each state file's own, on its own chain; an entry with no salt gives none.
+    _with_bao_base(repo, tmp_path_factory, {PAUSER: {"salt": _SALT}, V2: {}})
+    _add(repo, "harbor_v1.state.json", {**_done(), "chainId": 10, "implementations": {MINTER: {"salt": "s_v1::own"}}})
+
+    assert state_findings.recorded_salts(repo) == {key(10, MINTER): "s_v1::own", key(1, PAUSER): _SALT}
+
+
+def test_two_salts_recorded_for_one_contract_are_refused_naming_both(repo, tmp_path_factory):
+    # A salt and the factory give one address, so one of the two is wrong, and nothing here says which.
+    _with_bao_base(repo, tmp_path_factory, {PAUSER: {"salt": _SALT}})
+    _add(repo, "harbor_v1.state.json", {**_done(), "implementations": {PAUSER: {"salt": "s_v1::other"}}})
+
+    with pytest.raises(state_findings.UnreadableStateFile) as refused:
+        state_findings.recorded_salts(repo)
+    assert str(refused.value) == (
+        f"lib/bao-base/deployments/mainnet/harbor_v1.state.json: {PAUSER} has the salt {_SALT}, and another state file"
+        " gives it s_v1::other"
+    )
+
+
+def test_complete_and_incomplete_read_the_recorded_salts(repo, tmp_path_factory):
+    # The entry lacks only the salt bao-base's state file records: the check counts it, and the write hands it over.
+    _with_bao_base(repo, tmp_path_factory, {PAUSER: {"salt": _SALT}})
+    document = _schema_2_proxy([PAUSER])
+    entry = {"contractSource": "lib/bao-base/src/BaoPauser_v1.sol", "contractType": "BaoPauser_v1", "libraries": []}
+    document["implementations"] = {PAUSER: {"proxy": "ETH::minter", **entry}}
+    _add(repo, "harbor_v1.state.json", document)
+
+    assert state_findings.incomplete(repo, _record()) == [("deployments/mainnet/harbor_v1.state.json", 1)]
+
+    problems = state_findings.complete(
+        repo, _record(), _never, lambda proxy, network, chain_id: [(PAUSER, "t0")], _no_source, _Run()
+    )
+
+    assert problems == []
+    handed = json.loads((repo / "tmp" / "harbor_v1.state.json.findings.json").read_text())
+    assert handed["implementations"] == {PAUSER: {**entry, "salt": _SALT}}
 
 
 def test_a_schema_2_proxy_with_no_implementation_history_is_refused_naming_the_file_and_the_proxy(repo):

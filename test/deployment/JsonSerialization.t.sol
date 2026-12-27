@@ -73,8 +73,8 @@ contract JsonSerializerTest is Test {
 
     /// @dev An entry's libraries render checksummed, in ascending order, each once, where they are recorded; an empty
     ///      recorded list renders empty; and an entry whose libraries are not recorded renders no `libraries`. Its
-    ///      commit renders where it names one.
-    function test_renderState_implementationLibrariesAndCommit() public view {
+    ///      salt and its commit render where it has one.
+    function test_renderState_implementationLibrariesSaltAndCommit() public view {
         DeploymentTypes.State memory state;
         state.network = "mainnet";
         state.saltPrefix = "test_v1";
@@ -85,6 +85,7 @@ contract JsonSerializerTest is Test {
         state.implementations[0].libraries[1] = 0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc;
         state.implementations[0].libraries[2] = 0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F;
         state.implementations[0].librariesRecorded = true;
+        state.implementations[0].salt = "test_v1::A::beacon";
         state.implementations[0].commit = "0123456789abcdef0123456789abcdef01234567";
         state.implementations[1] = _impl("B::none", "src/B.sol", "B", address(0x11), 1704067200);
         state.implementations[1].librariesRecorded = true;
@@ -96,8 +97,8 @@ contract JsonSerializerTest is Test {
             json,
             string.concat(
                 '"contractType":"A","libraries":["0x410D41A753B634FfAfF33E27cEdE5ee22439F0fc",',
-                '"0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F"],"commit":"0123456789abcdef0123456789abcdef01234567",',
-                '"deploymentTime"'
+                '"0x8c4C0d42757Bb5c1d8EacC300C10c8ed087AC07F"],"salt":"test_v1::A::beacon",',
+                '"commit":"0123456789abcdef0123456789abcdef01234567","deploymentTime"'
             )
         );
         assertContains(json, '"contractType":"B","libraries":[],"deploymentTime"');
@@ -753,7 +754,7 @@ contract JsonSerializerTest is Test {
 
     // ========== Helper Functions ==========
 
-    /// @dev An implementation record with a source and a type, its libraries not recorded, and no commit.
+    /// @dev An implementation record with a source and a type, its libraries not recorded, no salt and no commit.
     function _impl(
         string memory proxy,
         string memory contractSource,

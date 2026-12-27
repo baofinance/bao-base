@@ -372,10 +372,16 @@ abstract contract FactoryDeployer is DeployReporting {
     }
 
     /// @notice Deploys the contract `initCode` creates through the factory, at the address the salt prefix and `key`
-    ///         give, for a contract that is not a proxy. The caller records it (`_recordImplementation`).
+    ///         give, for a contract that is not a proxy, and records it as an implementation for `proxyId`, with its
+    ///         salt.
     /// @dev An address that holds code is refused by name: there the factory's CREATE3 reverts `DeploymentFailed()`,
     ///      which names neither the salt nor the address.
-    function _deployContract(string memory key, bytes memory initCode) internal returns (address deployed) {
+    function _deployContractAndRecord(
+        DeploymentTypes.State memory stateData,
+        string memory key,
+        string memory proxyId,
+        bytes memory initCode
+    ) internal returns (address deployed) {
         string memory salt = _saltString(key);
         address predicted = _predictAddressFromFullSalt(salt);
         if (predicted.code.length != 0) {
@@ -384,6 +390,7 @@ abstract contract FactoryDeployer is DeployReporting {
         IBaoFactory factory = IBaoFactory(baoFactory());
         _requireDeployerOwnerMayDeploy(factory);
         deployed = factory.deploy(initCode, keccak256(abi.encodePacked(salt)));
+        _recordImplementation(stateData, proxyId, deployed, salt);
     }
 
     /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.
@@ -392,14 +399,28 @@ abstract contract FactoryDeployer is DeployReporting {
     /// @dev An implementation the state records already stays one record (`DeploymentState.recordImplementation`).
     ///      Callers typically expose this from a virtual
     ///      deploy*Implementation helper so tests can override the helper to substitute a mock implementation address.
+    ///      It is for an implementation the factory did not create, and the record has no salt: a contract the factory
+    ///      creates is recorded by its deploy (`_deployContractAndRecord`).
     function _recordImplementation(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
         address implementation
     ) internal view {
+        _recordImplementation(stateData, proxyId, implementation, "");
+    }
+
+    /// @notice Record an implementation with `salt`, the whole salt string the factory created it under, or "" where
+    ///         the factory did not create it.
+    function _recordImplementation(
+        DeploymentTypes.State memory stateData,
+        string memory proxyId,
+        address implementation,
+        string memory salt
+    ) private view {
         DeploymentTypes.ImplementationRecord memory rec;
         rec.proxy = proxyId;
         rec.implementation = implementation;
+        rec.salt = salt;
         rec.commit = _sourceCommit();
         rec.deploymentTime = uint64(block.timestamp);
         DeploymentState.recordImplementation(stateData, rec);

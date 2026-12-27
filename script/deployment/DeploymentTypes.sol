@@ -7,7 +7,9 @@ library DeploymentTypes {
     /// @notice An implementation a deploy put down. The deploy records the proxy it is for, its address and the
     ///         time; the save takes its source, its contract and the libraries it links from the code and the
     ///         build. `librariesRecorded` is false for an entry written before the libraries were recorded.
-    ///         `commit` is the commit the run deployed from, empty where the run named none.
+    ///         `salt` is the whole salt string BaoFactory created it under, which with the factory's address gives its
+    ///         address; it is empty for a contract the factory did not create. `commit` is the commit the run deployed
+    ///         from, empty where the run named none.
     struct ImplementationRecord {
         string proxy;
         string contractSource;
@@ -15,6 +17,7 @@ library DeploymentTypes {
         address implementation;
         address[] libraries;
         bool librariesRecorded;
+        string salt;
         string commit;
         uint64 deploymentTime;
     }

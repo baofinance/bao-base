@@ -23,6 +23,7 @@
         "0x00000000000000000000000000000000000000a0",
         "0x00000000000000000000000000000000000000B0"
       ],
+      "salt": "roundtrip_test::ETH::minterImplementation",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "deploymentTime": "2024-01-01T00:00:00Z"
     }

@@ -66,7 +66,8 @@ library JsonParser {
             rec.contractSource = json.readString(string.concat(path, ".contractSource"));
             rec.contractType = json.readString(string.concat(path, ".contractType"));
             (rec.librariesRecorded, rec.libraries) = _libraries(json, path);
-            rec.commit = _commit(json, path);
+            rec.salt = _optional(json, path, "salt");
+            rec.commit = _optional(json, path, "commit");
             rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
             records[i] = rec;
         }
@@ -89,7 +90,7 @@ library JsonParser {
             rec.contractSource = json.readString(string.concat(path, ".contractSource"));
             rec.contractType = json.readString(string.concat(path, ".contractType"));
             (rec.librariesRecorded, rec.libraries) = _libraries(json, path);
-            rec.commit = _commit(json, path);
+            rec.commit = _optional(json, path, "commit");
             rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
             records[i] = rec;
         }
@@ -117,7 +118,7 @@ library JsonParser {
             rec.id = key;
             rec.proxy = vm.parseAddress(json.readString(string.concat(path, ".address")));
             rec.salt = json.readString(string.concat(path, ".salt"));
-            rec.commit = _commit(json, path);
+            rec.commit = _optional(json, path, "commit");
             rec.deploymentTime = parseTimestamp(json.readString(string.concat(path, ".deploymentTime")));
             if (schema == 1) {
                 address field = vm.parseAddress(json.readString(string.concat(path, ".implementation")));
@@ -186,9 +187,13 @@ library JsonParser {
         libraries = recorded ? json.readAddressArray(key) : new address[](0);
     }
 
-    /// @notice The entry at `path`'s commit, or "" where it names none.
-    function _commit(string memory json, string memory path) private view returns (string memory) {
-        string memory key = string.concat(path, ".commit");
+    /// @notice The entry at `path`'s field `name`, or "" where it has none.
+    function _optional(
+        string memory json,
+        string memory path,
+        string memory name
+    ) private view returns (string memory) {
+        string memory key = string.concat(path, ".", name);
         return json.keyExists(key) ? json.readString(key) : "";
     }
 

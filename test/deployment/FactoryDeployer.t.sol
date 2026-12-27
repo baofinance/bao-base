@@ -147,8 +147,28 @@ contract TestableFactoryDeployer is FactoryDeployer {
         return _deployProxyAndRecord(stateData, proxyId, implementation, initData);
     }
 
-    function deployContract(string memory key, bytes memory initCode) external returns (address) {
-        return _deployContract(key, initCode);
+    /// @dev Returns the state the deploy recorded in: an external call's caller holds a copy of the state it passed.
+    function deployContractAndRecord(
+        DeploymentTypes.State memory stateData,
+        string memory key,
+        string memory proxyId,
+        bytes memory initCode
+    ) external returns (address deployed, DeploymentTypes.State memory recorded) {
+        deployed = _deployContractAndRecord(stateData, key, proxyId, initCode);
+        recorded = stateData;
+    }
+
+    /// @dev Records an implementation the factory did not create, then deploys a contract through the factory, as one
+    ///      run, and returns the state both were recorded in.
+    function recordAndDeployContract(
+        DeploymentTypes.State memory stateData,
+        address implementation,
+        string memory key,
+        bytes memory initCode
+    ) external returns (DeploymentTypes.State memory) {
+        _recordImplementation(stateData, "ETH::minter", implementation);
+        _deployContractAndRecord(stateData, key, "ETH::beacon", initCode);
+        return stateData;
     }
 
     /// @dev Records the implementation and deploys its proxy, as a deploy does, and returns the state they were recorded
@@ -691,41 +711,75 @@ contract FactoryDeployerTest is BaoTest {
 
     /// @dev The contract is at the factory's address for the salt prefix and the key, and its code there is the code
     ///      of the contract given.
-    function test_deployContract_isAtThePredictedAddress() public {
+    function test_deployContractAndRecord_isAtThePredictedAddress() public {
         address factory = _setupFactoryWithDeployerAsOperator();
         deployer.setSaltPrefix("contract_test");
         address expected = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("contract_test::plain")));
 
-        address deployed = deployer.deployContract("plain", type(MockPlainContract).creationCode);
+        DeploymentTypes.State memory state;
+        (address deployed, ) = deployer.deployContractAndRecord(
+            state,
+            "plain",
+            "*",
+            type(MockPlainContract).creationCode
+        );
 
         assertEq(deployed, expected, "at the factory's address for the salt");
         assertEq(expected.code, type(MockPlainContract).runtimeCode, "the code there is the contract given");
     }
 
+    /// @dev The factory's contract is recorded with the salt string it was created under, the one that gives its
+    ///      address, for the proxy named and with the run's commit and time. An implementation the run created without
+    ///      the factory is recorded with none.
+    function test_deployContractAndRecord_recordsTheSaltOfTheFactorysContractAlone() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("salt_test");
+        address own = address(new MockPlainContract());
+        DeploymentTypes.State memory state;
+
+        state = deployer.recordAndDeployContract(state, own, "plain", type(MockPlainContract).creationCode);
+
+        assertEq(state.implementations.length, 2, "both are recorded");
+        assertEq(state.implementations[0].implementation, own, "first, the one the run created itself");
+        assertEq(state.implementations[0].salt, "", "with no salt");
+        DeploymentTypes.ImplementationRecord memory rec = state.implementations[1];
+        assertEq(rec.salt, "salt_test::plain", "the factory's contract, with its salt");
+        assertEq(
+            rec.implementation,
+            IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("salt_test::plain"))),
+            "at the address the salt gives"
+        );
+        assertEq(rec.proxy, "ETH::beacon", "for the proxy named, not for its key");
+        assertEq(rec.commit, deployer.sourceCommit(), "with the run's commit");
+        assertEq(rec.deploymentTime, block.timestamp, "and its time");
+    }
+
     /// @dev A deployer owner the factory lists no allowance for is refused by name, as for a proxy.
-    function test_deployContract_refusesADeployerOwnerWithNoAllowance() public {
+    function test_deployContractAndRecord_refusesADeployerOwnerWithNoAllowance() public {
         address factory = _ensureBaoFactory();
         deployer.setSaltPrefix("no_allowance");
         bytes memory initCode = type(MockPlainContract).creationCode;
+        DeploymentTypes.State memory state;
 
         vm.expectRevert(
             abi.encodeWithSelector(FactoryDeployer.DeployerOwnerIsNotAnOperator.selector, address(deployer), factory)
         );
-        deployer.deployContract("plain", initCode);
+        deployer.deployContractAndRecord(state, "plain", "*", initCode);
     }
 
     /// @dev A second deploy at a key is refused by name, with the salt and the address that holds code.
-    function test_deployContract_refusesAnAddressThatHoldsCode() public {
+    function test_deployContractAndRecord_refusesAnAddressThatHoldsCode() public {
         address factory = _setupFactoryWithDeployerAsOperator();
         deployer.setSaltPrefix("holds_code");
         bytes memory initCode = type(MockPlainContract).creationCode;
         address predicted = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("holds_code::plain")));
-        deployer.deployContract("plain", initCode);
+        DeploymentTypes.State memory state;
+        deployer.deployContractAndRecord(state, "plain", "*", initCode);
 
         vm.expectRevert(
             abi.encodeWithSelector(FactoryDeployer.AddressHoldsCode.selector, "holds_code::plain", predicted)
         );
-        deployer.deployContract("plain", initCode);
+        deployer.deployContractAndRecord(state, "plain", "*", initCode);
     }
 
     // ========== State Persistence Tests ==========

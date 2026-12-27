@@ -75,6 +75,15 @@ contract HarborPauserDeployTest is BaoTest {
         assertEq(state.proxies.length, 0, "no proxy recorded");
     }
 
+    /// @dev The state records the salt string the factory created the pauser under.
+    function test_deployHarborPauser_recordsItsSalt() public {
+        deployer.setSaltPrefix("harbor_v1");
+
+        (, DeploymentTypes.State memory state) = deployer.deploy(DeploymentState.fresh("harbor_v1", "test"));
+
+        assertEq(state.implementations[0].salt, "harbor_v1::HarborPauser_v1", "the pauser's salt");
+    }
+
     /// @dev A run under another salt prefix is refused by name, with both prefixes: the pauser's address is the one
     ///      salt's alone.
     function test_deployHarborPauser_underAnotherSaltPrefix_reverts() public {

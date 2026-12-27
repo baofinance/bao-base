@@ -14,13 +14,14 @@ import {JsonParser} from "@bao-script/deployment/JsonParser.sol";
 ///         `forge script <bao-base>/script/deployment/StateFileUpdate.s.sol --sig "run(string,string)" <state>
 ///         <findings> --ffi`.
 /// @dev The findings file is JSON. `implementations` is keyed by an implementation's address, each with its
-///      `contractSource` and `contractType`, and its `libraries` where they are known: an entry the state file holds
-///      takes them. One it does not hold is added, and its finding also gives the `proxy` it is for (`*` for several)
-///      and the `deploymentTime` of its creation. `libraries` is keyed by a library's address, each with its
-///      `contractSource` and `contractType`, its `libraries` where they are known, and the `deploymentTime` of its
-///      creation: a library the file holds takes them, and one it does not is added. `proxies` is keyed by the id of
-///      a proxy the state file holds, each the list of the implementations it has run, `{"address":...,"since":...}`
-///      each, oldest first, which replaces the proxy's history.
+///      `contractSource` and `contractType`, its `libraries` where they are known, and its `salt` where BaoFactory is
+///      known to have created it: an entry the state file holds takes them. One it does not hold is added, and its
+///      finding also gives the `proxy` it is for (`*` for several) and the `deploymentTime` of its creation.
+///      `libraries` is keyed by a library's address, each with its `contractSource` and `contractType`, its `libraries`
+///      where they are known, and the `deploymentTime` of its creation: a library the file holds takes them, and one it
+///      does not is added. `proxies` is keyed by the id of a proxy the state file holds, each the list of the
+///      implementations it has run, `{"address":...,"since":...}` each, oldest first, which replaces the proxy's
+///      history.
 contract StateFileUpdate is Script {
     using stdJson for string;
 
@@ -116,6 +117,9 @@ contract StateFileUpdate is Script {
         if (findings.keyExists(string.concat(path, ".libraries"))) {
             rec.libraries = findings.readAddressArray(string.concat(path, ".libraries"));
             rec.librariesRecorded = true;
+        }
+        if (findings.keyExists(string.concat(path, ".salt"))) {
+            rec.salt = findings.readString(string.concat(path, ".salt"));
         }
         if (!held) {
             DeploymentState.recordImplementation(state, rec);

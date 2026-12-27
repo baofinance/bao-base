@@ -28,9 +28,8 @@ abstract contract HarborPauserDeploy is Deployer {
         if (!LibString.eq(saltPrefix(), HARBOR_PAUSER_SALT_PREFIX)) {
             revert NotThePausersSaltPrefix(saltPrefix(), HARBOR_PAUSER_SALT_PREFIX);
         }
-        pauser = _deployContract(type(HarborPauser_v1).name, type(HarborPauser_v1).creationCode);
+        pauser = _deployContractAndRecord(state, type(HarborPauser_v1).name, "*", type(HarborPauser_v1).creationCode);
         _reportDetail(type(HarborPauser_v1).name, pauser);
-        _recordImplementation(state, "*", pauser);
     }
 
     /// @notice The run: the network's state, the pauser deployed into it, and the state saved. The deploy is broadcast

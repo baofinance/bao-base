@@ -171,7 +171,8 @@ library JsonSerializer {
                 ',"contractType":',
                 _quote(rec.contractType),
                 _librariesField(rec.librariesRecorded, rec.libraries),
-                _commitField(rec.commit),
+                _optionalField("salt", rec.salt),
+                _optionalField("commit", rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
@@ -200,7 +201,7 @@ library JsonSerializer {
                 ',"contractType":',
                 _quote(rec.contractType),
                 _librariesField(rec.librariesRecorded, rec.libraries),
-                _commitField(rec.commit),
+                _optionalField("commit", rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"
@@ -224,9 +225,9 @@ library JsonSerializer {
         field = string.concat(',"libraries":[', list.s(), "]");
     }
 
-    /// @notice `,"commit":"..."` where the run named the commit it deployed from, and nothing where it did not.
-    function _commitField(string memory commit) private pure returns (string memory) {
-        return bytes(commit).length == 0 ? "" : string.concat(',"commit":', _quote(commit));
+    /// @notice `,"<name>":"<value>"` where the record has the value, and nothing where it has none.
+    function _optionalField(string memory name, string memory value) private pure returns (string memory) {
+        return bytes(value).length == 0 ? "" : string.concat(",", _quote(name), ":", _quote(value));
     }
 
     /// @notice `accounts` in ascending order, each once.
@@ -303,7 +304,7 @@ library JsonSerializer {
                 history.s(),
                 '],"salt":',
                 _quote(string.concat(saltPrefix, "::", rec.id)),
-                _commitField(rec.commit),
+                _optionalField("commit", rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
                 "}"

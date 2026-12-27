@@ -146,6 +146,28 @@ contract StateFileUpdateTest is Test {
         assertFalse(added.librariesRecorded, "its links not known");
     }
 
+    /// An implementation takes the salt its finding gives, one the file holds and one it does not; one whose finding
+    /// gives none has none.
+    function test_apply_takesTheSaltAFindingGives() public view {
+        string memory findings = string.concat(
+            '{"implementations":{"0x0000000000000000000000000000000000005678":{"contractSource":"src/M.sol",',
+            '"contractType":"Minter_v1","salt":"s_v1::held"},',
+            '"0x00000000000000000000000000000000000000d8":{"proxy":"*","contractSource":"src/P.sol",',
+            '"contractType":"HarborPauser_v1","salt":"harbor_v1::HarborPauser_v1",',
+            '"deploymentTime":"2025-12-16T13:04:59Z"},',
+            '"0x00000000000000000000000000000000000000d9":{"proxy":"*","contractSource":"src/Q.sol",',
+            '"contractType":"BaoPauser_v1","deploymentTime":"2025-12-16T13:04:59Z"}}}'
+        );
+
+        DeploymentTypes.State memory state = update.apply_(JsonParser.parseStateJson(SCHEMA_1), findings);
+
+        assertEq(state.implementations[0].salt, "s_v1::held", "the held one's");
+        assertEq(state.implementations[1].implementation, address(0xd8), "the added one");
+        assertEq(state.implementations[1].salt, "harbor_v1::HarborPauser_v1", "its salt");
+        assertEq(state.implementations[2].implementation, address(0xd9), "the one with no salt given");
+        assertEq(state.implementations[2].salt, "", "none");
+    }
+
     /// Findings for a proxy the file does not hold are refused, naming its id.
     function test_apply_refusesAFindingForNoProxy() public {
         DeploymentTypes.State memory state = JsonParser.parseStateJson(SCHEMA_1);
