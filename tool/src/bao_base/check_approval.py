@@ -56,6 +56,10 @@ from Crypto.Hash import keccak
 from eth_abi.exceptions import DecodingError
 
 from bao_base import deployment_snap
+from bao_base.checks import Location, Problem
+
+# Where tomllib's parser stopped, the line captured, as its message ends; a text it read to its end has no such line
+STOPPED = re.compile(r"\(at line (\d+), column \d+\)$")
 
 # The sections of every approved file, before those of the execution's kinds
 SECTIONS = ("names", "rules", "state")
@@ -628,52 +632,56 @@ def _strings(entry: object) -> bool:
     return isinstance(entry, list) and all(isinstance(value, str) for value in entry)
 
 
-def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
-    """What makes `approved` no approved file of a check whose execution has `kinds`, each kind's section word to what
-    its fields hold: not TOML, where the parser stopped; a section missing or not the check's; a line that is not one
-    whole entry; a name that is not a name and an address, or a name or an address mapped twice; a rule that is not its
-    four patterns and its count, or the first of whose patterns that is no regular expression on its own after the
-    rule's earlier ones, so a group it refers to is one an earlier pattern captures; a change that is not four strings;
-    an execution line that is not a string for each field its kind names; an address in the rules, the state or the
-    execution. A problem with a line's form quotes the line and says how its entry is written."""
+def problems(file: str, approved: str, kinds: Mapping[str, str]) -> list[Problem | str]:
+    """What makes `approved`, the text of `file`, no approved file of a check whose execution has `kinds`, each kind's
+    section word to what its fields hold: not TOML, where the parser stopped; a section missing or not the check's; a
+    line that is not one whole entry; a name that is not a name and an address, or a name or an address mapped twice; a
+    rule that is not its four patterns and its count, or the first of whose patterns that is no regular expression on
+    its own after the rule's earlier ones, so a group it refers to is one an earlier pattern captures; a change that is
+    not four strings; an execution line that is not a string for each field its kind names; an address in the rules, the
+    state or the execution. A problem with a line's form quotes the line and says how its entry is written. Each is a
+    `Problem` at its line, or text opened by `file` where it is of no line: a section missing, or a text the parser read
+    to its end."""
     try:
         tomllib.loads(approved)
     except tomllib.TOMLDecodeError as error:
-        return [f"not TOML: {error}"]
+        text = f"not TOML: {error}"
+        stopped = STOPPED.search(str(error))
+        return [f"{file}: {text}" if stopped is None else Problem(Location(file, int(stopped[1])), text)]
     lines, _ = _parse(approved)
     sections = (*SECTIONS, *kinds)
     words = {opened[1] for line in lines if (opened := OPENER.fullmatch(line.content)) is not None}
-    found = [
-        f"no `{section}` section: a section is written `{section} = [`, an entry a line, then `]`"
+    found: list[Problem | str] = [
+        f"{file}: no `{section}` section: a section is written `{section} = [`, an entry a line, then `]`"
         for section in sections
         if section not in words
     ]
-    first_name: dict[str, int] = {}
-    first_address: dict[str, int] = {}
+    first_name: dict[str, Location] = {}
+    first_address: dict[str, Location] = {}
     for line in lines:
-        quoted = f"line {line.number}, `{line.content}`"
+        here = Location(file, line.number)
+        quoted = f"`{line.content}`"
         opened = OPENER.fullmatch(line.content)
         if opened is not None and opened[1] not in sections:
-            found.append(f"{quoted}: no section; the sections are {', '.join(sections)}")
+            found.append(Problem(here, f"{quoted}: no section; the sections are {', '.join(sections)}"))
             continue
         if opened is not None or line.content == "]" or line.section not in sections:
             continue
         if len(line.entries) != 1:
-            found.append(f"{quoted}: not one whole entry; each entry is written on a line of its own")
+            found.append(Problem(here, f"{quoted}: not one whole entry; each entry is written on a line of its own"))
             continue
         entry = line.entries[0]
         if line.section == "names":
             if not (_strings(entry) and len(entry) == 2 and ADDRESS.fullmatch(entry[1])):
-                found.append(f"{quoted}: a name is written ['<name>', '<its address>']")
+                found.append(Problem(here, f"{quoted}: a name is written ['<name>', '<its address>']"))
                 continue
             name, address = entry
-            if name in first_name:
-                found.append(f"line {line.number} names {name} again, which line {first_name[name]} names")
-            else:
-                first_name[name] = line.number
-            first = first_address.setdefault(address.lower(), line.number)
-            if first != line.number:
-                found.append(f"line {line.number} maps {address} again, which line {first} maps")
+            first = first_name.setdefault(name, here)
+            if first != here:
+                found.append(Problem(here, f"names {name} again, which {first} names"))
+            first = first_address.setdefault(address.lower(), here)
+            if first != here:
+                found.append(Problem(here, f"maps {address} again, which {first} maps"))
             continue
         if line.section == "rules":
             if not (
@@ -683,10 +691,11 @@ def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
                 and type(entry[-1]) is int
                 and entry[-1] >= 0
             ):
-                found.append(
-                    f"{quoted}: a rule is written ['<contract>', '<reading>', '<value before>', '<value after>', "
+                written = (
+                    "a rule is written ['<contract>', '<reading>', '<value before>', '<value after>', "
                     "<how many changes it took>], each but the count a regular expression"
                 )
+                found.append(Problem(here, f"{quoted}: {written}"))
                 continue
             entry = entry[:-1]
             for index, pattern in enumerate(entry):
@@ -697,36 +706,31 @@ def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
                     re.compile(earlier + pattern)
                 except re.error as error:
                     at = None if error.pos is None else error.pos - len(earlier)
-                    found.append(
-                        f"line {line.number}: `{pattern}` is not a regular expression: "
-                        f"{re.error(error.msg, pattern, at)}"
-                    )
+                    fault = re.error(error.msg, pattern, at)
+                    found.append(Problem(here, f"`{pattern}` is not a regular expression: {fault}"))
                     break
         if line.section == "state" and not (_strings(entry) and len(entry) == 4):
-            found.append(
-                f"{quoted}: a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
-            )
+            written = "a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
+            found.append(Problem(here, f"{quoted}: {written}"))
             continue
         if line.section in kinds:
             columns = kinds[line.section].split(", ")
             if not (_strings(entry) and len(entry) == len(columns)):
                 written = ", ".join(f"'<{column}>'" for column in columns)
-                found.append(f"{quoted}: a line of `{line.section}` is written [{written}]")
+                found.append(Problem(here, f"{quoted}: a line of `{line.section}` is written [{written}]"))
                 continue
         for address in ADDRESS.findall("\t".join(entry)):
-            found.append(
-                f"line {line.number} holds the address {address}: an approved file writes each address as its name"
-            )
+            held = f"holds the address {address}: an approved file writes each address as its name"
+            found.append(Problem(here, held))
     return found
 
 
 class ApprovedFileRefused(Exception):
-    """An approved file `problems` finds fault with: its path, then each problem on a line of its own."""
+    """An approved file `problems` finds fault with: each problem on a line of its own, opened by the file's path."""
 
-    def __init__(self, approved: Path, found: list[str]) -> None:
-        super().__init__(f"{approved}:\n" + "\n".join(f"  {problem}" for problem in found))
+    def __init__(self, approved: Path, found: Sequence[Problem | str]) -> None:
+        super().__init__("\n".join(str(problem) for problem in found))
         self.approved = approved
-        self.found = found
 
 
 class NotApproved(Exception):
@@ -774,7 +778,7 @@ def verify_check(
     held = (
         "\n".join(f"{word} = [\n]\n" for word in (*SECTIONS, *readings.execution)) if missing else approved.read_text()
     )
-    found = problems(held, {word: kind.fields for word, kind in readings.execution.items()})
+    found = problems(str(approved), held, {word: kind.fields for word, kind in readings.execution.items()})
     if found:
         raise ApprovedFileRefused(approved, found)
     rendered = render(readings, held, proposals, placeholders, errors=errors, propose_rules=missing, views=views)
