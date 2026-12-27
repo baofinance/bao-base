@@ -28,7 +28,8 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 ///
 ///         THE TESTS. Two bases. `ProxiesRefuseStrangers` takes any proxies, those of a live deployment included, by
 ///         their addresses:
-///         - The replay: a stranger sends each proxy a call of its implementation's initializer.
+///         - The replay: a stranger sends each proxy a call of its implementation's initializer. An implementation
+///           that has none, because its proxy is created on a one-off contract that has it, is shown to have none.
 ///         - The upgrade: a stranger upgrades each proxy to a contract of its own.
 ///         `DeployedProxiesAreClosedToStrangers` takes the record of a repository's whole deploy. It finds every
 ///         `ERC1967Proxy` the deploy created, runs those two tests on them, and adds:
@@ -44,12 +45,16 @@ abstract contract ProxiesRefuseStrangers is BaoTest {
     /// @notice A proxy the tests run on.
     struct DeployedProxy {
         address proxy;
-        /// A call of the initializer of the implementation the proxy runs.
+        /// A call of the initializer of the implementation the proxy runs. Empty where the implementation has none.
         bytes initialization;
     }
 
     /// @notice An instance watches no proxy, so its tests would pass with nothing tested.
     error NoProxyWatched();
+
+    /// @notice `proxy` is watched as one whose implementation has no initializer, and `implementation`, which it runs,
+    ///         has the function `initializer`.
+    error InitializerFound(address proxy, address implementation, string initializer);
 
     DeployedProxy[] internal _deployedProxies;
 
@@ -57,9 +62,15 @@ abstract contract ProxiesRefuseStrangers is BaoTest {
 
     /// @dev Adds `proxy` to the proxies the tests run on. `initialization` is a call of the initializer of the
     ///      implementation `proxy` runs. A call of any other function fails the replay: it is not refused with the
-    ///      error of an initializer's guard.
+    ///      error of an initializer's guard. An empty call says that the implementation has no initializer, and fails
+    ///      the replay where it has one.
     function _watchTheProxy(address proxy, bytes memory initialization) internal {
         _deployedProxies.push(DeployedProxy(proxy, initialization));
+    }
+
+    /// @dev The build's artifact for the code of `implementation`. forge's error where the build has none.
+    function _artifactOf(address implementation) internal view returns (string memory) {
+        return vm.readFile(vm.getArtifactPathByDeployedCode(implementation.code));
     }
 
     /// @dev The proxies the tests run on, of which there is at least one.
@@ -85,11 +96,22 @@ abstract contract ProxiesRefuseStrangers is BaoTest {
     }
 
     /// A stranger sends each proxy a call of its implementation's initializer. Each proxy refuses, with the error of
-    /// one of the two guards a deploy run reads. A revert for any other reason does not show a guard.
+    /// one of the two guards a deploy run reads. A revert for any other reason does not show a guard. An implementation
+    /// said to have no initializer has no function whose name begins with `initialize`.
     function test_everyDeployedProxy_refusesItsInitializationFromAStranger() public {
         DeployedProxy[] memory watched = _watchedProxies();
         for (uint256 i = 0; i < watched.length; ++i) {
             address proxy = watched[i].proxy;
+            if (watched[i].initialization.length == 0) {
+                address implementation = UnsafeUpgrades.getImplementationAddress(proxy);
+                string[] memory functions = vm.parseJsonKeys(_artifactOf(implementation), ".methodIdentifiers");
+                for (uint256 j = 0; j < functions.length; ++j) {
+                    if (vm.indexOf(functions[j], "initialize") == 0) {
+                        revert InitializerFound(proxy, implementation, functions[j]);
+                    }
+                }
+                continue;
+            }
             (bool answered, bytes memory answer) = _callAsAStranger(proxy, watched[i].initialization);
             assertFalse(
                 answered,
@@ -159,8 +181,10 @@ abstract contract DeployedProxiesAreClosedToStrangers is ProxiesRefuseStrangers 
 
     /// @dev Watches each `ERC1967Proxy` created in `accesses`, which is what `vm.stopAndReturnStateDiff()` returns
     ///      for a deploy, and aims the campaign at it: forge calls the proxy's stranger with the functions of the
-    ///      proxy's implementation. The initialization call is read from the end of the proxy's creation code, where
-    ///      its constructor arguments are. The implementation's interface is named as forge names it,
+    ///      proxy's implementation. The implementation the proxy was created on, and the initialization call, are read
+    ///      from the end of the proxy's creation code, where its constructor arguments are. A proxy that ends the deploy
+    ///      on another implementation was initialized by a one-off contract, whose call is not one of the implementation
+    ///      it runs: that one is said to have no initializer. The implementation's interface is named as forge names it,
     ///      `<source path>:<contract>`, read from the build's artifact for the implementation's code.
     function _watchTheProxiesDeployedIn(Vm.AccountAccess[] memory accesses) internal {
         bytes memory proxyCreationCode = type(ERC1967Proxy).creationCode;
@@ -179,11 +203,10 @@ abstract contract DeployedProxiesAreClosedToStrangers is ProxiesRefuseStrangers 
             if (keccak256(Bytes.slice(access.data, 0, proxyCreationCode.length)) != keccak256(proxyCreationCode)) {
                 continue;
             }
-            (, bytes memory initialization) = abi.decode(
+            (address createdOn, bytes memory initialization) = abi.decode(
                 Bytes.slice(access.data, proxyCreationCode.length),
                 (address, bytes)
             );
-            _watchTheProxy(access.account, initialization);
 
             CampaignTarget memory target = CampaignTarget({
                 implementation: UnsafeUpgrades.getImplementationAddress(access.account),
@@ -191,8 +214,9 @@ abstract contract DeployedProxiesAreClosedToStrangers is ProxiesRefuseStrangers 
                 stranger: payable(address(new ForwardingStranger(access.account)))
             });
             _campaignTargets[access.account] = target;
+            _watchTheProxy(access.account, target.implementation == createdOn ? initialization : bytes(""));
 
-            string memory artifact = vm.readFile(vm.getArtifactPathByDeployedCode(target.implementation.code));
+            string memory artifact = _artifactOf(target.implementation);
             string memory source = vm.parseJsonKeys(artifact, ".metadata.settings.compilationTarget")[0];
             string[] memory interfaces = new string[](1);
             interfaces[0] = string.concat(

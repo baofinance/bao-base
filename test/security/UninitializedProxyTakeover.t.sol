@@ -3,6 +3,7 @@ pragma solidity >=0.8.28 <0.9.0;
 
 import {MockHarborOwnable} from "@bao-test/deployment/FactoryDeployer.t.sol";
 import {ERC1967ProxyLeftUninitialized} from "@bao-test/mocks/ERC1967ProxyLeftUninitialized.sol";
+import {MockOneOffInitializer} from "@bao-test/mocks/MockOneOffInitializer.sol";
 import {DeployRunSecurityTest, DeployRunThroughFactory} from "@bao-test/security/DeployRunSecurityTest.sol";
 import {FrontRunningFactory, IFrontRunner} from "@bao-test/security/attackers/FrontRunningFactory.sol";
 import {ProxyInTheMiddle} from "@bao-test/security/attackers/ProxyInTheMiddle.sol";
@@ -60,9 +61,9 @@ contract OwnerInitializedByTheMixinAlone is UUPSUpgradeable, HarborOwnable {
 ///           initializer. A run is simulated before it sends anything, so a run that stops has sent nothing.
 ///         A deployed proxy is checked by its ERC-1967 implementation slot, never by what an explorer shows.
 ///
-///         THE TESTS. The first three carry out the attack on a proxy deployed with no initialization: a proxy of
+///         THE TESTS. The first four carry out the attack on a proxy deployed with no initialization: a proxy of
 ///         the tests' own, which turns off the refusal of OpenZeppelin's constructor. They are the control: the
-///         front-runner that fails against a deploy run succeeds there. The fourth is a deploy run with that
+///         front-runner that fails against a deploy run succeeds there. The fifth is a deploy run with that
 ///         front-runner acting after its factory deployment. The next four show that a proxy with no
 ///         initialization cannot be deployed: the run refuses it by name, the run builds OpenZeppelin's proxy,
 ///         that proxy cannot be built without an initialization, and the factory deploys nothing then. The last
@@ -167,6 +168,20 @@ contract UninitializedProxyTakeoverTest is DeployRunSecurityTest, IFrontRunner {
         vm.stopPrank();
 
         assertEq(MockHarborOwnable(proxy).value(), 666, "the value the front-runner wrote");
+    }
+
+    /// A proxy left uninitialized on a one-off contract, whose initializer upgrades the proxy as it writes its owner,
+    /// is taken over the same way: the initializer is the first caller's, whatever it does with the proxy.
+    function test_proxyLeftUninitializedOnAOneOff_isTakenOverByTheFirstCaller() public {
+        address oneOff = address(new MockOneOffInitializer(address(new MockHarborOwnable())));
+        _aimAt(oneOff, abi.encodeCall(MockOneOffInitializer.initialize, (frontRunner, frontRunner)));
+        address proxy = address(new ERC1967ProxyLeftUninitialized(oneOff));
+
+        strike(proxy);
+
+        assertTrue(initializeSucceeded, "the front-runner's initialization goes through");
+        assertTrue(installSucceeded, "and its upgrade, as the owner");
+        assertEq(_implementationOf(proxy), address(proxyInTheMiddle), "the proxy runs the front-runner's contract");
     }
 
     // ───────── A deploy run, with the front-runner acting after its factory deployment ─────────
