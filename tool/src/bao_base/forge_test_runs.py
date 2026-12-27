@@ -534,7 +534,8 @@ def _approve(
     placeholder; a revert is
     written as its error where the check's build (`VERIFY_BUILD`) has it. The changes the approved file's rules took
     are listed in the folder's `ruled.tsv`. A folder not as
-    approved is reported with the unified diff of the two. A failure when a folder is not as approved or an approved
+    approved is reported with the unified diff of the two, then each rule that takes no change for want of escaping, at
+    its line. A failure when a folder is not as approved or an approved
     file has a problem, with the step that acts on each, printed beside it: the move that approves the received file,
     the diff tool's review of the two, or the approved file to fix; and whether a received file waits for approval."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
@@ -604,6 +605,7 @@ def _approve(
                     [
                         f"{check}: not as {approved} approves; this run's is {differs.received}",
                         *differs.diff.splitlines(),
+                        *(str(rule) for rule in differs.unescaped),
                         steps[-1],
                     ]
                 )

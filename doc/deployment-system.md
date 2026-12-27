@@ -290,7 +290,9 @@ the listing names. It fits a deploy of implementations only. The code check read
   their place, and they are listed in the check folder's `ruled.tsv`. Rules take changes, not the execution. A file
   that is not TOML is refused with the line and column where the parser stopped; a line in the wrong form, quoted,
   with how its entry is written. Each is printed `<file>:<line>: <problem>`, which VS Code's terminal opens at the
-  line. A difference fails the command, prints the unified diff, and leaves
+  line. So is a rule that takes no change because its text is not escaped, `fee()` for `fee\(\)`, after the diff, with
+  the fields to write and the number of changes the rule then takes. A difference fails the command, prints the unified
+  diff, and leaves
   `<Check>.<folder>.received.toml` beside the approved file for the reviewer's diff tool; git ignores it, which
   `yarn doctor` checks. With no approved file the command leaves the received file, even when the check read no
   change, to approve by moving it to the approved file's name: nothing writes an approved file. On the local node,

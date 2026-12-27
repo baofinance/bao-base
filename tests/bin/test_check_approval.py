@@ -966,6 +966,85 @@ def test_a_rules_count_other_than_approved_fails(tmp_path: Path):
     assert "+" + _rule(*rule, 2) in diff
 
 
+def _unescaped(tmp_path: Path, changed: list[str], *rules: str) -> list[str]:
+    """What the comparison says of `rules`, from line 7 of an approved file that approves no other change, where the
+    readings `changed`, each a contract and a reading, went from 3 to 0: each line less the approved file's path."""
+    approved = tmp_path / "check.approved.toml"
+    approved.write_text(_with(NAMES_ONLY, "rules", *rules))
+    readings = _readings([f"{reading}\t3" for reading in changed], [f"{reading}\t0" for reading in changed])
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+    return [str(problem).removeprefix(f"{approved}:") for problem in differs.value.unescaped]
+
+
+_TEXT_ONLY_ESCAPED = "in a regular expression, a character such as `(` is text only after a backslash"
+
+
+# A state line's fields copied into a rule are read as regular expressions, where brackets group: the rule takes no
+# change. The comparison names the rule at its line, each field to write escaped, and the number of changes the rule
+# then takes. A field that matches as written is not named, its own group included.
+def test_a_rule_whose_text_is_not_escaped_is_named_with_the_fields_that_take_its_changes(tmp_path: Path):
+    approved = tmp_path / "check.approved.toml"
+    approved.write_text(
+        _with(NAMES_ONLY, "rules", _rule("pool(One|Two)", "CONFIGURATOR_ROLE()", "(absent)", "[0-9]+", 2))
+    )
+    readings = _readings([], ["poolOne\tCONFIGURATOR_ROLE()\t16", "poolTwo\tCONFIGURATOR_ROLE()\t16"])
+
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+
+    assert [str(problem) for problem in differs.value.unescaped] == [
+        f"{approved}:7: the rule takes no change; with `CONFIGURATOR_ROLE\\(\\)` for `CONFIGURATOR_ROLE()`, "
+        f"`\\(absent\\)` for `(absent)`, it takes 2: {_TEXT_ONLY_ESCAPED}"
+    ]
+
+
+# A field is shown as a proposed rule writes it: each special character escaped, `.*` and what is escaped already kept.
+@pytest.mark.parametrize(
+    ("written", "reading", "escaped"),
+    [
+        ("balanceOf(BTC::.*)", "balanceOf(BTC::a)", r"balanceOf\(BTC::.*\)"),
+        ("ratios[0]", "ratios[0]", r"ratios\[0\]"),
+        (r"config\(\).ratios[0]", "config().ratios[0]", r"config\(\)\.ratios\[0\]"),
+        ("code of *::pool", "code of *::pool", r"code of \*::pool"),
+    ],
+    ids=["a call", "an index", "partly escaped", "a star"],
+)
+def test_a_field_not_escaped_is_shown_as_a_proposed_rule_writes_it(
+    tmp_path: Path, written: str, reading: str, escaped: str
+):
+    assert _unescaped(tmp_path, [f"minter\t{reading}"], _rule("minter", written, "3", "0", 1)) == [
+        f"7: the rule takes no change; with `{escaped}` for `{written}`, it takes 1: {_TEXT_ONLY_ESCAPED}"
+    ]
+
+
+# The count is of the changes the rule then takes in its place: those an earlier rule takes are not among them.
+def test_the_changes_counted_for_a_rule_not_escaped_are_those_no_earlier_rule_takes(tmp_path: Path):
+    changed = ["minter\tcount(to a)", "minter\tcount(to b)", "minter\tcount(to c)"]
+    first, second = _rule("minter", r"count\(to a\)", "3", "0", 1), _rule("minter", "count(to .*)", "3", "0", 3)
+
+    assert _unescaped(tmp_path, changed, first, second) == [
+        "8: the rule takes no change; with `count\\(to .*\\)` for `count(to .*)`, it takes 2: " + _TEXT_ONLY_ESCAPED
+    ]
+
+
+# A rule is named only where escaping makes it take a change: not one that takes changes as written, one whose change
+# is not among those read, one whose change an earlier rule takes, or one that then refers to a group no pattern has.
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [_rule("minter", r"fee\(\)", "3", "0", 5)],
+        [_rule("minter", "gone()", "3", "0", 1)],
+        [_rule("minter", ".*", "3", "0", 5), _rule("minter", "fee()", "3", "0", 1)],
+        [_rule("minter", "fee()", "3", r"0\1", 1)],
+        [],
+    ],
+    ids=["takes a change", "its change is not read", "an earlier rule takes it", "its group is gone", "no rule"],
+)
+def test_a_rule_that_escaping_does_not_help_is_not_named(tmp_path: Path, rules: list[str]):
+    assert _unescaped(tmp_path, ["minter\tfee()"], *rules) == []
+
+
 # The changes each rule took are listed for the reviewer, tab-separated, as the received text's values: each rule's
 # patterns and count, then its changes, a blank line between rules, a rule that took none alone. The listing is written
 # when the comparison fails too.

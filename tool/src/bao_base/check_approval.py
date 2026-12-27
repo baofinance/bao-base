@@ -36,6 +36,10 @@ file: the received text is left where the approved file goes, for a reviewer to 
 file's name. Its rules section then proposes a rule, noted `# proposed`, for each set of changes that differ in one
 place only (`render`), which the reviewer keeps, edits or deletes; against an approved file nothing is proposed. Nothing
 here writes an approved file.
+
+A state line's text copied into a rule is read as a regular expression, where brackets group, so `fee()` matches `fee`
+alone. A difference therefore names each rule that takes no change and takes some once its fields are escaped, with the
+fields to write so.
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from itertools import groupby
+from itertools import groupby, product
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +135,9 @@ TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
 # escapes a field's text at these alone, so it reads as a rule written by hand
 SPECIAL = re.compile(r"[.^$*+?{}\[\]\\|()]")
 
+# A pattern's special characters, each captured but those of an escape and of `.*`, any text
+NOT_ESCAPED = re.compile(rf"\\.|\.\*|({SPECIAL.pattern})")
+
 
 @dataclass(frozen=True)
 class Kind:
@@ -154,12 +161,14 @@ class Readings:
 
 @dataclass(frozen=True)
 class Received:
-    """What `render` writes of a check's readings: `text`, compared with the approved file, and `ruled`, the changes
+    """What `render` writes of a check's readings: `text`, compared with the approved file; `ruled`, the changes
     the approved file's rules took, each rule's patterns and count followed by its changes, tab-separated, a blank line
-    between rules."""
+    between rules; and `unescaped`, the approved file's rules that take no change and take some once escaped, each its
+    line's number and what to write."""
 
     text: str
     ruled: str
+    unescaped: list[tuple[int, str]]
 
 
 @dataclass
@@ -442,7 +451,9 @@ def render(
     patterns match two or more changes that no rule proposed before it matches, the changes it will take. The approved
     and the proposed rules take the changes in one pass. Each kind of execution line follows in a section of its own.
     Each section's opening line is followed by what its entries' fields hold (`FIELDS`, an execution kind's its own),
-    whatever note the approved file holds after it."""
+    whatever note the approved file holds after it. An approved rule that takes no change is tried again with its fields
+    escaped (`NOT_ESCAPED`), the fewest that make it take a change no rule before it takes; one that then takes some is
+    listed with those fields and the number."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
 
@@ -527,7 +538,8 @@ def render(
                 taken[rule].append(fields)
         return taken, kept
 
-    approved_rules = [line.entries[0] for line in approved_lines if line.section == "rules" and line.entries]
+    rule_lines = [line for line in approved_lines if line.section == "rules" and line.entries]
+    approved_rules = [line.entries[0] for line in rule_lines]
     proposed: list[tuple[str, ...]] = []
     if propose_rules:
         unruled = taking([rule[:-1] for rule in approved_rules])[1]
@@ -551,6 +563,27 @@ def render(
                 grouped.update(free)
     rules = [*(tuple(rule[:-1]) for rule in approved_rules), *proposed]
     taken, kept = taking(rules)
+
+    unescaped: list[tuple[int, str]] = []
+    for index, line in enumerate(rule_lines):
+        if taken[index]:
+            continue
+        rule = rules[index]
+        escaped = [NOT_ESCAPED.sub(lambda part: f"\\{part[1]}" if part[1] else part[0], pattern) for pattern in rule]
+        # each choice of fields to escape, the fewest first; none escaped is the rule as written, which takes nothing
+        choices = sorted(product((False, True), repeat=len(rule)), key=sum)[1:]
+        for choice in choices:
+            tried = tuple(new if chosen else old for chosen, new, old in zip(choice, escaped, rule))
+            try:
+                took = len(taking([*rules[:index], tried])[0][index])
+            except re.error:
+                # an escaped field has no group, so a later field that refers to one of its groups is no expression
+                continue
+            if took:
+                fields = ", ".join(f"`{new}` for `{old}`" for new, old in zip(tried, rule) if new != old)
+                why = "in a regular expression, a character such as `(` is text only after a backslash"
+                unescaped.append((line.number, f"the rule takes no change; with {fields}, it takes {took}: {why}"))
+                break
 
     out: list[str] = []
 
@@ -608,7 +641,7 @@ def render(
             listing.append("")
         listing.append("\t".join([*rule, str(len(took))]))
         listing.extend("\t".join(fields) for fields in took)
-    return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing))
+    return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing), unescaped)
 
 
 def suggestions(before: list[str], after: list[str], config: Mapping[str, str]) -> dict[str, str]:
@@ -729,15 +762,17 @@ class ApprovedFileRefused(Exception):
 
 
 class NotApproved(Exception):
-    """A received text its approved file does not approve: the received file left beside it, and the unified diff of
-    the approved file and the received text."""
+    """A received text its approved file does not approve: the received file left beside it, the unified diff of
+    the approved file and the received text, and each of the approved file's rules that takes no change for want of
+    escaping, at its line."""
 
     reason = "not as approved"
 
-    def __init__(self, received: Path, diff: str) -> None:
+    def __init__(self, received: Path, diff: str, unescaped: Sequence[Problem] = ()) -> None:
         super().__init__(f"{received}: {self.reason}")
         self.received = received
         self.diff = diff
+        self.unescaped = unescaped
 
 
 class NoApprovedFile(NotApproved):
@@ -788,4 +823,5 @@ def verify_check(
     diff = "".join(difflib.unified_diff(*lines, str(approved), str(received)))
     if missing:
         raise NoApprovedFile(received, diff)
-    raise NotApproved(received, diff)
+    unescaped = [Problem(Location(str(approved), number), text) for number, text in rendered.unescaped]
+    raise NotApproved(received, diff, unescaped)
