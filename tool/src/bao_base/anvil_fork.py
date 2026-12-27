@@ -21,6 +21,7 @@ The local state folder, `deployments/local/<network>/`, must describe the node: 
 records contracts this node does not hold. `--state` empties it, makes it a copy of `deployments/<network>/`'s state
 files, or keeps it, the folder of the project the command runs in, which it names by its full path. Without `--state`
 the question is asked, and it has no default answer. Emptying it and copying into it each clear its batch folder too.
+A copy is refused where `deployments/<network>/` holds no state file: nothing is changed and no node starts.
 The commands that run on the node (run-script, verify-script, verify-batch and run-batch, each with `--local`) refuse
 a folder that records a contract the node holds no code at (`local_state_refusal`).
 
@@ -104,7 +105,7 @@ def local_state_refusal(local: Path, source: Path) -> str | None:
     state files record, and the network's state files in `source` do not, that the node holds no code at. Only those
     contracts are asked about: the fork holds the network's. None when the node holds code at each. It ends with the
     command that starts a node the folder describes, as typed from here (`bao_base_run.typed`), the block to fork at
-    left for its reader to name."""
+    left for its reader to name: a copy of the network's state files, or, where `source` holds none, an empty folder."""
     known = _recorded(source)
     missing = [
         f"  {file}: {what} at {address}"
@@ -114,11 +115,12 @@ def local_state_refusal(local: Path, source: Path) -> str | None:
     if not missing:
         return None
     start = bao_base_run.typed(["anvil", "--network", local.name])
+    state = "copy" if any(source.glob("*.json")) else "empty"
     return "\n".join(
         [
             f"{local.resolve()}/ does not describe the local node, which holds no code at these contracts it records:",
             *missing,
-            f"  To start a node this folder describes: {start} --block <block> --state copy",
+            f"  To start a node this folder describes: {start} --block <block> --state {state}",
         ]
     )
 
@@ -269,6 +271,9 @@ def main(argv: list[str] | None = None) -> None:
         if given not in ("empty", "copy", "keep"):
             raise log.Failure(f"'{given}' is not empty, copy or keep: the node was not started")
         answer = given
+    copied = sorted(source.glob("*.json"))
+    if answer == "copy" and not copied:
+        raise log.Failure(f"{source}/ holds no state file to copy into {local}/: the node was not started")
     if answer in ("empty", "copy"):
         for file in local.glob("*.json"):
             file.unlink()
@@ -276,7 +281,6 @@ def main(argv: list[str] | None = None) -> None:
             shutil.rmtree(local / "batch")
     if answer == "copy":
         local.mkdir(parents=True, exist_ok=True)
-        copied = sorted(source.glob("*.json"))
         for file in copied:
             shutil.copy2(file, local / file.name)
         LOGGER.info(f"Made {local}/ a copy of {source}/'s {len(copied)} state files, its batch folder cleared")

@@ -37,6 +37,14 @@ contract DeploymentStateWrapper {
         return DeploymentState.load(path, saltPrefix, network);
     }
 
+    function loadExisting(
+        string memory path,
+        string memory saltPrefix,
+        string memory network
+    ) external view returns (DeploymentTypes.State memory) {
+        return DeploymentState.loadExisting(path, saltPrefix, network);
+    }
+
     function describe(DeploymentTypes.State memory state) external view returns (DeploymentTypes.State memory) {
         DeploymentState.describe(state);
         return state;
@@ -724,6 +732,41 @@ contract DeploymentStateTest is Test {
 
         assertEq(state.saltPrefix, "load_v1", "salt prefix read");
         assertEq(state.proxies.length, 0, "no proxies");
+    }
+
+    /// @dev A run that changes what an earlier run deployed has a state file: where there is none it is refused, naming
+    ///      the path.
+    function test_loadExisting_refusesAMissingFile() public {
+        string memory path = string.concat(
+            vm.projectRoot(),
+            "/results/deployments/DeploymentStateTest::missing.state.json"
+        );
+
+        vm.expectRevert(abi.encodeWithSelector(DeploymentState.StateFileNotFound.selector, path));
+        wrapper.loadExisting(path, "load_v1", "test");
+    }
+
+    /// @dev A file that is there is read as `load` reads it: its records returned, and another run's file refused.
+    function test_loadExisting_readsAFileAsLoadDoes() public {
+        string memory path = _stateFile("loadExistingReadsAFileAsLoadDoes", 1);
+        vm.etch(makeAddr("proxy1"), hex"00");
+        DeploymentTypes.State memory state = wrapper.loadExisting(path, "load_v1", "test");
+
+        assertEq(state.saltPrefix, "load_v1", "salt prefix read");
+        assertEq(state.proxies.length, 1, "the proxy recorded");
+        assertEq(state.proxies[0].proxy, makeAddr("proxy1"), "its address");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeploymentState.StateFileIsAnotherRuns.selector,
+                path,
+                "load_v1",
+                "test",
+                "other_v1",
+                "test"
+            )
+        );
+        wrapper.loadExisting(path, "other_v1", "test");
     }
 
     /// @dev Saves `proxies` recorded proxies - none, one or two - each with its implementation, under salt prefix

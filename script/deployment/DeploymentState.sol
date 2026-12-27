@@ -23,6 +23,8 @@ library DeploymentState {
     error ImplementationAddressRequired();
     error ProxyKeyRequired();
     error ProxyAddressRequired();
+    /// @notice There is no state file at `path`, for a run that changes what an earlier run deployed.
+    error StateFileNotFound(string path);
     /// @notice The state file at `path` records another run's salt prefix or network.
     error StateFileIsAnotherRuns(
         string path,
@@ -76,6 +78,20 @@ library DeploymentState {
                 revert StateFileProxyHasNoCode(path, state.proxies[i].id, state.proxies[i].proxy);
             }
         }
+    }
+
+    /// @notice The state a run that changes what an earlier run deployed starts from, an upgrade's: the file at `path`,
+    ///         read as `load` reads it. The earlier run saved one, so a run that finds none is refused: started from a
+    ///         fresh state, it would save a file holding none of the contracts it changes.
+    function loadExisting(
+        string memory path,
+        string memory saltPrefix,
+        string memory network
+    ) internal view returns (DeploymentTypes.State memory) {
+        if (!vm.exists(path)) {
+            revert StateFileNotFound(path);
+        }
+        return load(path, saltPrefix, network);
     }
 
     /// @notice Save state to disk atomically (write to temp file, then rename), creating the folder `path` names, once
