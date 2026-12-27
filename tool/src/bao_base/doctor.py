@@ -1254,15 +1254,20 @@ TOML_RULES = "evenBetterToml.rules"
 # The editor setting that names the Python environment the editor reads: bao-base's, where bao-base's scripts run
 INTERPRETER = "python.defaultInterpreterPath"
 
+# How `INTERPRETER` starts: VS Code's variable for the folder it has open. VS Code's Python Environments extension reads
+# the setting for the folder and once more for no folder. For no folder it skips a path holding this variable, and
+# shows an error for a relative path without it.
+WORKSPACE_FOLDER = "${workspaceFolder}/"
+
 
 def _setting_paths(root: Path, key: str, value: str | list[str]) -> list[str]:
     """The absolute paths an editor setting gives, each read from `root`. `ruff.path` lists paths, each followed through
     every symlink, to the ruff that runs. `INTERPRETER` is one environment's python, a link to the uv Python that every
     environment on the computer shares: only its folders are followed, so one environment's python does not pass for
-    another's."""
+    another's. Its `WORKSPACE_FOLDER` is `root`."""
     if key == INTERPRETER:
         assert isinstance(value, str), f"{INTERPRETER} is one path, not {value!r}"
-        path = root / value
+        path = root / value.removeprefix(WORKSPACE_FOLDER)
         return [str(path.parent.resolve() / path.name)]
     return [str((root / entry).resolve()) for entry in value]
 
@@ -1323,6 +1328,8 @@ def vscode_settings_problems(repo_root: Path, bao_base_root: Path | None) -> lis
                     f'"{key}" is {repo_value!r}, which leads to {repo_paths}. bao-base has '
                     f"{canonical_value!r}, which leads to {canonical_paths}"
                 )
+            if key == INTERPRETER and not repo_value.startswith(WORKSPACE_FOLDER):
+                problems.append(f'"{key}" is {repo_value!r}, which does not start with {WORKSPACE_FOLDER!r}')
         elif repo_value != canonical_value:
             problems.append(f'"{key}" is {repo_value!r}, but bao-base has {canonical_value!r}')
 

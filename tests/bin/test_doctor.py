@@ -2332,7 +2332,9 @@ def test_the_editor_settings_give_bao_bases_taplo_rules(tmp_path):
 
 # The editor's Python is bao-base's environment, the one bao-base's scripts run in, as its ruff is bao-base's ruff: a
 # project reaches it through lib/bao-base/. Each environment's python is a link to the one uv Python they all share, so
-# a project's own environment, on that same Python, does not pass for bao-base's.
+# a project's own environment, on that same Python, does not pass for bao-base's. The path starts with
+# ${workspaceFolder}/: VS Code also reads the setting outside any project, where it reports a path without the variable
+# as one it cannot resolve.
 def test_the_editor_python_is_bao_bases_environment(tmp_path):
     key = "python.defaultInterpreterPath"
     project = tmp_path.resolve() / "project"
@@ -2342,22 +2344,27 @@ def test_the_editor_python_is_bao_bases_environment(tmp_path):
         (environment / "bin").mkdir(parents=True)
         (environment / "bin" / "python").symlink_to(tmp_path / "uv-python" / "bin" / "python3")
     python = {"[python]": {"editor.defaultFormatter": "charliermarsh.ruff"}}
+    from_the_folder = "${workspaceFolder}/.venv/bin/python"
     _write_files(
-        bao_base, {".vscode/settings.json": json.dumps({**python, "ruff.path": ["bin/ruff"], key: ".venv/bin/python"})}
+        bao_base, {".vscode/settings.json": json.dumps({**python, "ruff.path": ["bin/ruff"], key: from_the_folder})}
     )
     ruff = {**python, "ruff.path": ["lib/bao-base/bin/ruff"]}
     bao_bases = [str(bao_base / ".venv" / "bin" / "python")]
     own = [str(project / ".venv" / "bin" / "python")]
 
     for setting, expected in (
-        ({key: "lib/bao-base/.venv/bin/python"}, []),
-        ({}, [f"\"{key}\" is not set, but bao-base has '.venv/bin/python'"]),
+        ({key: "${workspaceFolder}/lib/bao-base/.venv/bin/python"}, []),
+        ({}, [f"\"{key}\" is not set, but bao-base has '{from_the_folder}'"]),
         (
-            {key: ".venv/bin/python"},
+            {key: from_the_folder},
             [
-                f"\"{key}\" is '.venv/bin/python', which leads to {own}. bao-base has '.venv/bin/python', which leads "
-                f"to {bao_bases}"
+                f"\"{key}\" is '{from_the_folder}', which leads to {own}. bao-base has '{from_the_folder}', which "
+                f"leads to {bao_bases}"
             ],
+        ),
+        (
+            {key: "lib/bao-base/.venv/bin/python"},
+            [f"\"{key}\" is 'lib/bao-base/.venv/bin/python', which does not start with '${{workspaceFolder}}/'"],
         ),
     ):
         _write_files(project, {".vscode/settings.json": json.dumps({**ruff, **setting})})
