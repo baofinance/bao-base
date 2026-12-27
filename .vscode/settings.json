@@ -8,7 +8,7 @@
     // }
   },
   // bao-base's one environment, which `yarn setup` builds and every bao-base script runs in
-  "python.defaultInterpreterPath": ".venv/bin/python",
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
   "ruff.path": [
     "bin/ruff"
   ],
