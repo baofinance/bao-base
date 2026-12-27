@@ -15,7 +15,7 @@ An upgrade overwrites, or misreads, what a root variable stored.
 ## The fix
 
 Move the variable into the contract's namespaced struct, `@custom:storage-location erc7201:<project>.storage.<Struct>`.
-A value fixed at deployment is a constant or an immutable, which takes no slot.
+A value that is the same in every proxy is a constant or an immutable, which takes no slot.
 
 ## The line named
 

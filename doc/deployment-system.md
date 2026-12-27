@@ -353,11 +353,13 @@ the call silently succeed.
 
 ## Constructor vs Initialize
 
-- **Constructor parameters** (become immutables): for values that don't change independently of code —
-  especially addresses of related contracts at predictable CREATE3 addresses. No storage, no setters, less
-  bytecode; changing them is a proxy upgrade.
-- **Initialize / setter parameters**: for values that genuinely change at runtime. If an update function
-  exists for a value, set it via that function rather than duplicating it in `initialize`.
+- **Constructor parameters** (become immutables): for values that are the same in every proxy of the type. One
+  implementation then serves them all; changing such a value is a proxy upgrade.
+- **Initialize parameters**: for a proxy's own values that stay fixed, above all the addresses of related
+  contracts at predictable CREATE3 addresses. `initialize` checks them and writes them once to the proxy's
+  storage, and no setter changes them.
+- **Setter parameters**: for values that change at runtime. If an update function exists for a value, set it via
+  that function rather than duplicating it in `initialize`.
 
 ## Testing
 

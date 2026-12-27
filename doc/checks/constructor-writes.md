@@ -28,8 +28,8 @@ The proxy runs without state its implementation assumes, or the implementation i
 ## The fix
 
 Set state in an initializer, which the proxy's deploy calls. In a contract that inherits `Initializable`, call
-`_disableInitializers()` in the constructor. A value fixed at deployment is an immutable, which the constructor sets
-without writing storage.
+`_disableInitializers()` in the constructor. A value that is the same in every proxy is an immutable, which the
+constructor sets without writing storage.
 
 ## The line named
 

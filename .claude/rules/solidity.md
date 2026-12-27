@@ -78,15 +78,17 @@ paths:
 The rule is for a dependency: an address the contract calls. A contract left half-configured breaks when
 it calls an address that was never set.
 
-- **A related contract the contract calls**, at a predictable proxy address, is an immutable constructor
-  argument, its predicted CREATE3 address, never a setter (`minter.updatePriceOracle`). It can still be
-  upgraded through its own proxy. Storage only for an address that must change independently of
-  upgrades.
+- **A related contract the contract calls**, at a predictable proxy address, is an argument of `initialize`:
+  its predicted CREATE3 address, checked and written once into the contract's ERC-7201 struct, never a setter
+  (`minter.updatePriceOracle`). One implementation then serves every proxy of the type, and the related
+  contract can still be upgraded through its own proxy. A setter only for an address that must change
+  independently of upgrades.
+- **An immutable holds only a value that is the same in every proxy of the type.** A proxy's own values, its
+  name and limits included, are storage: `StabilityPool_v4`'s `PoolValues`, each `HarborYieldEntry_v1`'s
+  `vault`. A contract deployed with such values as immutables moves them to storage in its next version,
+  through a migration that takes them as arguments (`StabilityPoolMigration_v1`).
 - **An address the contract only accepts as a caller** is access control, not a dependency: it takes a
   role, which the owner grants (`HarborOwnableRoles`).
-
-**Beacon proxies:** immutables live in the implementation, shared by every proxy behind the beacon. A
-per-proxy value (each `HarborYieldEntry_v1`'s `vault`) lives in per-proxy storage.
 
 ## Contract size
 
@@ -117,10 +119,11 @@ old slot.
 ## Deploy scripts: three layers per contract
 
 1. `deployABC(state, key, ...config...)`, the orchestrator, never `virtual`: predicts every address with
-   `_predictAddress`, calls `deployABCImplementation`, then `_deployProxyAndRecord`. Tests call it.
-2. `deployABCImplementation(state, key, ...resolved addresses...)`, `virtual`: takes only resolved
-   addresses, and finds or creates `ABC` at the address of its creation code (below). Tests override it to
-   inject a mock.
+   `_predictAddress`, calls `deployABCImplementation`, then `_deployProxyAndRecord` with the proxy's own values
+   in its `initialize` call. Tests call it.
+2. `deployABCImplementation(state, key, ...resolved addresses...)`, `virtual`: takes only the resolved
+   addresses its constructor takes, each the same in every proxy of the type, and none where it takes none. It
+   finds or creates `ABC` at the address of its creation code (below). Tests override it to inject a mock.
 3. `deployABCEntryImplementation()`, `virtual`: finds or creates a sub-contract implementation (an entry
    behind a beacon) the same way. Tests override it too.
 
@@ -132,7 +135,7 @@ checks the result with `_requireCreatedAt(impl, created)`. The check for code co
 occupied address reverts. `_recordImplementation` records an implementation once, for the fields the keys of
 the proxies running it share, with `*` in each field where they differ (`*::fxUSD::minter`).
 
-A dependency baked in as an immutable gets its own `deployABCEntry(state, key)` at a predictable address;
+A dependency given to `initialize` gets its own `deployABCEntry(state, key)` at a predictable address;
 `deployABC` predicts it with `_predictAddress(_key(key, "entrySubkey"))`, independent of order. Salt
 strings only through FactoryDeployer's `_saltString()`, `_predictAddress()` and `_key()`.
 
