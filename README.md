@@ -52,13 +52,17 @@ A UUPS-upgradeable ERC20 with role-gated minting and burning.
 - Includes ERC20Permit support
 - ERC165 interface detection for `IMintable`, `IBurnable`, `IBurnableFrom`
 
-## BaoPauser
+## HarborPauser
 
 A minimal UUPS contract used for emergency pausing via proxy upgrade.
 
-- Upgrade a proxy to `BaoPauser_v1` to disable all functionality
-- Uses `BaoFixedOwnable` with hardcoded Harbor multisig owner
+- Upgrade a proxy to `HarborPauser_v1` to refuse every call with `Paused`. It answers `paused()` true, and ERC-165 true
+  for `IHarborPauser_v1`.
+- Uses `HarborFixedOwnable`, with the Harbor multisig as its fixed owner, which alone can upgrade it
 - Upgrade back to the original implementation to restore functionality
+- Deployed through the factory at the address of the salt `harbor_v1::HarborPauser_v1`, the same on every chain:
+  `./run run-script script/DeployHarborPauser.s.sol --salt harbor_v1 --network <network> --broadcast --account <account>`
+- `harborPauser()`, in `script/src/Pausers.sol`, gives its address from that salt
 
 ## TokenHolder
 

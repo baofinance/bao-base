@@ -54,15 +54,19 @@ Given a build env (the fresh build-info directory validate produced, plus the pr
      the tag's whole declaration alone to the end of its line, a tag on a node of a kind it is not read on, a tag
      given twice for one field, and two upgrade references on one contract. A tag that solc does not keep is not
      seen: only the last NatSpec block before a declaration reaches the syntax tree.
+  6. TIES each initializer to its contract. `<Name>Initializer_v<N>` writes the storage of `<Name>_v<N>`, so each
+     struct it writes through is a struct of that contract's, the same declaration. A copy is refused even where it
+     is the same today: with two fields in each other's places it is still a documented successor of the
+     predecessor, and the values would be read back wrong. A write to a slot with no struct is not seen.
 
 The comparison functions take plain storageLayout dicts + a declarations map, so the rule is unit-testable
 with synthetic inputs; `main` is exercised end-to-end by building `.sol` fixtures and running this script.
 
-`checks` gives three checks: the links, the hardcoded namespace slots, and the tags. They share the module's id,
-`storage-successor`, whose explanation each problem links. A problem is named at the line of the declaration it is
-about: a link's successor contract, a slot's getter, a tag's declaration. No `bao-validate` directive exempts one: the
-remedy is the code, or the tag that documents its change. validate runs them with its others, and `main` reports them
-alone. Exit 0 if every check passes; 1 otherwise.
+`checks` gives four checks: the links, the hardcoded namespace slots, the tags, and the initializers. They share the
+module's id, `storage-successor`, whose explanation each problem links. A problem is named at the line of the
+declaration it is about: a link's successor contract, a slot's getter, a tag's declaration, an initializer. No
+`bao-validate` directive exempts one: the remedy is the code, or the tag that documents its change. validate runs them
+with its others, and `main` reports them alone. Exit 0 if every check passes; 1 otherwise.
 """
 
 import argparse
@@ -78,6 +82,7 @@ import sys
 from bao_base import log
 from bao_base.checks import Check, Problem, report
 from bao_base.solidity_source import SourceTree
+from bao_base.upgrade_references import initialized_contract
 from bao_base.validate_directives import CheckId
 
 LOGGER = logging.getLogger(__name__)
@@ -724,16 +729,16 @@ def _state_vars_by_id(build_info):
     return out
 
 
-def _inline_assembly_nodes(node):
-    """Yield every InlineAssembly node anywhere under `node`."""
+def _nodes_of_type(node, node_type):
+    """Yield every syntax-tree node of this type anywhere under `node`, itself included."""
     if isinstance(node, dict):
-        if node.get("nodeType") == "InlineAssembly":
+        if node.get("nodeType") == node_type:
             yield node
         for value in node.values():
-            yield from _inline_assembly_nodes(value)
+            yield from _nodes_of_type(value, node_type)
     elif isinstance(node, list):
         for item in node:
-            yield from _inline_assembly_nodes(item)
+            yield from _nodes_of_type(item, node_type)
 
 
 def _norm_slot(hexstr):
@@ -781,7 +786,7 @@ def _namespace_getters(build_info):
             ret_id = ret.get("id")
             sets_slot = False
             slot_const = None
-            for asm in _inline_assembly_nodes(fn.get("body")):
+            for asm in _nodes_of_type(fn.get("body"), "InlineAssembly"):
                 refs = asm.get("externalReferences", [])
                 if not any(r.get("declaration") == ret_id and r.get("isSlot") for r in refs):
                     continue
@@ -849,6 +854,68 @@ def _accessed_namespaces_by_contract(build_info):
         if owner.get(struct_id) not in chains.get(cid, {cid}):
             out.setdefault(cid, {})[namespace] = struct_id
     return out
+
+
+# ── initializer check: `<Name>Initializer_v<N>` writes a proxy's storage for `<Name>_v<N>` to read. The successor
+#    check compares each with the predecessor and never the two with each other, so what it cannot see is a struct of
+#    the initializer's own whose fields differ in place from the contract's. One declaration cannot differ from
+#    itself: the initializer's structs are the contract's. ─────────────────────────────────────────────────────────
+
+
+def _storage_structs(build_info, contract_node):
+    """The syntax-tree ids of the structs a contract's storage is written and read through: each struct with an
+    `@custom:storage-location` that the contract or one of its bases declares, and each struct that inline assembly in
+    their code points a storage variable at, by setting its `.slot`."""
+    found = {node["id"] for node in _inherited_structs(build_info, contract_node) if _NAMESPACE.search(_doc(node))}
+    for _path, base in _contracts(build_info):
+        if base["id"] not in contract_node["linearizedBaseContracts"]:
+            continue
+        struct_by_pointer = {
+            variable["id"]: variable["typeName"]["referencedDeclaration"]
+            for variable in _nodes_of_type(base, "VariableDeclaration")
+            if variable["storageLocation"] == "storage" and variable["typeName"]["nodeType"] == "UserDefinedTypeName"
+        }
+        for assembly in _nodes_of_type(base, "InlineAssembly"):
+            assigned = {
+                target["src"]
+                for assignment in _nodes_of_type(assembly["AST"], "YulAssignment")
+                for target in assignment["variableNames"]
+            }
+            found.update(
+                struct_by_pointer[reference["declaration"]]
+                for reference in assembly["externalReferences"]
+                if reference["isSlot"]
+                and reference["src"] in assigned
+                and reference["declaration"] in struct_by_pointer
+            )
+    return found
+
+
+def initializer_errors(build_info):
+    """Each deployable `<Name>Initializer_v<N>` with a storage struct that is not one of `<Name>_v<N>`'s, or with no
+    contract of that name in its compilation. Return a list of (where, message, node), the node being the
+    initializer's. A file one compilation holds under two paths gives two contracts of one name: the initializer's is
+    the one whose structs it shares."""
+    structs_by_id = _structs_by_id(build_info)
+    deployable = [node for _path, node in _contracts(build_info) if node.get("contractKind") == "contract"]
+    deployable = [node for node in deployable if not node["abstract"]]
+    errors = []
+    for node in deployable:
+        initialized = initialized_contract(node["name"])
+        if initialized is None:
+            continue
+        candidates = [other for other in deployable if other["name"] == initialized]
+        if not candidates:
+            errors.append(
+                (node["name"], f"no {initialized}, which its name says it initializes, is compiled with it", node)
+            )
+            continue
+        written = _storage_structs(build_info, node)
+        for struct_id in sorted(min((written - _storage_structs(build_info, c) for c in candidates), key=len)):
+            path, struct = structs_by_id[struct_id]
+            message = f"its storage is {path}:{struct['canonicalName']}, which is not a struct of {initialized}'s"
+            errors.append((node["name"], message, node))
+    return errors
 
 
 # ── unrecognized-tag check: a misspelled `@custom:bao-*` tag (bao-renamd-from, bao-retype-from, …) compiles
@@ -1111,10 +1178,10 @@ def initializable(build_infos):
 
 
 def checks(build_infos, root):
-    """The three checks of the build-infos: each link's successor, each hardcoded namespace slot, and each bao tag.
-    Each problem is named at its declaration's line, and given once: a file compiled in two build-infos gives its
-    findings in both. The probe that lays the linked structs out is built in the project at `root`. A link that
-    passes is said at INFO1."""
+    """The four checks of the build-infos: each link's successor, each hardcoded namespace slot, each bao tag, and
+    each initializer's storage. Each problem is named at its declaration's line, and given once: a file compiled in two
+    build-infos gives its findings in both. The probe that lays the linked structs out is built in the project at
+    `root`. A link that passes is said at INFO1."""
     checked, failures = check_builds(build_infos, root)
     failed = {f"{succ} <- {pred} [{ns or '-'}]" for _location, succ, pred, ns, _errs in failures}
     for link in checked:
@@ -1144,6 +1211,11 @@ def checks(build_infos, root):
             ),
         ]
     )
+    initializers = _once(
+        Problem(trees(at).location(node), f"{where}: {message}")
+        for at, build_info in enumerate(build_infos)
+        for where, message, node in initializer_errors(build_info)
+    )
     return [
         Check(
             name="each @custom:bao-upgrades-from link is a documented byte-compatible successor",
@@ -1169,6 +1241,11 @@ def checks(build_infos, root):
         Check(
             name="each @custom:bao-* tag is one storage-successor reads, written as it reads it",
             problems=tags,
+            id=CheckId.STORAGE_SUCCESSOR,
+        ),
+        Check(
+            name="each <Name>Initializer_v<N> writes storage through <Name>_v<N>'s own structs",
+            problems=initializers,
             id=CheckId.STORAGE_SUCCESSOR,
         ),
     ]

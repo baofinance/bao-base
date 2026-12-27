@@ -15,6 +15,11 @@ version therefore means deleting the annotation that names it.
 Whether the latest names the version actually deployed (v3 never shipped, so v4 should name v2) is not
 checked: the report holds names only.
 
+`<Name>Initializer_v<N>` is a contract that brings a proxy to `<Name>_v<N>`, from an earlier version or from
+none. Whatever its version, it names the predecessor `<Name>_v<N>` names, so the storage it writes is compared
+with the layout its contract is compared with, and it names none where its contract names none. One whose
+contract is not in the build fails. That its storage is its contract's own is storage_successor's check.
+
 Reads the report of OpenZeppelin upgrades-core `validate`, which lists each upgradeable contract on a
 line of its own and appends "(upgrades from <path>:<Name>)" exactly when the contract carries
 `@custom:oz-upgrades-from`, and the bao links: validate gives them from storage-successor, and the
@@ -50,6 +55,14 @@ _CONTRACT_LINE = re.compile(
 # the report's closing count, against which the parsed lines are checked
 _DETECTED = re.compile(r"\((?P<count>\d+) upgradeable contracts? detected")
 _VERSIONED = re.compile(r"^(?P<family>.+)_v(?P<version>\d+)$")
+_INITIALIZER = re.compile(r"^(?P<initialized>.+)Initializer(?P<version>_v\d+)$")
+
+
+def initialized_contract(name: str) -> str | None:
+    """The contract that the contract `name` brings a proxy to: `<Name>_v<N>` for `<Name>Initializer_v<N>`, and none
+    for any other name."""
+    named = _INITIALIZER.match(name)
+    return None if named is None else f"{named['initialized']}{named['version']}"
 
 
 def contract_lines(upgrades_core_report: Path) -> list[re.Match[str]]:
@@ -95,6 +108,8 @@ def check(root: Path, upgrades_core_report: Path, bao_predecessor: Mapping[str, 
     latest: dict[str, int] = {}
     for _contract, versioned in audited:
         latest[versioned["family"]] = max(latest.get(versioned["family"], 0), int(versioned["version"]))
+    in_build = {contract["name"] for contract in contracts}
+    named = predecessors(upgrades_core_report, bao_predecessor)
     failed: list[tuple[re.Match[str], str]] = []
     for contract, versioned in audited:
         name = contract["name"]
@@ -110,6 +125,20 @@ def check(root: Path, upgrades_core_report: Path, bao_predecessor: Mapping[str, 
                     f"{name}: declares BOTH @custom:oz-upgrades-from and @custom:bao-upgrades-from — use exactly one",
                 )
             )
+        elif (initialized := initialized_contract(name)) is not None:
+            expected = named.get(initialized)
+            if initialized not in in_build:
+                failed.append((contract, f"{name}: the build has no {initialized}, which its name says it initializes"))
+            elif predecessor != expected:
+                failed.append(
+                    (
+                        contract,
+                        f"{name}: names {predecessor or 'no contract'} as its predecessor, and {initialized}, which "
+                        f"it initializes, names {expected or 'no contract'}",
+                    )
+                )
+            else:
+                LOGGER.log(log.INFO1, f"{name} names the predecessor {initialized} names: {predecessor or 'none'}")
         elif predecessor is not None:
             tag = "oz" if oz_predecessor is not None else "bao"
             predecessor_versioned = _VERSIONED.match(predecessor)

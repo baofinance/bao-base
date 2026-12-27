@@ -145,6 +145,61 @@ def test_single_version_family_needs_no_annotation(inputs):
     assert audit(inputs, f"{FIXTURES}/SingleVersion.sol") == []
 
 
+def test_an_initializer_that_names_its_contracts_predecessor_passes(inputs):
+    # `<Name>Initializer_v<N>` brings a proxy to `<Name>_v<N>`, so both upgrade from the same version
+    assert audit(inputs, f"{FIXTURES}/InitializerSamePredecessor.sol") == []
+
+
+def test_an_initializer_of_a_first_version_needs_no_annotation(inputs):
+    # its contract has no predecessor to name, and so it has none
+    assert audit(inputs, f"{FIXTURES}/InitializerOfAFirstVersion.sol") == []
+
+
+@pytest.mark.parametrize(
+    "fixture, version, named, expected",
+    [
+        ("InitializerOtherPredecessor", 3, "InitializerOtherPredecessor_v1", "InitializerOtherPredecessor_v2"),
+        ("InitializerNoPredecessor", 2, "no contract", "InitializerNoPredecessor_v1"),
+    ],
+)
+def test_an_initializer_that_names_another_predecessor_than_its_contract_fails(
+    inputs, fixture, version, named, expected
+):
+    # its storage would be compared with another version's than its contract's is, or with none
+    failures = audit(inputs, f"{FIXTURES}/{fixture}.sol")
+    assert len(failures) == 1
+    assert (
+        f"{fixture}Initializer_v{version}: names {named} as its predecessor, and {fixture}_v{version}, which it "
+        f"initializes, names {expected}" in failures[0]
+    )
+
+
+def test_an_initializer_with_no_contract_of_its_name_and_version_fails(inputs):
+    # nothing says which storage it is to write
+    failures = audit(inputs, f"{FIXTURES}/InitializerNoContract.sol")
+    assert len(failures) == 1
+    assert (
+        "InitializerNoContractInitializer_v2: the build has no InitializerNoContract_v2, which its name says it "
+        "initializes" in failures[0]
+    )
+
+
+@pytest.mark.parametrize(
+    "name, initialized",
+    [
+        ("PoolInitializer_v4", "Pool_v4"),
+        ("PoolInitializer_v12", "Pool_v12"),
+        ("PoolInitializer", None),
+        ("Pool_v4", None),
+        ("PoolInitializerRead_v4", None),
+        ("Initializer_v1", None),
+    ],
+)
+def test_the_contract_an_initializer_is_named_for(name, initialized):
+    # the name before `Initializer`, at the initializer's own version
+    assert mod.initialized_contract(name) == initialized
+
+
 def test_report_whose_count_disagrees_with_its_lines_is_refused(tmp_path):
     # a change in the report's format must stop the audit, not leave it reading nothing and passing
     report = tmp_path / "oz-validate.txt"

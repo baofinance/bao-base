@@ -55,6 +55,14 @@ paths:
   `_initializeOwner`: those are the two guards it can read. A contract that needs a proxy of its own has
   such an initializer, or is reached through a one-off contract that has it, whose `initialize` writes the
   proxy's storage and upgrades the proxy to the contract in the same call. The run then records both.
+- **That one-off contract is named `<Name>Initializer_v<N>`, for the `<Name>_v<N>` it brings a proxy to**
+  (`StabilityPoolInitializer_v4`). It takes a proxy from any version before, or from none: `initialize` for a
+  new proxy, `migrate` for one on an earlier version, both through one function that writes the proxy's own
+  values and upgrades it. It names the predecessor its contract names. The two hold the same storage:
+  - It writes through its contract's own struct, `StabilityPool_v4.StabilityPoolStorage storage $`, never a
+    copy. `yarn validate` checks this, and the predecessor.
+  - The slot constant is declared once, at file level in the contract's file, and the initializer imports it.
+  - A test gives a new proxy and an upgraded one the same values, and compares their storage slot by slot.
 - **A caller that reads a contract asks for the interface it reads it through, then calls it through
   that interface.** It asks with a direct `IERC165(target).supportsInterface(type(I).interfaceId)`, never
   through OpenZeppelin's `ERC165Checker`, which answers false for a call that fails. `I` declares every
@@ -87,7 +95,7 @@ it calls an address that was never set.
 - **An immutable holds only a value that is the same in every proxy of the type.** A proxy's own values, its
   name and limits included, are storage: `StabilityPool_v4`'s `PoolValues`, each `HarborYieldEntry_v1`'s
   `vault`. A contract deployed with such values as immutables moves them to storage in its next version,
-  through a one-off contract that takes them as arguments (`StabilityPoolInitializer_v1`).
+  through an initializer contract that takes them as arguments (`StabilityPoolInitializer_v4`).
 - **An address the contract only accepts as a caller** is access control, not a dependency: it takes a
   role, which the owner grants (`HarborOwnableRoles`).
 

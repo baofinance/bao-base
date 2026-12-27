@@ -15,11 +15,12 @@ import subprocess
 
 import pytest
 
-from bao_base import log, storage_successor
+from bao_base import BAO_BASE, log, storage_successor
 from bao_base.solidity_source import SourceTree
 
 FIXTURES = "test/fixtures/BaoUpgradeFixtures.sol"
 GOOD = "test/fixtures/BaoUpgradeGood.sol"
+INITIALIZERS = "test/fixtures/BaoUpgradeInitializers.sol"
 SOLC_0828 = "test/fixtures/BaoUpgradeFixturesSolc0828.sol"
 SOLC_0830 = "test/fixtures/BaoUpgradeFixturesSolc0830.sol"
 ACROSS_COMPILERS = "test/fixtures/BaoUpgradeFixturesAcrossCompilers.sol"
@@ -259,6 +260,35 @@ def test_wrong_slot_getter_is_rejected(slot_errors):
     bad = [msg for w, msg in slot_errors.items() if w.startswith("SlotGetterWrong.")]
     assert bad, "a getter whose hardcoded slot mismatches its namespace was not caught"
     assert any("!=" in m for m in bad), bad
+
+
+def test_only_the_tie_to_its_contract_finds_an_initializer_of_other_storage(forge_project):
+    # an initializer that writes through a struct not its contract's own, or that has no contract, is reported at its
+    # declaration, and no other is. No other check has a problem here: a copy of the struct with two fields in each
+    # other's places is a good successor of the predecessor, at the right slot
+    if shutil.which("forge") is None:
+        pytest.skip("forge not available")
+    build_infos = storage_successor.compiled_build_infos(
+        str(build_info_dir(forge_project, "_bao_test_initializers", INITIALIZERS))
+    )
+    lines = (BAO_BASE / INITIALIZERS).read_text(encoding="utf-8").splitlines()
+
+    def declared(contract):
+        [line] = [number for number, text in enumerate(lines, start=1) if text.startswith(f"contract {contract} ")]
+        return f"{INITIALIZERS}:{line}: {contract}"
+
+    found = storage_successor.checks(build_infos, str(forge_project))
+
+    assert {check.name: [str(problem) for problem in check.problems] for check in found if check.problems} == {
+        "each <Name>Initializer_v<N> writes storage through <Name>_v<N>'s own structs": [
+            f"{declared('CopiedStructInitializer_v2')}: its storage is {INITIALIZERS}:CopiedStructStorage.S, which is "
+            "not a struct of CopiedStruct_v2's",
+            f"{declared('LocalPointerInitializer_v1')}: its storage is {INITIALIZERS}:FileLevelStruct, which is not a "
+            "struct of LocalPointer_v1's",
+            f"{declared('OtherVersionInitializer_v2')}: no OtherVersion_v2, which its name says it initializes, is "
+            "compiled with it",
+        ]
+    }
 
 
 def test_misspelled_bao_tag_is_rejected(forge_project):

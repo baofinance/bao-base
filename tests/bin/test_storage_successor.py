@@ -1773,10 +1773,45 @@ def test_a_tag_problem_is_named_at_the_declaration_that_carries_it(tmp_path):
 
 
 def test_each_check_is_storage_successors():
-    # the three checks share the module's id, and so its explanation
+    # the four checks share the module's id, and so its explanation
     found = mod.checks([_sources({})], ".")
 
-    assert [check.id for check in found] == [CheckId.STORAGE_SUCCESSOR] * 3
+    assert [check.id for check in found] == [CheckId.STORAGE_SUCCESSOR] * 4
+
+
+def _deployable(node_id, name, bases=(), namespace=None):
+    """A contract as the syntax tree gives one that is not abstract, with a struct `S` of this namespace when one is
+    given."""
+    structs = [("S", f"@custom:storage-location erc7201:{namespace}")] if namespace else []
+    return _contract(node_id, name, bases, structs) | {"contractKind": "contract", "abstract": False}
+
+
+@pytest.mark.parametrize("inherited", [1, 2])
+def test_an_initializers_contract_is_the_one_of_its_name_whose_structs_it_has(inherited):
+    # a dependency's file compiled under two paths gives two contracts of one name, each with a struct of its own: the
+    # initializer has the struct of the one it is compiled with, whichever comes first
+    build_info = _sources(
+        {
+            "src/Pool_v2.sol": [_deployable(1, "Pool_v2", namespace="fx.a")],
+            "lib/pool/src/Pool_v2.sol": [_deployable(2, "Pool_v2", namespace="fx.a")],
+            "src/PoolInitializer_v2.sol": [_deployable(3, "PoolInitializer_v2", bases=[inherited])],
+        }
+    )
+    assert mod.initializer_errors(build_info) == []
+
+
+def test_an_initializer_with_the_structs_of_no_contract_of_its_name_is_reported_once():
+    # of two contracts of the name, neither has the initializer's struct
+    initializer = _deployable(3, "PoolInitializer_v2", namespace="fx.a")
+    build_info = _sources(
+        {
+            "src/Pool_v2.sol": [_deployable(1, "Pool_v2", namespace="fx.a")],
+            "lib/pool/src/Pool_v2.sol": [_deployable(2, "Pool_v2", namespace="fx.a")],
+            "src/PoolInitializer_v2.sol": [initializer],
+        }
+    )
+    message = "its storage is src/PoolInitializer_v2.sol:PoolInitializer_v2.S, which is not a struct of Pool_v2's"
+    assert mod.initializer_errors(build_info) == [("PoolInitializer_v2", message, initializer)]
 
 
 def test_build_infos_without_compiled_output_are_passed_over(tmp_path):
