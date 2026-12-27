@@ -331,6 +331,15 @@ def test_permission_scope_flags_a_wildcard_on_a_state_changing_command(tmp_path)
     assert "chmod" in problems[0]
 
 
+def test_permission_scope_names_the_line_of_a_settings_file_it_cannot_parse(tmp_path):
+    # Its rules cannot be read, so the finding is where the parser stopped, as `<file>:<line>`, which VS Code opens.
+    repo = _init_repo(tmp_path / "host")
+    _write_local_settings(repo, [], tracked=True).write_text('{\n  "permissions" {}\n}\n')
+    assert doctor.claude_permission_scope_problems(repo) == [
+        '.claude/settings.local.json:2: not valid JSON: Unexpected "{" at column 17'
+    ]
+
+
 # ── tracked_but_ignored_problems: a .gitignore rule has no effect on an already-tracked file ──
 def test_tracked_but_ignored_none_when_the_ignored_file_is_untracked(tmp_path):
     # The normal, healthy arrangement: the rule matches a file git never took under management.
@@ -2306,6 +2315,19 @@ def test_a_project_declaring_no_bao_base_is_told_so_by_each_check_that_compares_
     ):
         assert len(found[name]) == 1 and found[name][0].startswith(_NO_BAO_BASE), (name, found[name])
     assert found["every endpoint a fork names is in foundry.toml"] == []
+
+
+# Editor settings that cannot be parsed are one finding, where the parser stopped, as `<file>:<line>`, which VS Code's
+# terminal opens at the line.
+def test_editor_settings_that_cannot_be_parsed_are_named_with_the_line(tmp_path):
+    project = tmp_path / "project"
+    bao_base = project / "lib" / "bao-base"
+    _write_files(bao_base, {".vscode/settings.json": "{}\n"})
+    _write_files(project, {".vscode/settings.json": '{\n  // the formatter\n  "ruff.path" []\n}\n'})
+
+    assert doctor.vscode_settings_problems(project, bao_base) == [
+        f'{project}/.vscode/settings.json:3: not valid JSON5: Unexpected "[" at column 15'
+    ]
 
 
 # The editor settings give Even Better TOML bao-base's taplo rules, `evenBetterToml.rules`, as they give it bao-base's

@@ -1329,6 +1329,26 @@ def test_verify_gives_its_caller_the_step_that_acts_on_each_check_not_as_approve
     }
 
 
+# A rule of the approved file that takes no change because its text is not escaped is printed at its line,
+# `<file>:<line>:`, after the diff, so it stands beside the step that acts on it.
+def test_verify_prints_a_rule_whose_text_is_not_escaped_between_the_diff_and_the_step(tmp_path):
+    approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"
+    approved.parent.mkdir(parents=True)
+    approved.write_text(
+        "names = [\n]\nrules = [\n  ['GOLD::pool', 'count()', '5', '7', 1],\n]\n"
+        "state = [\n  ['GOLD::pool', 'updatedAt', '(absent)', '<block time>'],\n]\n"
+    )
+
+    seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], readings=_GOLD_READINGS)
+
+    assert seen["status"] == 1, seen["stderr"]
+    lines = seen["stderr"].splitlines()
+    step = next(index for index, line in enumerate(lines) if line.startswith("      review: git difftool"))
+    named = f"      {_APPROVED_FOLDER}/{approved.name}:4: the rule takes no change; with `count\\(\\)` for `count()`, "
+    assert lines[step - 1].startswith(named), seen["stderr"]
+    assert "      +  ['GOLD::pool', 'count()', '5', '7']," in lines[: step - 1], seen["stderr"]
+
+
 # An approved file holding the received text, notes aside, passes.
 def test_verify_passes_when_the_approved_file_holds_the_received_text(tmp_path):
     approved = tmp_path / "work" / _APPROVED_FOLDER / f"{_SCRIPT}_Deploy.gold.approved.toml"

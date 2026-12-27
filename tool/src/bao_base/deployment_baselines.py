@@ -39,6 +39,7 @@ from pathlib import Path
 import tomlkit
 
 from bao_base import log
+from bao_base.checks import Location, unreadable
 from bao_base.deployment_recovery import (
     checkouts_by_repository,
     checkouts_of,
@@ -103,10 +104,10 @@ class UnreadableRecord(log.Failure):
             for number, line in enumerate(text.splitlines(), 1)
             if line.startswith(("<<<<<<< ", "||||||| ", ">>>>>>> ")) or line == "======="
         ]
-        lines = [f"{RECORD} is not valid JSON: {broken.msg} at line {broken.lineno}, column {broken.colno}"]
+        lines = [str(unreadable(RECORD, "JSON", broken))]
         if markers:
             lines += [
-                f"it holds merge-conflict markers at line(s) {', '.join(str(number) for number in markers)}",
+                f"it holds merge-conflict markers at {', '.join(str(Location(RECORD, number)) for number in markers)}",
                 f"keep one side whole: git checkout --ours {RECORD}, or git checkout --theirs {RECORD}",
                 "then run yarn verify-audit --write, which records from the state files what that side lacks",
             ]
@@ -488,7 +489,7 @@ def read_labels(repo_root: Path) -> dict[str, object]:
     try:
         return tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as broken:
-        raise UnreadableLabels(f"{LABELS} is not valid TOML: {broken}") from broken
+        raise UnreadableLabels(str(unreadable(LABELS, "TOML", broken))) from broken
 
 
 def label_errors(labels: dict[str, object], derived: Iterable[str]) -> list[tuple[str, str]]:

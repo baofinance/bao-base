@@ -36,6 +36,10 @@ file: the received text is left where the approved file goes, for a reviewer to 
 file's name. Its rules section then proposes a rule, noted `# proposed`, for each set of changes that differ in one
 place only (`render`), which the reviewer keeps, edits or deletes; against an approved file nothing is proposed. Nothing
 here writes an approved file.
+
+A state line's text copied into a rule is read as a regular expression, where brackets group, so `fee()` matches `fee`
+alone. A difference therefore names each rule that takes no change and takes some once its fields are escaped, with the
+fields to write so.
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from itertools import groupby
+from itertools import groupby, product
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +60,7 @@ from Crypto.Hash import keccak
 from eth_abi.exceptions import DecodingError
 
 from bao_base import deployment_snap
+from bao_base.checks import Location, Problem, unreadable
 
 # The sections of every approved file, before those of the execution's kinds
 SECTIONS = ("names", "rules", "state")
@@ -130,6 +135,9 @@ TRIVIAL_VALUES = frozenset({"0", "1", "true", "false", "1000000000000000000"})
 # escapes a field's text at these alone, so it reads as a rule written by hand
 SPECIAL = re.compile(r"[.^$*+?{}\[\]\\|()]")
 
+# A pattern's special characters, each captured but those of an escape and of `.*`, any text
+NOT_ESCAPED = re.compile(rf"\\.|\.\*|({SPECIAL.pattern})")
+
 
 @dataclass(frozen=True)
 class Kind:
@@ -153,12 +161,14 @@ class Readings:
 
 @dataclass(frozen=True)
 class Received:
-    """What `render` writes of a check's readings: `text`, compared with the approved file, and `ruled`, the changes
+    """What `render` writes of a check's readings: `text`, compared with the approved file; `ruled`, the changes
     the approved file's rules took, each rule's patterns and count followed by its changes, tab-separated, a blank line
-    between rules."""
+    between rules; and `unescaped`, the approved file's rules that take no change and take some once escaped, each its
+    line's number and what to write."""
 
     text: str
     ruled: str
+    unescaped: list[tuple[int, str]]
 
 
 @dataclass
@@ -441,7 +451,9 @@ def render(
     patterns match two or more changes that no rule proposed before it matches, the changes it will take. The approved
     and the proposed rules take the changes in one pass. Each kind of execution line follows in a section of its own.
     Each section's opening line is followed by what its entries' fields hold (`FIELDS`, an execution kind's its own),
-    whatever note the approved file holds after it."""
+    whatever note the approved file holds after it. An approved rule that takes no change is tried again with its fields
+    escaped (`NOT_ESCAPED`), the fewest that make it take a change no rule before it takes; one that then takes some is
+    listed with those fields and the number."""
     approved_lines, end_notes = _parse(approved or "")
     notes = {_key(line): line for line in approved_lines}
 
@@ -526,7 +538,8 @@ def render(
                 taken[rule].append(fields)
         return taken, kept
 
-    approved_rules = [line.entries[0] for line in approved_lines if line.section == "rules" and line.entries]
+    rule_lines = [line for line in approved_lines if line.section == "rules" and line.entries]
+    approved_rules = [line.entries[0] for line in rule_lines]
     proposed: list[tuple[str, ...]] = []
     if propose_rules:
         unruled = taking([rule[:-1] for rule in approved_rules])[1]
@@ -550,6 +563,27 @@ def render(
                 grouped.update(free)
     rules = [*(tuple(rule[:-1]) for rule in approved_rules), *proposed]
     taken, kept = taking(rules)
+
+    unescaped: list[tuple[int, str]] = []
+    for index, line in enumerate(rule_lines):
+        if taken[index]:
+            continue
+        rule = rules[index]
+        escaped = [NOT_ESCAPED.sub(lambda part: f"\\{part[1]}" if part[1] else part[0], pattern) for pattern in rule]
+        # each choice of fields to escape, the fewest first; none escaped is the rule as written, which takes nothing
+        choices = sorted(product((False, True), repeat=len(rule)), key=sum)[1:]
+        for choice in choices:
+            tried = tuple(new if chosen else old for chosen, new, old in zip(choice, escaped, rule))
+            try:
+                took = len(taking([*rules[:index], tried])[0][index])
+            except re.error:
+                # an escaped field has no group, so a later field that refers to one of its groups is no expression
+                continue
+            if took:
+                fields = ", ".join(f"`{new}` for `{old}`" for new, old in zip(tried, rule) if new != old)
+                why = "in a regular expression, a character such as `(` is text only after a backslash"
+                unescaped.append((line.number, f"the rule takes no change; with {fields}, it takes {took}: {why}"))
+                break
 
     out: list[str] = []
 
@@ -607,7 +641,7 @@ def render(
             listing.append("")
         listing.append("\t".join([*rule, str(len(took))]))
         listing.extend("\t".join(fields) for fields in took)
-    return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing))
+    return Received("".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in listing), unescaped)
 
 
 def suggestions(before: list[str], after: list[str], config: Mapping[str, str]) -> dict[str, str]:
@@ -628,52 +662,54 @@ def _strings(entry: object) -> bool:
     return isinstance(entry, list) and all(isinstance(value, str) for value in entry)
 
 
-def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
-    """What makes `approved` no approved file of a check whose execution has `kinds`, each kind's section word to what
-    its fields hold: not TOML, where the parser stopped; a section missing or not the check's; a line that is not one
-    whole entry; a name that is not a name and an address, or a name or an address mapped twice; a rule that is not its
-    four patterns and its count, or the first of whose patterns that is no regular expression on its own after the
-    rule's earlier ones, so a group it refers to is one an earlier pattern captures; a change that is not four strings;
-    an execution line that is not a string for each field its kind names; an address in the rules, the state or the
-    execution. A problem with a line's form quotes the line and says how its entry is written."""
+def problems(file: str, approved: str, kinds: Mapping[str, str]) -> list[Problem | str]:
+    """What makes `approved`, the text of `file`, no approved file of a check whose execution has `kinds`, each kind's
+    section word to what its fields hold: not TOML, where the parser stopped; a section missing or not the check's; a
+    line that is not one whole entry; a name that is not a name and an address, or a name or an address mapped twice; a
+    rule that is not its four patterns and its count, or the first of whose patterns that is no regular expression on
+    its own after the rule's earlier ones, so a group it refers to is one an earlier pattern captures; a change that is
+    not four strings; an execution line that is not a string for each field its kind names; an address in the rules, the
+    state or the execution. A problem with a line's form quotes the line and says how its entry is written. Each is a
+    `Problem` at its line, or text opened by `file` where it is of no line: a section missing, or a text the parser read
+    to its end."""
     try:
         tomllib.loads(approved)
     except tomllib.TOMLDecodeError as error:
-        return [f"not TOML: {error}"]
+        return [unreadable(file, "TOML", error)]
     lines, _ = _parse(approved)
     sections = (*SECTIONS, *kinds)
     words = {opened[1] for line in lines if (opened := OPENER.fullmatch(line.content)) is not None}
-    found = [
-        f"no `{section}` section: a section is written `{section} = [`, an entry a line, then `]`"
+    found: list[Problem | str] = [
+        f"{file}: no `{section}` section: a section is written `{section} = [`, an entry a line, then `]`"
         for section in sections
         if section not in words
     ]
-    first_name: dict[str, int] = {}
-    first_address: dict[str, int] = {}
+    first_name: dict[str, Location] = {}
+    first_address: dict[str, Location] = {}
     for line in lines:
-        quoted = f"line {line.number}, `{line.content}`"
+        here = Location(file, line.number)
+        quoted = f"`{line.content}`"
         opened = OPENER.fullmatch(line.content)
         if opened is not None and opened[1] not in sections:
-            found.append(f"{quoted}: no section; the sections are {', '.join(sections)}")
+            found.append(Problem(here, f"{quoted}: no section; the sections are {', '.join(sections)}"))
             continue
         if opened is not None or line.content == "]" or line.section not in sections:
             continue
         if len(line.entries) != 1:
-            found.append(f"{quoted}: not one whole entry; each entry is written on a line of its own")
+            found.append(Problem(here, f"{quoted}: not one whole entry; each entry is written on a line of its own"))
             continue
         entry = line.entries[0]
         if line.section == "names":
             if not (_strings(entry) and len(entry) == 2 and ADDRESS.fullmatch(entry[1])):
-                found.append(f"{quoted}: a name is written ['<name>', '<its address>']")
+                found.append(Problem(here, f"{quoted}: a name is written ['<name>', '<its address>']"))
                 continue
             name, address = entry
-            if name in first_name:
-                found.append(f"line {line.number} names {name} again, which line {first_name[name]} names")
-            else:
-                first_name[name] = line.number
-            first = first_address.setdefault(address.lower(), line.number)
-            if first != line.number:
-                found.append(f"line {line.number} maps {address} again, which line {first} maps")
+            first = first_name.setdefault(name, here)
+            if first != here:
+                found.append(Problem(here, f"names {name} again, which {first} names"))
+            first = first_address.setdefault(address.lower(), here)
+            if first != here:
+                found.append(Problem(here, f"maps {address} again, which {first} maps"))
             continue
         if line.section == "rules":
             if not (
@@ -683,10 +719,11 @@ def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
                 and type(entry[-1]) is int
                 and entry[-1] >= 0
             ):
-                found.append(
-                    f"{quoted}: a rule is written ['<contract>', '<reading>', '<value before>', '<value after>', "
+                written = (
+                    "a rule is written ['<contract>', '<reading>', '<value before>', '<value after>', "
                     "<how many changes it took>], each but the count a regular expression"
                 )
+                found.append(Problem(here, f"{quoted}: {written}"))
                 continue
             entry = entry[:-1]
             for index, pattern in enumerate(entry):
@@ -697,48 +734,45 @@ def problems(approved: str, kinds: Mapping[str, str]) -> list[str]:
                     re.compile(earlier + pattern)
                 except re.error as error:
                     at = None if error.pos is None else error.pos - len(earlier)
-                    found.append(
-                        f"line {line.number}: `{pattern}` is not a regular expression: "
-                        f"{re.error(error.msg, pattern, at)}"
-                    )
+                    fault = re.error(error.msg, pattern, at)
+                    found.append(Problem(here, f"`{pattern}` is not a regular expression: {fault}"))
                     break
         if line.section == "state" and not (_strings(entry) and len(entry) == 4):
-            found.append(
-                f"{quoted}: a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
-            )
+            written = "a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
+            found.append(Problem(here, f"{quoted}: {written}"))
             continue
         if line.section in kinds:
             columns = kinds[line.section].split(", ")
             if not (_strings(entry) and len(entry) == len(columns)):
                 written = ", ".join(f"'<{column}>'" for column in columns)
-                found.append(f"{quoted}: a line of `{line.section}` is written [{written}]")
+                found.append(Problem(here, f"{quoted}: a line of `{line.section}` is written [{written}]"))
                 continue
         for address in ADDRESS.findall("\t".join(entry)):
-            found.append(
-                f"line {line.number} holds the address {address}: an approved file writes each address as its name"
-            )
+            held = f"holds the address {address}: an approved file writes each address as its name"
+            found.append(Problem(here, held))
     return found
 
 
 class ApprovedFileRefused(Exception):
-    """An approved file `problems` finds fault with: its path, then each problem on a line of its own."""
+    """An approved file `problems` finds fault with: each problem on a line of its own, opened by the file's path."""
 
-    def __init__(self, approved: Path, found: list[str]) -> None:
-        super().__init__(f"{approved}:\n" + "\n".join(f"  {problem}" for problem in found))
+    def __init__(self, approved: Path, found: Sequence[Problem | str]) -> None:
+        super().__init__("\n".join(str(problem) for problem in found))
         self.approved = approved
-        self.found = found
 
 
 class NotApproved(Exception):
-    """A received text its approved file does not approve: the received file left beside it, and the unified diff of
-    the approved file and the received text."""
+    """A received text its approved file does not approve: the received file left beside it, the unified diff of
+    the approved file and the received text, and each of the approved file's rules that takes no change for want of
+    escaping, at its line."""
 
     reason = "not as approved"
 
-    def __init__(self, received: Path, diff: str) -> None:
+    def __init__(self, received: Path, diff: str, unescaped: Sequence[Problem] = ()) -> None:
         super().__init__(f"{received}: {self.reason}")
         self.received = received
         self.diff = diff
+        self.unescaped = unescaped
 
 
 class NoApprovedFile(NotApproved):
@@ -774,7 +808,7 @@ def verify_check(
     held = (
         "\n".join(f"{word} = [\n]\n" for word in (*SECTIONS, *readings.execution)) if missing else approved.read_text()
     )
-    found = problems(held, {word: kind.fields for word, kind in readings.execution.items()})
+    found = problems(str(approved), held, {word: kind.fields for word, kind in readings.execution.items()})
     if found:
         raise ApprovedFileRefused(approved, found)
     rendered = render(readings, held, proposals, placeholders, errors=errors, propose_rules=missing, views=views)
@@ -789,4 +823,5 @@ def verify_check(
     diff = "".join(difflib.unified_diff(*lines, str(approved), str(received)))
     if missing:
         raise NoApprovedFile(received, diff)
-    raise NotApproved(received, diff)
+    unescaped = [Problem(Location(str(approved), number), text) for number, text in rendered.unescaped]
+    raise NotApproved(received, diff, unescaped)

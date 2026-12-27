@@ -79,13 +79,14 @@ def run(
     index: int = 3,
     registry: dict | None = REGISTRY,
     refusal: str | None = None,
+    on_mainnet: bool = True,
 ) -> tuple[subprocess.CompletedProcess, Path, list[list[str]]]:
     """Run bao-anvil in a project folder whose fork-block registry is `registry`, with no script/ForkBlocks.s.sol for
     None, the listing refused with `refusal` when given, answering its question with `answer`, in the time zone `zone`,
     and return what it did, the local state folder, and each command the stubs were handed.
 
-    deployments/mainnet holds one state file; deployments/local/mainnet an older copy of it, a file of its own, and a
-    batch folder."""
+    deployments/mainnet holds one state file, or is not there where `on_mainnet` is false; deployments/local/mainnet
+    holds an older copy of that file, a file of its own, and a batch folder."""
     project = tmp_path / "project"
     (project / "script").mkdir(parents=True)
     (project / "foundry.toml").write_text("[profile.default]\n")
@@ -94,9 +95,10 @@ def run(
     (tmp_path / "registry.json").write_text(json.dumps(registry or {}))
     network = project / "deployments" / "mainnet"
     local = project / "deployments" / "local" / "mainnet"
-    network.mkdir(parents=True)
     (local / "batch").mkdir(parents=True)
-    (network / "harbor_v1.state.json").write_text(json.dumps(NETWORK_FILE))
+    if on_mainnet:
+        network.mkdir(parents=True)
+        (network / "harbor_v1.state.json").write_text(json.dumps(NETWORK_FILE))
     (local / "harbor_v1.state.json").write_text(json.dumps(EARLIER_LOCAL_FILE))
     (local / "pre1_3.state.json").write_text(json.dumps(LOCAL_ONLY_FILE))
     (local / "batch" / "Deploy.json").write_text("{}")
@@ -468,6 +470,35 @@ def test_the_folder_changed_is_named_by_its_full_path(tmp_path):
     assert copied in done.stderr.splitlines(), done.stderr
 
 
+# A project whose folder for the network holds no state file has nothing to copy: the run is refused, naming that folder
+# by its full path, before the local state folder is changed or a node started. The option and the typed answer alike.
+def test_copy_is_refused_where_the_network_has_no_state_files(tmp_path):
+    for case, (arguments, answer) in enumerate(((["--state", "copy"], ""), ([], "copy\n"))):
+        done, local, commands = run(
+            tmp_path / str(case),
+            "--network",
+            "mainnet",
+            "--block",
+            "latest",
+            *arguments,
+            answer=answer,
+            on_mainnet=False,
+        )
+
+        assert done.returncode == 1, arguments
+        network = local.parents[1] / "mainnet"
+        assert (
+            f"      {network}/ holds no state file to copy into {local}/: the node was not started"
+            in done.stderr.splitlines()
+        ), done.stderr
+        assert state_files(local) == {
+            "harbor_v1.state.json": EARLIER_LOCAL_FILE,
+            "pre1_3.state.json": LOCAL_ONLY_FILE,
+        }, arguments
+        assert (local / "batch" / "Deploy.json").exists(), arguments
+        assert commands == [], arguments
+
+
 def test_without_state_the_question_is_asked_and_nothing_starts_without_an_answer(tmp_path):
     # There is no default answer: only the one starting the node knows what its block holds of the deployments.
     project = tmp_path / "answered" / "project"
@@ -507,16 +538,20 @@ EMPTIER = "0x0Dab60d41dB6F37e99f3e1c03a64EE0b76c0AF0C"
 EMPTIER_LIBRARY = "0x" + "1b" * 20
 
 
-def _describes(tmp_path: Path, monkeypatch, held: set[str]) -> tuple[str | None, Path, list[list[str]]]:
+def _describes(
+    tmp_path: Path, monkeypatch, held: set[str], network_recorded: bool = True
+) -> tuple[str | None, Path, list[list[str]]]:
     """`local_state_refusal` run from `tmp_path` on a node holding code at `held`, for a local folder recording what
     the network's folder records, the proxy SILVER::minter, and a proxy, an implementation and a library of its own;
-    with the local folder, and each command cast was handed."""
+    with the local folder, and each command cast was handed. The network's folder is not there where
+    `network_recorded` is false."""
     monkeypatch.chdir(tmp_path)
     source, local = tmp_path / "deployments" / "mainnet", tmp_path / "deployments" / "local" / "mainnet"
     on_mainnet = {"proxies": {"SILVER::minter": {"address": ON_MAINNET_PROXY}}, "implementations": {}, "libraries": {}}
-    source.mkdir(parents=True)
     local.mkdir(parents=True)
-    (source / "harbor_v1.state.json").write_text(json.dumps(on_mainnet))
+    if network_recorded:
+        source.mkdir(parents=True)
+        (source / "harbor_v1.state.json").write_text(json.dumps(on_mainnet))
     (local / "harbor_v1.state.json").write_text(
         json.dumps(
             {
@@ -569,6 +604,16 @@ def test_a_local_folder_recording_contracts_the_node_lacks_is_refused_naming_eac
     run, *command = start.removeprefix(said).split()
     assert (tmp_path / run).resolve() == Path(__file__).resolve().parents[2] / "run", run
     assert command == ["anvil", "--network", "mainnet", "--block", "<block>", "--state", "copy"], start
+
+
+# Where the network has no state files there is nothing to copy, and an empty folder describes a fresh node: the command
+# the refusal ends with empties it.
+def test_the_refusal_says_to_empty_the_folder_where_the_network_has_no_state_files(tmp_path, monkeypatch):
+    refusal, _, _ = _describes(tmp_path, monkeypatch, set(), network_recorded=False)
+
+    assert refusal is not None
+    start = refusal.splitlines()[-1]
+    assert start.endswith("run anvil --network mainnet --block <block> --state empty"), start
 
 
 # The node stamps each new block 1 second after the last, whatever the wall clock, asked through cast: its clock then

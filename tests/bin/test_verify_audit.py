@@ -465,7 +465,7 @@ def test_an_unreadable_record_is_one_error_record(fix):
     assert status == 1, stdout + stderr
     errors = _errors(stderr)
     assert len(errors) == 1, stderr
-    assert errors[0].splitlines()[1].startswith("      deployed.json is not valid JSON"), stderr
+    assert errors[0].splitlines()[1].startswith("      deployed.json:1: not valid JSON: "), stderr
     assert "Traceback" not in stderr, stderr
 
 

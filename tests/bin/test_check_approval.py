@@ -4,6 +4,7 @@ their values, notes ignored."""
 
 import json
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 import eth_abi.abi
@@ -965,6 +966,85 @@ def test_a_rules_count_other_than_approved_fails(tmp_path: Path):
     assert "+" + _rule(*rule, 2) in diff
 
 
+def _unescaped(tmp_path: Path, changed: list[str], *rules: str) -> list[str]:
+    """What the comparison says of `rules`, from line 7 of an approved file that approves no other change, where the
+    readings `changed`, each a contract and a reading, went from 3 to 0: each line less the approved file's path."""
+    approved = tmp_path / "check.approved.toml"
+    approved.write_text(_with(NAMES_ONLY, "rules", *rules))
+    readings = _readings([f"{reading}\t3" for reading in changed], [f"{reading}\t0" for reading in changed])
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+    return [str(problem).removeprefix(f"{approved}:") for problem in differs.value.unescaped]
+
+
+_TEXT_ONLY_ESCAPED = "in a regular expression, a character such as `(` is text only after a backslash"
+
+
+# A state line's fields copied into a rule are read as regular expressions, where brackets group: the rule takes no
+# change. The comparison names the rule at its line, each field to write escaped, and the number of changes the rule
+# then takes. A field that matches as written is not named, its own group included.
+def test_a_rule_whose_text_is_not_escaped_is_named_with_the_fields_that_take_its_changes(tmp_path: Path):
+    approved = tmp_path / "check.approved.toml"
+    approved.write_text(
+        _with(NAMES_ONLY, "rules", _rule("pool(One|Two)", "CONFIGURATOR_ROLE()", "(absent)", "[0-9]+", 2))
+    )
+    readings = _readings([], ["poolOne\tCONFIGURATOR_ROLE()\t16", "poolTwo\tCONFIGURATOR_ROLE()\t16"])
+
+    with pytest.raises(check_approval.NotApproved) as differs:
+        check_approval.verify_check(readings, approved, tmp_path / "ruled.tsv")
+
+    assert [str(problem) for problem in differs.value.unescaped] == [
+        f"{approved}:7: the rule takes no change; with `CONFIGURATOR_ROLE\\(\\)` for `CONFIGURATOR_ROLE()`, "
+        f"`\\(absent\\)` for `(absent)`, it takes 2: {_TEXT_ONLY_ESCAPED}"
+    ]
+
+
+# A field is shown as a proposed rule writes it: each special character escaped, `.*` and what is escaped already kept.
+@pytest.mark.parametrize(
+    ("written", "reading", "escaped"),
+    [
+        ("balanceOf(BTC::.*)", "balanceOf(BTC::a)", r"balanceOf\(BTC::.*\)"),
+        ("ratios[0]", "ratios[0]", r"ratios\[0\]"),
+        (r"config\(\).ratios[0]", "config().ratios[0]", r"config\(\)\.ratios\[0\]"),
+        ("code of *::pool", "code of *::pool", r"code of \*::pool"),
+    ],
+    ids=["a call", "an index", "partly escaped", "a star"],
+)
+def test_a_field_not_escaped_is_shown_as_a_proposed_rule_writes_it(
+    tmp_path: Path, written: str, reading: str, escaped: str
+):
+    assert _unescaped(tmp_path, [f"minter\t{reading}"], _rule("minter", written, "3", "0", 1)) == [
+        f"7: the rule takes no change; with `{escaped}` for `{written}`, it takes 1: {_TEXT_ONLY_ESCAPED}"
+    ]
+
+
+# The count is of the changes the rule then takes in its place: those an earlier rule takes are not among them.
+def test_the_changes_counted_for_a_rule_not_escaped_are_those_no_earlier_rule_takes(tmp_path: Path):
+    changed = ["minter\tcount(to a)", "minter\tcount(to b)", "minter\tcount(to c)"]
+    first, second = _rule("minter", r"count\(to a\)", "3", "0", 1), _rule("minter", "count(to .*)", "3", "0", 3)
+
+    assert _unescaped(tmp_path, changed, first, second) == [
+        "8: the rule takes no change; with `count\\(to .*\\)` for `count(to .*)`, it takes 2: " + _TEXT_ONLY_ESCAPED
+    ]
+
+
+# A rule is named only where escaping makes it take a change: not one that takes changes as written, one whose change
+# is not among those read, one whose change an earlier rule takes, or one that then refers to a group no pattern has.
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [_rule("minter", r"fee\(\)", "3", "0", 5)],
+        [_rule("minter", "gone()", "3", "0", 1)],
+        [_rule("minter", ".*", "3", "0", 5), _rule("minter", "fee()", "3", "0", 1)],
+        [_rule("minter", "fee()", "3", r"0\1", 1)],
+        [],
+    ],
+    ids=["takes a change", "its change is not read", "an earlier rule takes it", "its group is gone", "no rule"],
+)
+def test_a_rule_that_escaping_does_not_help_is_not_named(tmp_path: Path, rules: list[str]):
+    assert _unescaped(tmp_path, ["minter\tfee()"], *rules) == []
+
+
 # The changes each rule took are listed for the reviewer, tab-separated, as the received text's values: each rule's
 # patterns and count, then its changes, a blank line between rules, a rule that took none alone. The listing is written
 # when the comparison fails too.
@@ -1156,14 +1236,31 @@ def test_the_comparison_reads_values_whatever_the_spacing_and_quoting(tmp_path: 
     assert not (tmp_path / "check.received.toml").exists()
 
 
-# A file that is not TOML is refused with the parser's account of where it stopped, its line and column.
+# The path an approved file is refused under, as a check gives it: relative to the folder the command runs in
+APPROVED_FILE = "script/verify/check.approved.toml"
+
+
+def _refusals(approved: str, kinds: Mapping[str, str]) -> list[str]:
+    """Each problem of the file `APPROVED_FILE` holding `approved`, as it is printed: `<file>:<line>: <problem>`, which
+    VS Code's terminal opens at the line, or `<file>: <problem>` for one that is of no line."""
+    return [str(problem) for problem in check_approval.problems(APPROVED_FILE, approved, kinds)]
+
+
+# A file that is not TOML is refused at the line the parser stopped at, with the parser's account, its column in it.
 def test_an_approved_file_that_is_not_toml_is_refused_with_where_the_parser_stopped():
     approved = APPROVED.replace("'5', '0'],", "'5' '0'],")
 
-    (found,) = check_approval.problems(approved, {})
+    (found,) = _refusals(approved, {})
 
-    assert found.startswith("not TOML: ")
+    assert found.startswith(f"{APPROVED_FILE}:12: not valid TOML: ")
     assert "(at line 12, column " in found
+
+
+# A file the parser read to its end, still inside an array, stopped at no line: it is refused by its name alone.
+def test_an_approved_file_that_ends_inside_an_array_is_refused_by_its_name():
+    (found,) = _refusals("names = [\n", {})
+
+    assert found.startswith(f"{APPROVED_FILE}: not valid TOML: ")
 
 
 # Each entry is on a line of its own, so a line copied across in a diff tool is one whole entry: a line holding two
@@ -1178,10 +1275,10 @@ def test_an_entry_not_on_a_line_of_its_own_is_refused():
     )
     refusal = "not one whole entry; each entry is written on a line of its own"
 
-    assert check_approval.problems(approved, {}) == [
-        f"line 10, `['minter', 'fee', '3', '4'], ['minter', 'limit', '2', '7'],`: {refusal}",
-        f"line 11, `['minter', 'cap', '1',`: {refusal}",
-        f"line 12, `'2'],`: {refusal}",
+    assert _refusals(approved, {}) == [
+        f"{APPROVED_FILE}:10: `['minter', 'fee', '3', '4'], ['minter', 'limit', '2', '7'],`: {refusal}",
+        f"{APPROVED_FILE}:11: `['minter', 'cap', '1',`: {refusal}",
+        f"{APPROVED_FILE}:12: `'2'],`: {refusal}",
     ]
 
 
@@ -1201,21 +1298,21 @@ def test_a_rule_not_written_as_four_patterns_and_a_count_is_refused():
         "took>], each but the count a regular expression"
     )
 
-    assert check_approval.problems(approved, {}) == [
-        f"line {7 + index}, `{line}`: {refusal}" for index, line in enumerate(lines)
+    assert _refusals(approved, {}) == [
+        f"{APPROVED_FILE}:{7 + index}: `{line}`: {refusal}" for index, line in enumerate(lines)
     ]
 
 
 # A section missing, or one the check has not, is refused, saying how a section is written and which there are: a
-# batch's check has a section for each kind of execution line, and none named `execution`.
+# batch's check has a section for each kind of execution line, and none named `execution`. A missing one is of no line.
 def test_a_missing_or_unknown_section_is_refused():
     approved = NAMES_ONLY.replace("rules = [\n", "rule = [\n") + "\nexecution = [\n]\n"
 
-    assert check_approval.problems(approved, TRANSFERS) == [
-        "no `rules` section: a section is written `rules = [`, an entry a line, then `]`",
-        "no `transfers` section: a section is written `transfers = [`, an entry a line, then `]`",
-        "line 6, `rule = [`: no section; the sections are names, rules, state, transfers",
-        "line 12, `execution = [`: no section; the sections are names, rules, state, transfers",
+    assert _refusals(approved, TRANSFERS) == [
+        f"{APPROVED_FILE}: no `rules` section: a section is written `rules = [`, an entry a line, then `]`",
+        f"{APPROVED_FILE}: no `transfers` section: a section is written `transfers = [`, an entry a line, then `]`",
+        f"{APPROVED_FILE}:6: `rule = [`: no section; the sections are names, rules, state, transfers",
+        f"{APPROVED_FILE}:12: `execution = [`: no section; the sections are names, rules, state, transfers",
     ]
 
 
@@ -1226,8 +1323,8 @@ def test_an_execution_line_not_written_as_its_kinds_fields_is_refused():
     approved = _with(f"{NAMES_ONLY}\ntransfers = [\n]\n", "transfers", *(f"  {line}" for line in lines))
     refusal = "a line of `transfers` is written ['<token>', '<from>', '<to>', '<amount in wei>']"
 
-    assert check_approval.problems(approved, TRANSFERS) == [
-        f"line {13 + index}, `{line}`: {refusal}" for index, line in enumerate(lines)
+    assert _refusals(approved, TRANSFERS) == [
+        f"{APPROVED_FILE}:{13 + index}: `{line}`: {refusal}" for index, line in enumerate(lines)
     ]
 
 
@@ -1235,18 +1332,19 @@ def test_an_execution_line_not_written_as_its_kinds_fields_is_refused():
 def test_an_approved_file_with_an_address_outside_its_names_is_refused():
     approved = _with(f"{APPROVED}\ntransfers = [\n]\n", "transfers", f"  ['anchor', '{HOLDER}', 'minter', '7'],")
 
-    assert check_approval.problems(approved, TRANSFERS) == [
-        f"line 17 holds the address {HOLDER}: an approved file writes each address as its name"
+    assert _refusals(approved, TRANSFERS) == [
+        f"{APPROVED_FILE}:17: holds the address {HOLDER}: an approved file writes each address as its name"
     ]
 
 
-# An approved file whose names map a name twice, or an address twice, is refused, naming both lines.
+# An approved file whose names map a name twice, or an address twice, is refused, naming both lines, each with its
+# file.
 def test_an_approved_file_mapping_a_name_or_an_address_twice_is_refused():
     approved = _with(APPROVED, "names", _entry("minter", HOLDER), _entry("holder", TOKEN))
 
-    assert check_approval.problems(approved, {}) == [
-        "line 5 names minter again, which line 3 names",
-        f"line 6 maps {TOKEN} again, which line 4 maps",
+    assert _refusals(approved, {}) == [
+        f"{APPROVED_FILE}:5: names minter again, which {APPROVED_FILE}:3 names",
+        f"{APPROVED_FILE}:6: maps {TOKEN} again, which {APPROVED_FILE}:4 maps",
     ]
 
 
@@ -1256,9 +1354,9 @@ def test_an_approved_state_line_that_is_not_a_change_is_refused():
     approved = _with(APPROVED.replace("'5', '0'],", "'0'],"), "state", "  ['minter', 'fee', 3, 4],")
     change = "a change is written ['<contract>', '<reading>', '<value before>', '<value after>']"
 
-    assert check_approval.problems(approved, {}) == [
-        f"line 11, `['minter', 'fee', 3, 4],`: {change}",
-        f"line 13, `['minter', 'peggedTokenBalance()', '0'],`: {change}",
+    assert _refusals(approved, {}) == [
+        f"{APPROVED_FILE}:11: `['minter', 'fee', 3, 4],`: {change}",
+        f"{APPROVED_FILE}:13: `['minter', 'peggedTokenBalance()', '0'],`: {change}",
     ]
 
 
@@ -1266,8 +1364,8 @@ def test_an_approved_state_line_that_is_not_a_change_is_refused():
 def test_an_approved_rules_pattern_that_is_not_a_regular_expression_is_refused():
     approved = _with(APPROVED, "rules", _rule("minter", "balanceOf(", ".*", "0", 1))
 
-    assert check_approval.problems(approved, {}) == [
-        "line 8: `balanceOf(` is not a regular expression: missing ), unterminated subpattern at position 9"
+    assert _refusals(approved, {}) == [
+        f"{APPROVED_FILE}:8: `balanceOf(` is not a regular expression: missing ), unterminated subpattern at position 9"
     ]
 
 
@@ -1280,7 +1378,7 @@ def test_an_approved_rule_may_refer_to_a_group_an_earlier_pattern_captured():
         _rule("(?P<contract>min)ter", "fee", ".*", "(?P=contract)", 1),
     )
 
-    assert check_approval.problems(approved, {}) == []
+    assert _refusals(approved, {}) == []
 
 
 # Each pattern is a regular expression on its own, given its rule's earlier ones: one unbalanced alone is refused, at
@@ -1288,13 +1386,13 @@ def test_an_approved_rule_may_refer_to_a_group_an_earlier_pattern_captured():
 def test_an_approved_rules_pattern_unbalanced_alone_is_refused_though_the_rule_balances():
     approved = _with(APPROVED, "rules", _rule("minter", "fee(", ")", "0", 1))
 
-    assert check_approval.problems(approved, {}) == [
-        "line 8: `fee(` is not a regular expression: missing ), unterminated subpattern at position 3"
+    assert _refusals(approved, {}) == [
+        f"{APPROVED_FILE}:8: `fee(` is not a regular expression: missing ), unterminated subpattern at position 3"
     ]
 
 
 # An approved file with problems is refused before its names and notes are read, so a name without its address is
-# reported, not met as a crash; the refusal gives the file's path, then each problem on a line of its own.
+# reported, not met as a crash; the refusal gives each problem on a line of its own, under the path given for the file.
 def test_an_approved_file_with_problems_is_refused_before_it_is_read_each_problem_listed(tmp_path: Path):
     approved = tmp_path / "check.approved.toml"
     approved.write_text(
@@ -1305,9 +1403,8 @@ def test_an_approved_file_with_problems_is_refused_before_it_is_read_each_proble
         check_approval.verify_check(_readings([], []), approved, tmp_path / "ruled.tsv")
 
     assert str(refused.value) == (
-        f"{approved}:\n"
-        "  line 4, `['anchor'],`: a name is written ['<name>', '<its address>']\n"
-        f"  line 12 holds the address {HOLDER}: an approved file writes each address as its name"
+        f"{approved}:4: `['anchor'],`: a name is written ['<name>', '<its address>']\n"
+        f"{approved}:12: holds the address {HOLDER}: an approved file writes each address as its name"
     )
 
 

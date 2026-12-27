@@ -26,6 +26,8 @@ from bao_base.deployment_baselines import (
     Pending,
     Tag,
     UnknownSchema,
+    UnreadableLabels,
+    UnreadableRecord,
     add,
     add_labels,
     commit_reach,
@@ -45,6 +47,7 @@ from bao_base.deployment_baselines import (
     pending_tags,
     push_to_origin,
     read_baselines,
+    read_labels,
     remove_labels,
     replaced_tags,
     stale_tags,
@@ -259,6 +262,33 @@ def test_a_schema_it_does_not_know_stops_it_rather_than_being_misread(tmp_path):
 
     with pytest.raises(UnknownSchema):
         read_baselines(tmp_path)
+
+
+def test_a_record_a_merge_left_in_conflict_is_refused_at_each_marker_with_the_repair(tmp_path):
+    # The record is refused at the line its parser stopped at, then each marker the merge left is named by its own
+    # line, in the `<file>:<line>` form VS Code's terminal opens, and the repair follows.
+    (tmp_path / RECORD).write_text('{\n<<<<<<< ours\n  "a": 1\n=======\n  "a": 2\n>>>>>>> theirs\n}\n')
+
+    with pytest.raises(UnreadableRecord) as refused:
+        read_baselines(tmp_path)
+
+    stopped, markers, *repair = str(refused.value).splitlines()
+    assert stopped.startswith("deployed.json:2: not valid JSON: ")
+    assert markers == "it holds merge-conflict markers at deployed.json:2, deployed.json:4, deployed.json:6"
+    assert repair == [
+        "keep one side whole: git checkout --ours deployed.json, or git checkout --theirs deployed.json",
+        "then run yarn verify-audit --write, which records from the state files what that side lacks",
+    ]
+
+
+def test_a_labels_file_that_is_not_toml_is_refused_at_the_line_its_parser_stopped_at(tmp_path):
+    # A person writes the labels file, so the refusal opens it where it is to be put right.
+    (tmp_path / LABELS).write_text('"deploy/one" = "the first"\n"deploy/two" "the second"\n')
+
+    with pytest.raises(UnreadableLabels) as refused:
+        read_labels(tmp_path)
+
+    assert str(refused.value).startswith("deployed-labels.toml:2: not valid TOML: ")
 
 
 def test_the_record_declares_its_schema(tmp_path):
