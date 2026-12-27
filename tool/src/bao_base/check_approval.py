@@ -56,10 +56,7 @@ from Crypto.Hash import keccak
 from eth_abi.exceptions import DecodingError
 
 from bao_base import deployment_snap
-from bao_base.checks import Location, Problem
-
-# Where tomllib's parser stopped, the line captured, as its message ends; a text it read to its end has no such line
-STOPPED = re.compile(r"\(at line (\d+), column \d+\)$")
+from bao_base.checks import Location, Problem, unreadable
 
 # The sections of every approved file, before those of the execution's kinds
 SECTIONS = ("names", "rules", "state")
@@ -645,9 +642,7 @@ def problems(file: str, approved: str, kinds: Mapping[str, str]) -> list[Problem
     try:
         tomllib.loads(approved)
     except tomllib.TOMLDecodeError as error:
-        text = f"not TOML: {error}"
-        stopped = STOPPED.search(str(error))
-        return [f"{file}: {text}" if stopped is None else Problem(Location(file, int(stopped[1])), text)]
+        return [unreadable(file, "TOML", error)]
     lines, _ = _parse(approved)
     sections = (*SECTIONS, *kinds)
     words = {opened[1] for line in lines if (opened := OPENER.fullmatch(line.content)) is not None}

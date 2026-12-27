@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 from bao_base import log, program, summary
+from bao_base.checks import unreadable
 
 LOGGER = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         scripts = json.loads(package_json.read_text()).get("scripts") or {}
     except json.JSONDecodeError as error:
-        LOGGER.error(f"package.json in {Path.cwd()} is not valid JSON: {error}")
+        LOGGER.error(str(unreadable(str(Path.cwd() / package_json), "JSON", error)))
         return 1
     if name not in scripts:
         LOGGER.info(f"{name}: no '{name}' script in package.json, which is fine — it is an optional script")

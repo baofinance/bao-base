@@ -132,13 +132,13 @@ def test_a_failing_script_outranks_its_output(tmp_path):
 def test_an_unreadable_package_json_is_an_error_not_an_absent_script(tmp_path):
     # A malformed package.json makes the lookup fail, and treating that as "the script is not
     # defined" would report a broken repo as a healthy one with nothing to run. The check knows only
-    # that it could not read the file, so that is what it says.
+    # that it could not read the file, so that is what it says, at the line the parser stopped at.
     project = tmp_path / "project"
     project.mkdir()
-    (project / "package.json").write_text("{ not json")
+    (project / "package.json").write_text('{\n  "scripts" {}\n}\n')
     result = subprocess.run([str(SCRIPT), "debug"], cwd=project, capture_output=True, text=True)
     assert result.returncode != 0
-    assert "package.json" in result.stderr
+    assert f"      {project}/package.json:2: not valid JSON: " in result.stderr, result.stderr
 
 
 def test_a_missing_script_name_is_rejected(tmp_path):

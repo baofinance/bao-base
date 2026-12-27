@@ -17,7 +17,9 @@ A check with an id is explained in a file of `EXPLANATIONS`, which each of its p
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import textwrap
 from collections.abc import Sequence
 from typing import NamedTuple
@@ -52,6 +54,26 @@ class Problem(NamedTuple):
 
     def __str__(self) -> str:
         return f"{self.location}: {self.text}"
+
+
+# Where a parser stopped, its line captured, as its message gives it: tomllib's ends `(at line 3, column 7)`, json5's
+# starts `<string>:3 `. A text tomllib read to its end, and an empty one given to json5, have no line in the message.
+_STOPPED = re.compile(r"\(at line (\d+), column \d+\)$|^<string>:(\d+) ")
+
+
+def unreadable(file: str, language: str, error: ValueError) -> Problem | str:
+    """The problem of `file`, whose text is not valid `language`, from the `error` json, json5 or tomllib raised on it:
+    at the line the parser stopped at, or text opened by `file` where the parser gives no line."""
+    stopped = _STOPPED.search(str(error))
+    if isinstance(error, json.JSONDecodeError):
+        line = error.lineno
+    elif stopped is not None:
+        line = int(stopped[1] or stopped[2])
+    else:
+        return f"{file}: not valid {language}: {error}"
+    # json5 opens its message with a location of its own, in a file it calls <string>
+    account = str(error).removeprefix(f"<string>:{line} ")
+    return Problem(Location(file, line), f"not valid {language}: {account}")
 
 
 class Check(NamedTuple):

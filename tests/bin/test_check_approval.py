@@ -1173,7 +1173,7 @@ def test_an_approved_file_that_is_not_toml_is_refused_with_where_the_parser_stop
 
     (found,) = _refusals(approved, {})
 
-    assert found.startswith(f"{APPROVED_FILE}:12: not TOML: ")
+    assert found.startswith(f"{APPROVED_FILE}:12: not valid TOML: ")
     assert "(at line 12, column " in found
 
 
@@ -1181,7 +1181,7 @@ def test_an_approved_file_that_is_not_toml_is_refused_with_where_the_parser_stop
 def test_an_approved_file_that_ends_inside_an_array_is_refused_by_its_name():
     (found,) = _refusals("names = [\n", {})
 
-    assert found.startswith(f"{APPROVED_FILE}: not TOML: ")
+    assert found.startswith(f"{APPROVED_FILE}: not valid TOML: ")
 
 
 # Each entry is on a line of its own, so a line copied across in a diff tool is one whole entry: a line holding two

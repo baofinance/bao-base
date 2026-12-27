@@ -19,7 +19,7 @@ from typing import Any, cast
 import json5
 
 from bao_base import BAO_BASE, check_approval, columns, log, uv_environment, workflow_copy
-from bao_base.checks import Check, report
+from bao_base.checks import Check, report, unreadable
 from bao_base.deployment_baselines import (
     RECORD,
     OriginUnanswered,
@@ -1295,7 +1295,7 @@ def vscode_settings_problems(repo_root: Path, bao_base_root: Path | None) -> lis
     try:
         repo = json5.loads(repo_file.read_text())
     except ValueError as exc:
-        return [f"{repo_file} is not valid JSON5: {exc}"]
+        return [str(unreadable(str(repo_file), "JSON5", exc))]
     canonical = json5.loads(canonical_file.read_text())
 
     absent: list[str] = []
@@ -1667,7 +1667,7 @@ def claude_permission_scope_problems(repo_root: Path) -> list[str]:
         try:
             settings = json5.loads(settings_file.read_text())
         except ValueError as exc:
-            problems.append(f".claude/{name} is not valid JSON: {exc}")
+            problems.append(str(unreadable(f".claude/{name}", "JSON", exc)))
             continue
         allow = settings.get("permissions", {}).get("allow", [])
         found = [

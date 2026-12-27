@@ -11,13 +11,16 @@ Every tool's checks render through here, in the theme every tool's output shares
 from __future__ import annotations
 
 import io
+import json
+import tomllib
 
+import json5
 import pytest
 from rich.color import ColorSystem
 from rich.console import Console
 
 from bao_base import BAO_BASE, log
-from bao_base.checks import THEME, Check, Location, Problem, report
+from bao_base.checks import THEME, Check, Location, Problem, report, unreadable
 
 PASSING = Check("a passing check", "why it is here", "what ignoring it costs", [])
 FAILING = Check("a failing check", "why it is here", "what ignoring it costs", ["something: is wrong"])
@@ -111,6 +114,49 @@ def test_a_problem_with_no_location_prints_as_its_text(monkeypatch, capsys):
     found = printed([FAILING], capsys)
 
     assert "    * something: is wrong" in found.splitlines(), found
+
+
+@pytest.mark.parametrize(
+    "parse, language, text, expected",
+    [
+        (
+            json.loads,
+            "JSON",
+            '{\n  "a" 1\n}\n',
+            "a.file:2: not valid JSON: Expecting ':' delimiter: line 2 column 7 (char 8)",
+        ),
+        (json5.loads, "JSON5", '{\n  "a" 1\n}\n', 'a.file:2: not valid JSON5: Unexpected "1" at column 7'),
+        (
+            tomllib.loads,
+            "TOML",
+            "a = 1\nb = [1 2]\n",
+            "a.file:2: not valid TOML: Unclosed array (at line 2, column 8)",
+        ),
+    ],
+    ids=["json", "json5", "tomllib"],
+)
+def test_a_file_its_parser_refuses_is_a_problem_at_the_line_the_parser_stopped_at(parse, language, text, expected):
+    # the error is the parser's own, so a release of a parser that words its line another way fails here
+    with pytest.raises(ValueError) as refused:
+        parse(text)
+
+    assert str(unreadable("a.file", language, refused.value)) == expected
+
+
+@pytest.mark.parametrize(
+    "parse, language, text, expected",
+    [
+        (json5.loads, "JSON5", "", "a.file: not valid JSON5: Empty strings are not legal JSON5"),
+        (tomllib.loads, "TOML", "a = [\n", "a.file: not valid TOML: Invalid value (at end of document)"),
+    ],
+    ids=["an empty file, json5", "a file read to its end, tomllib"],
+)
+def test_a_file_its_parser_refuses_at_no_line_is_named_alone(parse, language, text, expected):
+    # the parser gives no line, so none is claimed
+    with pytest.raises(ValueError) as refused:
+        parse(text)
+
+    assert unreadable("a.file", language, refused.value) == expected
 
 
 def test_a_problem_links_its_checks_explanation(monkeypatch, capsys):
