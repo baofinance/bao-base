@@ -8,7 +8,7 @@
 | script/deployment/ConfigChain.sol       | ✓ 100% (2/2)       | ✓ 100% (1/1)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
 | script/deployment/DeployReporting.sol   | X  76% (51/67)     | X  71% (39/55)     | X  94% (16/17)   | ✓ 100% (14/14)   |
 | script/deployment/Deployer.sol          | X  99% (69/70)     | ✓ 100% (75/75)     | X  92% (11/12)   | X  94% (15/16)   |
-| script/deployment/DeploymentState.sol   | X  70% (74/105)    | X  71% (103/145)   | X  90% (18/20)   | X  82% (9/11)    |
+| script/deployment/DeploymentState.sol   | X  72% (78/109)    | X  72% (107/149)   | X  90% (19/21)   | X  83% (10/12)   |
 | script/deployment/FactoryDeployer.sol   | X  99% (140/141)   | X  99% (158/159)   | X  89% (25/28)   | ✓ 100% (26/26)   |
 | script/deployment/JsonFileLib.sol       | ✓ 100% (8/8)       | ✓ 100% (8/8)       | ✓ 100% (1/1)     | ✓ 100% (2/2)     |
 | script/deployment/JsonParser.sol        | ✓ 100% (129/129)   | ✓ 100% (171/171)   | ✓ 100% (20/20)   | ✓ 100% (10/10)   |
@@ -47,4 +47,4 @@
 | src/internal/HarborCheckOwner.sol       | ✓ 100% (12/12)     | ✓ 100% (12/12)     | ✓ 100% (1/1)     | ✓ 100% (3/3)     |
 | src/internal/HarborRoles.sol            | ✓ 100% (2/2)       | ✓ 100% (3/3)       | -  N/A (0/0)     | ✓ 100% (1/1)     |
 | src/internal/HarborRolesCore.sol        | ✓ 100% (54/54)     | X  98% (46/47)     | ✓ 100% (7/7)     | ✓ 100% (17/17)   |
-| Total                                   | X  85% (1970/2330) | X  84% (2451/2917) | X  84% (351/418) | X  86% (313/362) |
+| Total                                   | X  85% (1974/2334) | X  84% (2455/2921) | X  84% (352/419) | X  86% (314/363) |
