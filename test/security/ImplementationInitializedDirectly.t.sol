@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {MockOneOffInitializer} from "@bao-test/mocks/MockOneOffInitializer.sol";
 import {DeployRunSecurityTest, DeployRunThroughFactory} from "@bao-test/security/DeployRunSecurityTest.sol";
 import {HarborOwnable} from "@bao/HarborOwnable.sol";
 import {IHarborOwnable} from "@bao/interfaces/IHarborOwnable.sol";
@@ -32,13 +33,15 @@ contract ImplementationWithItsInitializerLeftOpen is Initializable, UUPSUpgradea
 ///           since 4.3.2). A stranger who owns an implementation cannot upgrade it. OpenZeppelin still recommends
 ///           that no implementation is left open, as a second layer.
 ///         - An implementation's constructor calls `_disableInitializers()`. A deploy run reads the result for each
-///           proxy it deploys: where the implementation's code has an OpenZeppelin initializer, the
+///           proxy it deploys, on the implementation the proxy is created on, and on the one its initialization
+///           upgrades it to, if any: where the implementation's code has an OpenZeppelin initializer, the
 ///           implementation's own state reads the disabled version, or the run stops with
 ///           `ImplementationInitializersNotDisabled`.
 ///
 ///         THE TESTS. The first two are the control, on an implementation that leaves its initializer open: a
-///         stranger becomes its owner, and is refused an upgrade called on it directly. The last two give a deploy
-///         run that implementation: untouched, and after a stranger initialized it.
+///         stranger becomes its owner, and is refused an upgrade called on it directly. The last three give a deploy
+///         run that implementation: untouched, reached by the proxy's initialization, and after a stranger
+///         initialized it.
 contract ImplementationInitializedDirectlyTest is DeployRunSecurityTest {
     address private stranger = makeAddr("stranger");
 
@@ -87,6 +90,23 @@ contract ImplementationInitializedDirectlyTest is DeployRunSecurityTest {
             abi.encodeWithSelector(FactoryDeployer.ImplementationInitializersNotDisabled.selector, implementation, 0)
         );
         run.deployProxyAndRecord(state, "victim", implementation, initData);
+    }
+
+    /// A run refuses a proxy whose initialization upgrades it to an implementation that left its initializer open. The
+    /// implementation the proxy is created on has its own closed.
+    function test_deploy_upgradedByItsInitializationToAnImplementationLeftOpen_isRefused() public {
+        (DeployRunThroughFactory run, DeploymentTypes.State memory state) = _deployRunThrough(
+            _ensureBaoFactory(),
+            "open_behind_a_one_off"
+        );
+        address implementation = address(new ImplementationWithItsInitializerLeftOpen());
+        address oneOff = address(new MockOneOffInitializer(implementation));
+        bytes memory initData = abi.encodeCall(MockOneOffInitializer.initialize, (address(run), finalOwner));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(FactoryDeployer.ImplementationInitializersNotDisabled.selector, implementation, 0)
+        );
+        run.deployProxyAndRecord(state, "victim", oneOff, initData);
     }
 
     /// A run refuses an implementation that a stranger has initialized: its state reads version 1, not the

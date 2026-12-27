@@ -38,7 +38,7 @@ library DeploymentTypes {
     }
 
     /// @notice A proxy a deploy put down. `implementationHistory` is what it has run, oldest first: the first is the one
-    ///         its deploy installed.
+    ///         its deploy created it on, and the second, where its initialization upgraded it, the one it upgraded to.
     struct ProxyRecord {
         string id;
         address proxy;

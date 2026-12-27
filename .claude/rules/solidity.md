@@ -53,7 +53,8 @@ paths:
 - **`_deployProxyAndRecord` deploys no proxy without an initialization call**, and only an implementation
   whose initializer is guarded by OpenZeppelin's `initializer` modifier or by an ownership mixin's
   `_initializeOwner`: those are the two guards it can read. A contract that needs a proxy of its own has
-  such an initializer.
+  such an initializer, or is reached through a one-off contract that has it, whose `initialize` writes the
+  proxy's storage and upgrades the proxy to the contract in the same call. The run then records both.
 - **A caller that reads a contract asks for the interface it reads it through, then calls it through
   that interface.** It asks with a direct `IERC165(target).supportsInterface(type(I).interfaceId)`, never
   through OpenZeppelin's `ERC165Checker`, which answers false for a call that fails. `I` declares every

@@ -344,8 +344,9 @@ abstract contract FactoryDeployer is DeployReporting {
 
     /// @notice Deploys OpenZeppelin's `ERC1967Proxy` on `implementation` through the factory, at the address the
     ///         salt prefix and `proxyId` give, and records the proxy in state. `initData` is the proxy's
-    ///         initialization call, which the proxy's constructor makes.
-    /// @dev Caller must record the implementation via _recordImplementation before calling.
+    ///         initialization call, which the proxy's constructor makes. It may upgrade the proxy to another
+    ///         implementation, which the proxy then runs.
+    /// @dev Caller must record each implementation the proxy runs via _recordImplementation before calling.
     /// @dev OpenZeppelin's constructor reverts on empty `initData`, and the factory reports a construction that
     ///      reverted with no cause. So empty `initData` is refused here, by name.
     function _deployProxyAndRecord(
@@ -410,18 +411,48 @@ abstract contract FactoryDeployer is DeployReporting {
         return vm.envOr("DEPLOY_SOURCE_COMMIT", string(""));
     }
 
-    /// @notice Records a proxy this run deployed, once its deployment is read to leave no initializer open.
-    /// @dev An initializer is guarded by a storage slot that it sets: the state of OpenZeppelin's `Initializable`,
-    ///      and the owner slot of bao-base's ownership mixins. A contract that uses a guard reads its slot, so its
-    ///      code holds the slot. Where the implementation's code holds one, the proxy's storage holds a value
-    ///      there, and the implementation's own `Initializable` state reads the disabled version. An implementation
-    ///      whose code holds neither slot is refused: the run cannot read how its initializer is guarded.
+    /// @notice Records a proxy this run deployed on `implementation`, once its deployment is read to leave no initializer
+    ///         open.
+    /// @dev The proxy's initialization may upgrade it, in the same call, from `implementation` to the one it runs from
+    ///      then on. Both are then recorded, in that order, and both are read to leave no initializer open.
     function _recordProxyAndRegister(
         DeploymentTypes.State memory stateData,
         string memory proxyId,
         address proxy,
         address implementation
     ) private {
+        address running = _getImplementation(proxy);
+        DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](
+            running == implementation ? 1 : 2
+        );
+        _requireNoInitializerOpen(proxy, implementation);
+        installed[0] = DeploymentTypes.Installed({implementation: implementation, since: uint64(block.timestamp)});
+        if (running != implementation) {
+            _requireNoInitializerOpen(proxy, running);
+            installed[1] = DeploymentTypes.Installed({implementation: running, since: uint64(block.timestamp)});
+        }
+        _reportProxy(proxy);
+        _registerForOwnershipTransfer(proxy, _saltString(proxyId));
+        DeploymentState.recordProxy(
+            stateData,
+            DeploymentTypes.ProxyRecord({
+                id: proxyId,
+                proxy: proxy,
+                implementationHistory: installed,
+                salt: saltPrefix(),
+                commit: _sourceCommit(),
+                deploymentTime: uint64(block.timestamp)
+            })
+        );
+    }
+
+    /// @notice Stops the run where `implementation`'s initializer is open, on `proxy` or on the implementation itself.
+    /// @dev An initializer is guarded by a storage slot that it sets: the state of OpenZeppelin's `Initializable`,
+    ///      and the owner slot of bao-base's ownership mixins. A contract that uses a guard reads its slot, so its
+    ///      code holds the slot. Where the implementation's code holds one, the proxy's storage holds a value
+    ///      there, and the implementation's own `Initializable` state reads the disabled version. An implementation
+    ///      whose code holds neither slot is refused: the run cannot read how its initializer is guarded.
+    function _requireNoInitializerOpen(address proxy, address implementation) private view {
         bytes memory implementationCode = implementation.code;
         bool guardFound = false;
         bytes32 initializable = SlotDerivation.erc7201Slot("openzeppelin.storage.Initializable");
@@ -446,21 +477,6 @@ abstract contract FactoryDeployer is DeployReporting {
         if (!guardFound) {
             revert ImplementationInitializationGuardNotFound(implementation);
         }
-        _reportProxy(proxy);
-        _registerForOwnershipTransfer(proxy, _saltString(proxyId));
-        DeploymentTypes.Installed[] memory installed = new DeploymentTypes.Installed[](1);
-        installed[0] = DeploymentTypes.Installed({implementation: implementation, since: uint64(block.timestamp)});
-        DeploymentState.recordProxy(
-            stateData,
-            DeploymentTypes.ProxyRecord({
-                id: proxyId,
-                proxy: proxy,
-                implementationHistory: installed,
-                salt: saltPrefix(),
-                commit: _sourceCommit(),
-                deploymentTime: uint64(block.timestamp)
-            })
-        );
     }
 
     // ========== IMPLEMENTATION DETAILS ==========

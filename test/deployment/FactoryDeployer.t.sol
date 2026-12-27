@@ -2,6 +2,7 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {BaoTest} from "@bao-test/BaoTest.sol";
+import {MockOneOffInitializer} from "@bao-test/mocks/MockOneOffInitializer.sol";
 import {FactoryDeployer, WellKnownAddress, IBaoOwnable} from "@bao-script/deployment/FactoryDeployer.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {SaltString} from "@bao/SaltString.sol";
@@ -637,6 +638,31 @@ contract FactoryDeployerTest is BaoTest {
         assertEq(state.proxies[0].implementationHistory.length, 1, "one implementation so far");
         assertEq(state.proxies[0].implementationHistory[0].implementation, impl, "the deploy's");
         assertEq(state.proxies[0].implementationHistory[0].since, block.timestamp, "from the deploy's time");
+    }
+
+    /// @dev A proxy whose initialization upgrades it runs two implementations in its deploy. Its record lists both,
+    ///      in that order, each from the deploy's time, so the last is the one the proxy runs.
+    function test_record_ofAProxyItsInitializationUpgrades_listsBothImplementations() public {
+        _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("one_off_test");
+        address impl = address(new MockHarborOwnable());
+        address oneOff = address(new MockOneOffInitializer(impl));
+
+        DeploymentTypes.State memory state = deployer.recordAndDeployProxy(
+            _deployHarborOwnableState(),
+            "direct",
+            oneOff,
+            abi.encodeCall(MockOneOffInitializer.initialize, (address(deployer), testOwner))
+        );
+
+        DeploymentTypes.ProxyRecord memory proxy = state.proxies[0];
+        assertEq(deployer.getImplementation(proxy.proxy), impl, "the proxy runs the implementation upgraded to");
+        assertEq(IBaoOwnable(proxy.proxy).owner(), address(deployer), "the initialization wrote the proxy's owner");
+        assertEq(proxy.implementationHistory.length, 2, "two implementations");
+        assertEq(proxy.implementationHistory[0].implementation, oneOff, "first, the one it was created on");
+        assertEq(proxy.implementationHistory[0].since, block.timestamp, "from the deploy's time");
+        assertEq(proxy.implementationHistory[1].implementation, impl, "last, the one it runs");
+        assertEq(proxy.implementationHistory[1].since, block.timestamp, "from the deploy's time too");
     }
 
     function test_harborOwnable_deploysAtThePredictedAddress() public {

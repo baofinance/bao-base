@@ -73,7 +73,7 @@ them — even while still codeless — exactly as it references its own not-yet-
   from (`DEPLOY_SOURCE_COMMIT`, which run-script sets from a clean tree). A deploy records an implementation's
   proxy key, address and time; `save` takes its source, its contract and the libraries it links from its code
   and the build's artifact (`ArtifactCodeLib`), and records each library the same way. A proxy's
-  `implementationHistory` lists the implementations it has run, the first its deploy's; `save` refuses a proxy
+  `implementationHistory` lists the implementations it has run, the first the one it was created on; `save` refuses a proxy
   running an implementation with no entry. Each implementation and library entry, and each history item, carries a
   `label` worked out at each save (`JsonSerializer.labels`): the contract and the proxy's key for an implementation
   for one proxy (`Minter_v1(ETH::fxUSD::minter)`), the month for a shared one or a library (`Config_v1(2025-12)`),
@@ -348,6 +348,9 @@ the call silently succeed.
   - an implementation that can itself be initialized (`ImplementationInitializersNotDisabled`);
   - an implementation whose initializer is guarded by neither OpenZeppelin's `Initializable` nor a bao-base
     ownership mixin (`ImplementationInitializationGuardNotFound`).
+
+  The initialization may upgrade the proxy, in the same call, to the implementation it runs from then on. The
+  proxy's record then lists both, and both are checked as above.
 - The deployer is the temporary owner during the run; `_transferAllOwnerships()` hands every recorded
   proxy to the configured owner (the multisig) at the end.
 
