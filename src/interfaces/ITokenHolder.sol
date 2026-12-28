@@ -11,6 +11,7 @@ interface ITokenHolder {
     /// @param token the token being swept
     /// @param amount amount of given token swept
     /// @param to address the tokens have been transferred to
+    // slither-disable-next-line unindexed-event-address in deployed contracts' ABI, which indexing an address changes
     event Swept(address token, uint256 amount, address to);
 
     /*//////////////////////////////////////////////////////////////////////////
