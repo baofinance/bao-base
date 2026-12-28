@@ -3,12 +3,12 @@
 src/HarborPauser_v1.sol:HarborPauser_v1
 | function name     |   max |   display |
 |-------------------|-------|-----------|
-| fallback          |   337 | 3.370e+02 |
-| owner             |   356 | 3.560e+02 |
-| paused            |   230 | 2.300e+02 |
-| proxiableUUID     |   325 | 3.250e+02 |
-| supportsInterface |   566 | 5.660e+02 |
-| upgradeToAndCall  |  8841 | 8.841e+03 |
+| fallback          |   298 | 2.980e+02 |
+| owner             |   312 | 3.120e+02 |
+| paused            |   186 | 1.860e+02 |
+| proxiableUUID     |   319 | 3.190e+02 |
+| supportsInterface |   589 | 5.890e+02 |
+| upgradeToAndCall  |  8747 | 8.747e+03 |
 
 src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | function name     |    max |   display |
@@ -16,31 +16,36 @@ src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | BURNER_ROLE       |    284 | 2.840e+02 |
 | DOMAIN_SEPARATOR  |   6324 | 6.324e+03 |
 | MINTER_ROLE       |    260 | 2.600e+02 |
-| allowance         |   2822 | 2.822e+03 |
-| approve           |  24828 | 2.483e+04 |
-| balanceOf         |   2645 | 2.645e+03 |
-| burn              |  14908 | 1.491e+04 |
-| burnFrom          |  20628 | 2.063e+04 |
+| allowance         |   2810 | 2.810e+03 |
+| approve           |  24799 | 2.480e+04 |
+| balanceOf         |   2616 | 2.616e+03 |
+| burn              |  14879 | 1.488e+04 |
+| burnFrom          |  20527 | 2.053e+04 |
 | decimals          |    221 | 2.210e+02 |
-| grantRoles        |  28672 | 2.867e+04 |
+| grantRoles        |  28643 | 2.864e+04 |
 | hasAnyRole        |   2636 | 2.636e+03 |
-| initialize        | 163781 | 1.638e+05 |
-| mint              |  49124 | 4.912e+04 |
-| name              |   3246 | 3.246e+03 |
+| initialize        | 163675 | 1.637e+05 |
+| mint              |  49095 | 4.910e+04 |
+| name              |   3217 | 3.217e+03 |
 | nonces            |   2710 | 2.710e+03 |
-| owner             |   4618 | 4.618e+03 |
-| permit            |  57422 | 5.742e+04 |
-| proxiableUUID     |    415 | 4.150e+02 |
+| owner             |   4589 | 4.589e+03 |
+| permit            |  57393 | 5.739e+04 |
+| proxiableUUID     |    386 | 3.860e+02 |
 | supportsInterface |   1130 | 1.130e+03 |
-| symbol            |   3236 | 3.236e+03 |
+| symbol            |   3207 | 3.207e+03 |
 | totalSupply       |   2326 | 2.326e+03 |
-| transfer          |  30023 | 3.002e+04 |
-| transferFrom      |  35767 | 3.577e+04 |
-| transferOwnership |   7964 | 7.964e+03 |
-| upgradeToAndCall  |  41694 | 4.169e+04 |
+| transfer          |  29994 | 2.999e+04 |
+| transferFrom      |  35663 | 3.566e+04 |
+| transferOwnership |   7877 | 7.877e+03 |
+| upgradeToAndCall  |  41346 | 4.135e+04 |
 
 test/mocks/MockImplementationOZOwnable.sol:MockImplementationOZOwnable
 | function name    |   max |   display |
 |------------------|-------|-----------|
-| initialize       | 70777 | 7.078e+04 |
-| upgradeToAndCall | 10992 | 1.099e+04 |
+| initialize       | 70724 | 7.072e+04 |
+| upgradeToAndCall | 10864 | 1.086e+04 |
+
+test/mocks/MockOneOffInitializer.sol:MockOneOffInitializer
+| function name   |   max |   display |
+|-----------------|-------|-----------|
+| initialize      | 78780 | 7.878e+04 |
