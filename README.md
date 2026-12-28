@@ -62,8 +62,9 @@ A minimal UUPS contract used for emergency pausing via proxy upgrade.
 - Upgrade back to the original implementation to restore functionality
 - Deployed through the factory at the address of the salt `harbor_v1::HarborPauser_v1`, the same on every chain:
   `./run run-script script/DeployHarborPauser.s.sol --salt harbor_v1 --network <network> --broadcast --account <account>`
-- `harborPauser()`, in `script/src/Pausers.sol`, gives its address from that salt. It reverts
-  `HarborPauserNotDeployed` on a chain where that address holds no code.
+- `harborPauser()`, in `script/src/Pausers.sol`, gives its address from that salt, where the code there answers
+  ERC-165 true for `IHarborPauser_v1`. It reverts `HarborPauserNotDeployed` where that address holds no code, and
+  `NotAHarborPauser` where its code answers false.
 
 ## TokenHolder
 

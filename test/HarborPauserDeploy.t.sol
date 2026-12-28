@@ -2,13 +2,21 @@
 pragma solidity >=0.8.28 <0.9.0;
 
 import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 
 import {BaoTest} from "@bao-test/BaoTest.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {HarborPauserDeploy} from "@bao-script/src/HarborPauserDeploy.sol";
-import {harborPauser, HarborPauserNotDeployed} from "@bao-script/src/Pausers.sol";
+import {harborPauser, HarborPauserNotDeployed, NotAHarborPauser} from "@bao-script/src/Pausers.sol";
+
+/// @notice Answers ERC-165 true for `IERC165` alone: a contract that is no pauser.
+contract AnswersERC165Alone is IERC165 {
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == type(IERC165).interfaceId;
+    }
+}
 
 /// @notice The pauser's builder, with its deploy exposed.
 contract TestableHarborPauserDeploy is HarborPauserDeploy {
@@ -26,7 +34,7 @@ contract TestableHarborPauserDeploy is HarborPauserDeploy {
 }
 
 /// @notice The pauser's deploy: where it puts the pauser, what it records, and the salt prefix it takes. And the
-///         finder's answer on the same chain, before the deploy and after it.
+///         finder's answer on the same chain: before the deploy, after it, and with another contract at the address.
 contract HarborPauserDeployTest is BaoTest {
     TestableHarborPauserDeploy internal deployer;
     address internal factory;
@@ -74,6 +82,18 @@ contract HarborPauserDeployTest is BaoTest {
         );
 
         vm.expectRevert(abi.encodeWithSelector(HarborPauserNotDeployed.selector, expected));
+        this.harborPauserFromOutside();
+    }
+
+    /// @dev Where the address of the pauser's salt holds a contract that answers ERC-165 false for the pauser's
+    ///      interface, the finder refuses, with that address.
+    function test_harborPauser_anotherContractAtTheAddress_reverts() public {
+        address expected = IBaoFactory(factory).predictAddress(
+            keccak256(abi.encodePacked("harbor_v1::HarborPauser_v1"))
+        );
+        vm.etch(expected, address(new AnswersERC165Alone()).code);
+
+        vm.expectRevert(abi.encodeWithSelector(NotAHarborPauser.selector, expected));
         this.harborPauserFromOutside();
     }
 
