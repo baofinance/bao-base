@@ -8,7 +8,7 @@ import {BaoTest} from "@bao-test/BaoTest.sol";
 import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {HarborPauserDeploy} from "@bao-script/src/HarborPauserDeploy.sol";
-import {harborPauser} from "@bao-script/src/Pausers.sol";
+import {harborPauser, HarborPauserNotDeployed} from "@bao-script/src/Pausers.sol";
 
 /// @notice The pauser's builder, with its deploy exposed.
 contract TestableHarborPauserDeploy is HarborPauserDeploy {
@@ -25,10 +25,16 @@ contract TestableHarborPauserDeploy is HarborPauserDeploy {
     }
 }
 
-/// @notice The pauser's deploy: where it puts the pauser, what it records, and the salt prefix it takes.
+/// @notice The pauser's deploy: where it puts the pauser, what it records, and the salt prefix it takes. And the
+///         finder's answer on the same chain, before the deploy and after it.
 contract HarborPauserDeployTest is BaoTest {
     TestableHarborPauserDeploy internal deployer;
     address internal factory;
+
+    /// @dev The finder, called from outside: `vm.expectRevert` takes the revert of an external call.
+    function harborPauserFromOutside() external view returns (address) {
+        return harborPauser();
+    }
 
     function setUp() public {
         factory = _ensureBaoFactory();
@@ -59,6 +65,16 @@ contract HarborPauserDeployTest is BaoTest {
         (address pauser, ) = deployer.deploy(DeploymentState.fresh("harbor_v1", "test"));
 
         assertEq(harborPauser(), pauser, "the finder's address for HarborPauser_v1");
+    }
+
+    /// @dev On a chain that holds the factory and no pauser, the finder refuses, with the address of the pauser's salt.
+    function test_harborPauser_noPauserOnTheChain_reverts() public {
+        address expected = IBaoFactory(factory).predictAddress(
+            keccak256(abi.encodePacked("harbor_v1::HarborPauser_v1"))
+        );
+
+        vm.expectRevert(abi.encodeWithSelector(HarborPauserNotDeployed.selector, expected));
+        this.harborPauserFromOutside();
     }
 
     /// @dev The state records the pauser as an implementation for every proxy, `*`, and records no proxy.

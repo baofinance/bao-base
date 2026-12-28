@@ -12,13 +12,19 @@ import {SaltString} from "@bao/SaltString.sol";
 ///      pauser's address, `harbor_v1::HarborPauser_v1`'s, the same on each chain the factory is on.
 string constant HARBOR_PAUSER_SALT_PREFIX = "harbor_v1";
 
+/// @notice `pauser`, the address of `HarborPauser_v1`'s salt, holds no code on the chain selected.
+error HarborPauserNotDeployed(address pauser);
+
 /// @notice `HarborPauser_v1`'s address: the factory's for the salt of `HARBOR_PAUSER_SALT_PREFIX` and the contract's
-///         name, which the pauser's deploy uses. It is asked of the factory on the chain selected.
-function harborPauser() view returns (address) {
-    return
-        IBaoFactory(BaoFactoryBytecode.PREDICTED_PROXY).predictAddress(
-            keccak256(abi.encodePacked(SaltString.key(HARBOR_PAUSER_SALT_PREFIX, type(HarborPauser_v1).name)))
-        );
+///         name, which the pauser's deploy uses. It is asked of the factory on the chain selected, and it is given
+///         only where that address holds code.
+function harborPauser() view returns (address pauser) {
+    pauser = IBaoFactory(BaoFactoryBytecode.PREDICTED_PROXY).predictAddress(
+        keccak256(abi.encodePacked(SaltString.key(HARBOR_PAUSER_SALT_PREFIX, type(HarborPauser_v1).name)))
+    );
+    if (pauser.code.length == 0) {
+        revert HarborPauserNotDeployed(pauser);
+    }
 }
 
 /// @notice How `proxy` answers `call`: whether it answered, and whether it refused it with the pausers' `Paused` -
