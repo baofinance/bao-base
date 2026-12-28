@@ -232,14 +232,16 @@ A failure is visible and the process fails clearly. Never skip or suppress an er
 hiding it, unless the user asks. Catch only a specific, documented condition that is not a defect (an
 optional resource's "absent" signal); everything else propagates unchanged. Never a broad catch.
 
-### Disable a check in one tool only where another tool covers it at least as well
+### Disable a check in a tool only for one of two reasons
 A check is disabled in a tool's settings (`detectors_to_exclude` in `slither.config.json`, `"off"` in `.solhint.json`,
-`exclude_lints` in `foundry.toml`) only where another tool the repository runs covers it at least as well: the other
-tool reports every defect the disabled check would report, and its run fails on each. Covering a part is not enough.
+`exclude_lints` in `foundry.toml`) only:
+- **where another tool the repository runs covers it at least as well**: the other tool reports every defect the
+  disabled check would report, and its run fails on each. Covering a part is not enough.
+- **or where what it reports is not a defect**, shown by a test or a count of its findings: slither's
+  `uninitialized-local`, as a local variable starts at zero (`test/Solidity.t.sol`).
 
-False alarms are no reason to disable a check, however many there are. Each is suppressed at its line, with the
-reason: `// slither-disable-next-line <detector> <reason>`. solhint takes what follows a rule's name as part of the
-name, so its reason goes on the line above.
+Every other false alarm is suppressed at its line, with the reason: `// slither-disable-next-line <detector> <reason>`.
+solhint takes what follows a rule's name as part of the name, so its reason goes on the line above.
 
 ### Right in every case, or fail
 Give an answer only where it is right in every case. Where that cannot be guaranteed, the failure propagates.
