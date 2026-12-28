@@ -115,6 +115,13 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         }
     }
 
+    /// The implementations a batch installs that the check does not compare with the build: each is another
+    /// repository's deployment, which the check of its own deploy compares with the build that made it. None, unless
+    /// a check names them.
+    function _comparedByAnotherCheck() internal view virtual returns (address[] memory) {
+        return new address[](0);
+    }
+
     /// The lines of `text`, a file verify-batch writes a value a line to, in order, the empty ones left out.
     function linesOf(string memory text) internal pure returns (string[] memory lines) {
         lines = vm.split(text, "\n");
@@ -259,7 +266,8 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     /// Checks the deploy at the block it is checked at (`selectTheDeployBlock`) against `comparedWith` of mainnet, the
     /// state the deploy found: each implementation the batch file installs, where the deploy saved one, is the build's
     /// code of the type the listing names it by, read on the node, unless each proxy it goes into ran it at
-    /// `restoredFrom` of mainnet; so is the implementation of each proxy under the check's prefix that holds no code at
+    /// `restoredFrom` of mainnet or another check compares it (`_requireTheBuildsCode`); so is the implementation of
+    /// each proxy under the check's prefix that holds no code at
     /// `comparedWith`, one the deploy created; then `check` reads that block and `comparedWith`, where a proxy the
     /// deploy created has no readings. The code is checked first, and a failure of it stops the check.
     function checkTheDeploy(
@@ -288,7 +296,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     /// Checks the deploy, for contracts users act on, which no registered block holds as the deploy found them: at the
     /// block it is checked at (`selectTheDeployBlock`), each implementation the batch file installs is the build's code,
-    /// as `checkTheDeploy` finds it, unless each proxy it goes into ran it at `restoredFrom` of mainnet; then the
+    /// as `checkTheDeploy` finds it, with the same two kinds left out; then the
     /// deploy's transactions, replayed, write no slot of a proxy the listing of `check` names
     /// (`requireTheDeployWroteNone`). Fits a deploy of implementations only: a proxy it creates is a proxy it writes.
     /// Ends on the state it checked.
@@ -348,7 +356,7 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
 
     /// Checks the batch just after its execution (`selectAfterTheBatch`) against the fork `referencePoint`: each
     /// implementation the batch file installs is the build's code, read on the node, as the deploy check finds it,
-    /// unless each proxy it goes into ran it at `restoredFrom` of mainnet; the execution, replayed, leaves in each slot
+    /// with the same two kinds left out; the execution, replayed, leaves in each slot
     /// of a listed proxy it wrote what the node holds just after it, and the ether it moved is written to
     /// `BAO_CHECK_ETHER`; then `check` reads the state just after the execution and `referencePoint`, at the
     /// execution's parties too, and the slots it wrote. The code is checked first, then the replay, and a failure of
@@ -381,13 +389,16 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
     }
 
     /// What is wrong with each implementation the batch `batch` installs, as the build's code of the type `listing`
-    /// names it by, each code read by `codeOf`, a line each; "" when nothing is. An implementation that each proxy it
-    /// goes into ran earlier, as `earlier` gives a proxy and the implementation it ran then, is not compared: it
-    /// restores code the proxy ran, whatever the build makes of its source.
+    /// names it by, each code read by `codeOf`, a line each; "" when nothing is. Two kinds of implementation are not
+    /// compared. One of `comparedByAnotherCheck`: another repository's deployment, which the check of its own deploy
+    /// compares with the build that made it. And one that each proxy it goes into ran earlier, as `earlier` gives a
+    /// proxy and the implementation it ran then: it restores code the proxy ran, whatever the build makes of its
+    /// source.
     function installedCodeFailures(
         string memory listing,
         string memory batch,
         DeployedCodeLib.Upgrade[] memory earlier,
+        address[] memory comparedByAnotherCheck,
         function(address) returns (bytes memory) codeOf
     ) internal returns (string memory) {
         DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(listing);
@@ -395,6 +406,9 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         address[] memory implementations = DeployedCodeLib.installed(batch);
         DynamicBufferLib.DynamicBuffer memory failures;
         for (uint256 i = 0; i < implementations.length; ++i) {
+            if (DeploymentSnapLib.includes(comparedByAnotherCheck, implementations[i])) {
+                continue;
+            }
             bool restores = true;
             for (uint256 j = 0; j < made.length; ++j) {
                 if (made[j].implementation != implementations[i]) {
@@ -450,9 +464,10 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
         return DeploymentSnapLib.codeOnChainAt(account, block.number);
     }
 
-    /// Stop the check unless each implementation the batch file installs is the build's code, read on the node, or one
-    /// each proxy it goes into ran at `restoredFrom` of mainnet. A deploy that saved no batch installs nothing through
-    /// one. Ends on the fork it started on.
+    /// Stop the check unless each implementation the batch file installs is the build's code, read on the node. Two
+    /// kinds are left out: one each proxy it goes into ran at `restoredFrom` of mainnet, and one the check names as
+    /// compared by another check (`_comparedByAnotherCheck`, asked on the fork the check started on). A deploy that
+    /// saved no batch installs nothing through one. Ends on the fork it started on.
     function _requireTheBuildsCode(string memory listing, uint256 restoredFrom) internal {
         if (!_batchSaved()) {
             return;
@@ -467,7 +482,13 @@ abstract contract NodeCheck is Test, ForkBlockRegistry {
             earlier[i] = DeployedCodeLib.Upgrade(made[i].proxy, address(uint160(uint256(ran))));
         }
         vm.selectFork(checked);
-        string memory failures = installedCodeFailures(listing, batch, earlier, _codeOnTheNode);
+        string memory failures = installedCodeFailures(
+            listing,
+            batch,
+            earlier,
+            _comparedByAnotherCheck(),
+            _codeOnTheNode
+        );
         if (bytes(failures).length != 0) {
             revert CodeNotTheBuilds(failures);
         }

@@ -55,7 +55,9 @@ Upgrade testing has two halves:
   patterns match, and only their counts are compared; a fact that needs logic is a forge test's, which the rule's note
   names. Both checks compare each implementation
   installed and each library linked with the build's (`DeployedCodeLib`), except an implementation that restores
-  what each proxy it goes into ran at the registered block the check names for a restore.
+  what each proxy it goes into ran at the registered block the check names for a restore, and one the check names
+  as another repository's deployment (`_comparedByAnotherCheck`), which the check of its own deploy compares with the
+  build that made it: `HarborPauser_v1`, at `harborPauser()`, in a check of a pause.
 - **Four commands, the same on a local node and on mainnet, `--local` the difference** (harbor's
   `script/verify/README.md` gives the steps): `run-script <script path> ... --broadcast` deploys and saves the
   batch, executing nothing; `verify-script <script path>` checks the deploy at its block, the block of its last

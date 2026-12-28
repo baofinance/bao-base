@@ -249,7 +249,8 @@ forked at the execution's first transaction (`forkBeforeTheTransactions`), the b
 deploy on such contracts is checked by `checkTheDeployWroteNoListedProxy(check, restoredFrom)`, with no comparison: its
 transactions, replayed in order on one fork just before the first, whatever blocks they span, write no slot of a proxy
 the listing names. It fits a deploy of implementations only. The code check reads the implementation each proxy ran at
-`restoredFrom`.
+`restoredFrom`. It leaves out each implementation the check names in `_comparedByAnotherCheck()`: another repository's
+deployment, which the check of its own deploy compares with the build that made it.
 
 - **What it reads.** At both blocks, the views and the storage by layout of the proxies under the check's prefix,
   at the check's addresses, those the proxies' views return at either block, and the parties of the execution's

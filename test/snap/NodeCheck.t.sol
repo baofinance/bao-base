@@ -64,6 +64,12 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     string private constant SAFE_BATCH =
         "tests/bin/fixtures/safe-execution/Upgrade_MarketsToV3_mainnet_2026-11-12T19:51:49Z_BTC::stETH@harbor_multisig.json";
 
+    /// The three implementations that batch file installs, in the order of its calls. Each was created after
+    /// `SHARED_FORK_BLOCK`, so no proxy ran one there.
+    address private constant SAFE_BATCH_FIRST_INSTALLED = 0x790Af56Acb88B5e353722c47B88d5871A57af57D;
+    address private constant SAFE_BATCH_SECOND_INSTALLED = 0x508C9A213f4F91CFAB45aeeb70a3b3b9382c497f;
+    address private constant SAFE_BATCH_THIRD_INSTALLED = 0xDACe407d79dAfDa98C973E4c75695155ee7C2321;
+
     /// The transactions on either side of the Safe execution in its block, each by its sender and the nonce it was
     /// sent at: the 141st (index 140), and the 143rd (index 142), which follows it. The execution's own sender and
     /// nonce.
@@ -95,6 +101,12 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
     /// The transactions replayed in place of the Safe execution, when a test names them (`_replaying`).
     bytes32[] private _replayed;
     bool private _namesOthers;
+
+    /// The content of the batch file the check reads, when a test saves one.
+    string private _savedBatch;
+
+    /// The implementations the check takes as compared by another check, when a test names them.
+    address[] private _namedAsAnotherChecks;
 
     /// The block checked read as the verify commands give it, from the environment, which no test sets.
     bool private _readsTheEnvironmentsBlock;
@@ -146,9 +158,27 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         return (true, FOLLOWING_TRANSACTION);
     }
 
-    /// No batch saved: the deploy a test checks saved none, as the configurator's deploy saves none.
-    function _batchSaved() internal pure override returns (bool) {
-        return false;
+    /// No batch saved, as the configurator's deploy saves none, unless a test saves one.
+    function _batchSaved() internal view override returns (bool) {
+        return bytes(_savedBatch).length != 0;
+    }
+
+    /// The batch file's content: what a test saved; when none did, the environment's file, which no test names.
+    function _batch() internal view override returns (string memory) {
+        if (_batchSaved()) {
+            return _savedBatch;
+        }
+        return super._batch();
+    }
+
+    /// The implementations a test names as compared by another check: none, unless a test names them.
+    function _comparedByAnotherCheck() internal view override returns (address[] memory) {
+        return _namedAsAnotherChecks;
+    }
+
+    /// `_requireTheBuildsCode`, called from outside, for a test to expect its revert.
+    function requireTheBuildsCodeFromOutside(string memory listing, uint256 restoredFrom) external {
+        _requireTheBuildsCode(listing, restoredFrom);
     }
 
     /// An `implementation` line of a listing.
@@ -200,7 +230,13 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         string[] memory calls = new string[](1);
         calls[0] = BatchFileTextLib.call(address(0xA0), abi.encodeWithSignature("pause()"));
         assertEq(
-            installedCodeFailures("", BatchFileTextLib.batch(calls), new DeployedCodeLib.Upgrade[](0), _codeHere),
+            installedCodeFailures(
+                "",
+                BatchFileTextLib.batch(calls),
+                new DeployedCodeLib.Upgrade[](0),
+                new address[](0),
+                _codeHere
+            ),
             ""
         );
     }
@@ -217,6 +253,7 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 _implementationLine(fixture, "DeployedCodeFixture"),
                 BatchFileTextLib.batch(calls),
                 new DeployedCodeLib.Upgrade[](0),
+                new address[](0),
                 _codeHere
             ),
             ""
@@ -240,6 +277,7 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 _implementationLine(mistyped, "DeployedCodeFixture"),
                 BatchFileTextLib.batch(calls),
                 earlier,
+                new address[](0),
                 _codeHere
             ),
             ""
@@ -263,6 +301,7 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 _implementationLine(mistyped, "DeployedCodeFixture"),
                 BatchFileTextLib.batch(calls),
                 earlier,
+                new address[](0),
                 _codeHere
             ),
             string.concat(
@@ -293,7 +332,13 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
         calls[1] = BatchFileTextLib.upgrade(address(0xA1), unlisted);
         calls[2] = BatchFileTextLib.upgrade(address(0xA2), mistyped);
         assertEq(
-            installedCodeFailures(listing, BatchFileTextLib.batch(calls), new DeployedCodeLib.Upgrade[](0), _codeHere),
+            installedCodeFailures(
+                listing,
+                BatchFileTextLib.batch(calls),
+                new DeployedCodeLib.Upgrade[](0),
+                new address[](0),
+                _codeHere
+            ),
             string.concat(
                 "the listing names no implementation at ",
                 vm.toString(unlisted),
@@ -306,6 +351,65 @@ contract NodeCheckTest is NodeCheck, BaoForkBlocks {
                 "; the artifact nearest it is DeployedCodeLinkingFixture.sol/DeployedCodeLinkingFixture.json"
             )
         );
+    }
+
+    /// An implementation the check names as compared by another check is not compared with the build, though it is not
+    /// the build's code of the type the listing names it by: the check of the deploy that created it compares it with
+    /// the build that made it. An implementation the check does not name is compared. Exercised with one named, and
+    /// with two, which name every implementation the batch installs.
+    function test_installedCodeFailures_leavesOutAnImplementationAnotherCheckCompares() public {
+        address mistyped = address(new DeployedCodeLinkingFixture());
+        address unlisted = address(new DeployedCodeFixture(8));
+        string[] memory calls = new string[](2);
+        calls[0] = BatchFileTextLib.upgrade(address(0xA0), mistyped);
+        calls[1] = BatchFileTextLib.upgrade(address(0xA1), unlisted);
+        string memory listing = _implementationLine(mistyped, "DeployedCodeFixture");
+        address[] memory one = new address[](1);
+        one[0] = mistyped;
+        address[] memory two = new address[](2);
+        (two[0], two[1]) = (unlisted, mistyped);
+
+        assertEq(
+            installedCodeFailures(
+                listing,
+                BatchFileTextLib.batch(calls),
+                new DeployedCodeLib.Upgrade[](0),
+                one,
+                _codeHere
+            ),
+            string.concat("the listing names no implementation at ", vm.toString(unlisted)),
+            "one named: the other is compared"
+        );
+        assertEq(
+            installedCodeFailures(
+                listing,
+                BatchFileTextLib.batch(calls),
+                new DeployedCodeLib.Upgrade[](0),
+                two,
+                _codeHere
+            ),
+            "",
+            "both named: none is compared"
+        );
+    }
+
+    /// The code check of a batch file leaves out the implementations the check names as compared by another check
+    /// (`_comparedByAnotherCheck`), and compares the rest. The mined Safe execution's batch installs three
+    /// implementations, none a restore from `SHARED_FORK_BLOCK`, and the listing names none: with the first two named
+    /// as another check's, the check stops on the third alone.
+    function test_requireTheBuildsCode_leavesOutTheImplementationsAnotherCheckCompares() public {
+        _savedBatch = vm.readFile(SAFE_BATCH);
+        _namedAsAnotherChecks.push(SAFE_BATCH_FIRST_INSTALLED);
+        _namedAsAnotherChecks.push(SAFE_BATCH_SECOND_INSTALLED);
+        createSelectFork("mainnet", SHARED_FORK_BLOCK);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CodeNotTheBuilds.selector,
+                string.concat("the listing names no implementation at ", vm.toString(SAFE_BATCH_THIRD_INSTALLED))
+            )
+        );
+        this.requireTheBuildsCodeFromOutside("", SHARED_FORK_BLOCK);
     }
 
     /// A deploy that saved no batch installs nothing through one: the code check reads no batch file, and compares
