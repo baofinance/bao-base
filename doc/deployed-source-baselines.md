@@ -145,6 +145,24 @@ recorded `deployBlock` would also pin).
 So the comparison should *construct and compare*, and mask only what remains deployment-specific,
 naming each masked region rather than silently excluding a class of values.
 
+### Where the code that created a contract is read
+
+The constructor is run on the code that created the contract: its creation bytecode, then the
+constructor's arguments. The tool reads that code from the node, in the block where the address first
+holds code. It is in one of three places:
+
+- **A transaction that created the contract.** Its receipt names the contract in `contractAddress`, and
+  its input is the code.
+- **A call of the CREATE2 deployer**, which forge sends for each library a script links. Its input is a
+  salt, then the code. The call whose salt and code give the contract's address created it.
+- **A call of one of BaoFactory's `deploy` functions**, which forge sends for a contract a script deploys
+  through the factory. The factory names the contract in its `Deployed` event. The transaction calls the
+  factory itself, with the event's salt, and the call's `initCode` is the code.
+
+A contract BaoFactory created inside another contract's call, a Safe's batch for one, gets no baseline:
+that transaction's input is not the code that created it. The run names the contract with its
+transaction, and fails.
+
 ## Invariants
 
 **A baseline's commit must be on a remote.** A stash entry is a real commit that builds like any other,

@@ -20,8 +20,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+import eth_abi.abi
 from codetiming import Timer
 from Crypto.Hash import keccak
+from eth_abi.exceptions import DecodingError
 from tabulate import tabulate
 
 from bao_base import log
@@ -267,6 +269,14 @@ def _complete_state_files(root: Path) -> list[str]:
 # lib/bao-factory, which Python cannot import; a test holds the two equal.
 BAO_FACTORY = "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458"
 
+# BaoFactory's functions that create a contract, by selector: the types of each one's arguments, the creation code
+# and the salt last. A copy of the `deploy` declarations of `IBaoFactory` in lib/bao-factory, which Python cannot
+# import; a test holds the two equal.
+FACTORY_DEPLOYS: dict[bytes, tuple[str, ...]] = {
+    bytes.fromhex(_keccak256(f"deploy({','.join(types)})".encode()))[:4]: types
+    for types in (("bytes", "bytes32"), ("uint256", "bytes", "bytes32"))
+}
+
 # The deterministic deployer forge creates each external library a script links through, the same on every
 # chain. A copy of forge-std's `CREATE2_FACTORY` (lib/forge-std/src/Base.sol), which Python cannot import; a
 # test holds the two equal.
@@ -285,14 +295,27 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
     A contract created INSIDE another transaction has no receipt naming it. forge creates each library a
     script links by a call to the CREATE2 deployer, whose input is a 32-byte salt and then the creation
     code: the call whose salt and code give this address (EIP-1014) created it, and its code is the
-    payload. BaoFactory creates every proxy and names each in its `Deployed` event; its source is not
-    proved, so the answer is that fact rather than a payload. Anything else - no receipt, no call, no
-    event - is said with the block it was read from.
+    payload. BaoFactory names each contract it creates in its `Deployed` event. Where that event's
+    transaction calls one of the factory's `deploy` functions itself, with the event's salt, the call's
+    `initCode` is the payload. A transaction that calls anything else does not carry the code that created
+    the contract in its input, so the answer is what the transaction calls rather than a payload. Anything
+    else - no receipt, no call, no event - is said with the block it was read from.
 
     Which of these it was is a fact about the deployment, the same at every commit, so it is read once,
     before the search. A node that cannot be asked answers in its own words, because that is a problem
     with the asking and says nothing about how the contract was created."""
     wanted = address.lower()
+
+    def sent(transaction_hash: str) -> bytes:
+        """The input of a transaction in the block."""
+        answer = _cast("rpc", "eth_getTransactionByHash", transaction_hash, "--rpc-url", chain)
+        transaction = _json_or_none(answer)
+        if not isinstance(transaction, dict) or not str(transaction.get("input", "")).startswith("0x"):
+            raise _ChainRefused(
+                f"`cast rpc eth_getTransactionByHash` answered {answer[:60]!r}, which is not a transaction"
+            )
+        return bytes.fromhex(transaction["input"][2:])
+
     try:
         answer = _cast("rpc", "eth_getBlockReceipts", hex(block), "--rpc-url", chain)
         receipts = _json_or_none(answer)
@@ -300,20 +323,12 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
             return None, f"`cast rpc eth_getBlockReceipts` answered {answer[:60]!r}, which is not a list of receipts"
         created = [receipt for receipt in receipts if (receipt.get("contractAddress") or "").lower() == wanted]
         if created:
-            answer = _cast("rpc", "eth_getTransactionByHash", created[0]["transactionHash"], "--rpc-url", chain)
-            sent = _json_or_none(answer)
-            if not isinstance(sent, dict) or not str(sent.get("input", "")).startswith("0x"):
-                return None, f"`cast rpc eth_getTransactionByHash` answered {answer[:60]!r}, which is not a transaction"
-            return bytes.fromhex(sent["input"][2:]), ""
+            return sent(created[0]["transactionHash"]), ""
         deployer = bytes.fromhex(CREATE2_DEPLOYER[2:])
         for receipt in receipts:
             if (receipt.get("to") or "").lower() != CREATE2_DEPLOYER.lower():
                 continue
-            answer = _cast("rpc", "eth_getTransactionByHash", receipt["transactionHash"], "--rpc-url", chain)
-            sent = _json_or_none(answer)
-            if not isinstance(sent, dict) or not str(sent.get("input", "")).startswith("0x"):
-                return None, f"`cast rpc eth_getTransactionByHash` answered {answer[:60]!r}, which is not a transaction"
-            called = bytes.fromhex(sent["input"][2:])
+            called = sent(receipt["transactionHash"])
             salt, creation = called[:32], called[32:]
             # keccak256(0xff ++ deployer ++ salt ++ keccak256(creation)), its last 20 bytes: where CREATE2 creates it
             if (
@@ -321,23 +336,45 @@ def _creation_payload(address: str, chain: str, block: int) -> tuple[bytes | Non
                 and _keccak256(b"\xff" + deployer + salt + bytes.fromhex(_keccak256(creation)))[-40:] == wanted[2:]
             ):
                 return creation, ""
+        # `Deployed(address indexed deployed, bytes32 indexed salt, uint256 indexed value)`, as IBaoFactory declares
+        # it: the event's signature and its three indexed fields are its four topics.
+        topic = "0x" + _keccak256(b"Deployed(address,bytes32,uint256)")
+        for receipt in receipts:
+            for event in receipt.get("logs") or []:
+                topics = event.get("topics") or []
+                if (
+                    event.get("address", "").lower() != BAO_FACTORY.lower()
+                    or len(topics) != 4
+                    or topics[0] != topic
+                    or "0x" + topics[1][-40:].lower() != wanted
+                ):
+                    continue
+                by_factory = f"created by BaoFactory in transaction {receipt['transactionHash']}"
+                if (receipt.get("to") or "").lower() != BAO_FACTORY.lower():
+                    return None, (
+                        f"{by_factory}, which is sent to {receipt.get('to')}: the code that created it is read only "
+                        "from a transaction that calls the factory's `deploy` itself"
+                    )
+                called = sent(receipt["transactionHash"])
+                types = FACTORY_DEPLOYS.get(called[:4])
+                if types is None:
+                    return None, (
+                        f"{by_factory}, which calls the factory's function 0x{called[:4].hex()}: the code that "
+                        "created it is read only from a call of the factory's `deploy`"
+                    )
+                signature = f"deploy({','.join(types)})"
+                try:
+                    *_, creation, salt = eth_abi.abi.decode(types, called[4:])
+                except DecodingError as undecoded:
+                    return None, f"{by_factory}, whose input does not decode as `{signature}`: {undecoded}"
+                if "0x" + salt.hex() != topics[2].lower():
+                    return None, (
+                        f"{by_factory}, which calls `{signature}` with the salt 0x{salt.hex()}, and the event that "
+                        f"names it carries the salt {topics[2]}"
+                    )
+                return creation, ""
     except _ChainRefused as refused:
         return None, str(refused)
-    # `Deployed(address indexed deployed, bytes32 indexed salt, uint256 indexed value)`, as IBaoFactory declares it.
-    topic = "0x" + _keccak256(b"Deployed(address,bytes32,uint256)")
-    for receipt in receipts:
-        for event in receipt.get("logs") or []:
-            topics = event.get("topics") or []
-            if (
-                event.get("address", "").lower() == BAO_FACTORY.lower()
-                and len(topics) > 1
-                and topics[0] == topic
-                and "0x" + topics[1][-40:].lower() == wanted
-            ):
-                return None, (
-                    f"created by BaoFactory in transaction {receipt['transactionHash']}, and a contract the factory "
-                    "creates is not proved against source"
-                )
     return None, (
         f"no transaction in block {block} created it, no call there to the CREATE2 deployer gives its address, and no"
         " BaoFactory `Deployed` event there names it"

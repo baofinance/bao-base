@@ -23,6 +23,7 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
+import eth_abi.abi
 import pytest
 from codetiming import Timer
 from Crypto.Hash import keccak
@@ -855,13 +856,20 @@ def test_a_payload_that_is_not_this_build_yields_no_arguments():
 # the transaction that created the contract names it in `contractAddress`, so that transaction's input IS
 # the payload. No block explorer is involved: Etherscan's free plan does not serve Base at all.
 #
-# A contract no transaction of its own created was created by BaoFactory, which names it in a `Deployed`
-# event - that is how proxies are made - and its source is not proved. Which of the two it was is settled
-# before any commit is searched, not discovered when something fails.
+# A contract BaoFactory created is named in the factory's `Deployed` event. Where its transaction calls the
+# factory's `deploy` itself, the call's `initCode` is the payload. Where its transaction calls another contract,
+# the payload is not in the transaction's input, and the contract is reported with that transaction. Which of
+# these it was is settled before any commit is searched, not discovered when something fails.
 
 BAO_FACTORY = "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458"
 # keccak256("Deployed(address,bytes32,uint256)"), from `cast keccak`: BaoFactory's event naming what it created.
 DEPLOYED_TOPIC = "0xc877950e53df8be800e454c6b5998cc737fca2ea44c18e91aac5f37b60419fc4"
+# The selectors of `deploy(bytes,bytes32)` and `deploy(uint256,bytes,bytes32)`, from `cast sig`: the factory's two
+# functions that create a contract.
+DEPLOY = bytes.fromhex("4af63f02")
+DEPLOY_WITH_VALUE = bytes.fromhex("6f9224c4")
+# The salt in every `deployed_event`.
+SALT = bytes.fromhex("5a" * 32)
 BLOCK = 100
 BLOCK_HASH = "0x" + "b1" * 32
 DEPLOYER = "0x" + "de" * 20
@@ -920,9 +928,14 @@ def deployed_event(named: str, emitted_by: str = BAO_FACTORY) -> dict:
     """A `Deployed(address indexed deployed, bytes32 indexed salt, uint256 indexed value)` log naming `named`."""
     return {
         "address": emitted_by.lower(),
-        "topics": [DEPLOYED_TOPIC, "0x" + "00" * 12 + named[2:].lower(), "0x" + "5a" * 32, "0x" + "00" * 32],
+        "topics": [DEPLOYED_TOPIC, "0x" + "00" * 12 + named[2:].lower(), "0x" + SALT.hex(), "0x" + "00" * 32],
         "data": "0x",
     }
+
+
+def factory_deploy(creation: bytes, salt: bytes = SALT) -> bytes:
+    """The input of a call of the factory's `deploy(bytes initCode, bytes32 salt)` that creates from `creation`."""
+    return DEPLOY + eth_abi.abi.encode(["bytes", "bytes32"], [creation, salt])
 
 
 class Node:
@@ -1061,10 +1074,70 @@ def test_the_payload_is_read_once_per_contract_however_many_commits_screen_it(tm
     assert payload_reads(node) == 1, node.asked
 
 
-def test_a_contract_the_factory_created_is_reported_and_never_searched(tmp_path, monkeypatch, caplog):
-    # B is a proxy: BaoFactory created it, inside a transaction calling the factory, and named it in its
-    # `Deployed` event. It is not searched for - nothing is built for it - and its row says why, naming the
-    # transaction. A, created by a transaction of its own in the same block, is recovered as usual.
+@pytest.mark.parametrize(
+    ("selector", "types", "before"),
+    [(DEPLOY, ["bytes", "bytes32"], []), (DEPLOY_WITH_VALUE, ["uint256", "bytes", "bytes32"], [10**18])],
+    ids=["deploy", "deploy with value"],
+)
+def test_a_contract_created_by_a_call_of_the_factorys_deploy_takes_its_payload_from_that_call(
+    monkeypatch, selector, types, before
+):
+    # forge sends a script's deploy as a call of the factory itself. The call's `initCode` is the code that
+    # created the contract, where the call's salt is the salt of the factory's event that names the contract.
+    wanted = with_trailer(bytes.fromhex("6080604052" + "11" * 40)) + bytes.fromhex("cd" * 32)
+    node = Node(
+        [
+            transaction(0, to=UNRELATED, sent=bytes.fromhex("a9059cbb" + "00" * 64)),
+            transaction(
+                1,
+                to=BAO_FACTORY.lower(),
+                sent=selector + eth_abi.abi.encode(types, [*before, wanted, SALT]),
+                logs=[deployed_event(ADDRESS_A)],
+            ),
+        ]
+    )
+    monkeypatch.setattr(recover, "_cast", node.cast)
+
+    assert recover._creation_payload(ADDRESS_A, "mainnet", BLOCK) == (wanted, "")
+
+
+def test_a_contract_the_factory_created_by_a_direct_call_is_recorded(tmp_path, monkeypatch):
+    # A contract a script deploys through the factory. Its baseline is recorded, and the arguments recorded are
+    # what follows the build's bytecode in the call's `initCode`.
+    repo, scratch = repository_deploying(tmp_path, {ADDRESS_A: "A"})
+    deployed = artefact_of(repo, "src/A.sol", "A", scratch)
+    commit(repo, "2026-01-01T00:00:00+00:00", "A's source")
+    encoded = bytes.fromhex("00" * 12 + "ab" * 20)  # one address argument, as a constructor would take it
+    creation = bytes.fromhex(deployed["bytecode"]["object"][2:])
+
+    node = Node(
+        [
+            transaction(
+                0, to=BAO_FACTORY.lower(), sent=factory_deploy(creation + encoded), logs=[deployed_event(ADDRESS_A)]
+            )
+        ]
+    )
+    chain = Chain({ADDRESS_A: bytes.fromhex(deployed["deployedBytecode"]["object"][2:])})
+    monkeypatch.setattr(recover, "_deployed_code", chain.code)
+    monkeypatch.setattr(recover, "_deployment", chain.deployment)
+    monkeypatch.setattr(recover, "_construct", chain.construct)
+    monkeypatch.setattr(recover, "_cast", node.cast)
+    monkeypatch.chdir(repo)
+
+    recover.run(repo, write=True)
+
+    record = read_baselines(repo)
+    assert key(1, ADDRESS_A) in record, "the factory call carries the payload"
+    assert record[key(1, ADDRESS_A)].constructorArguments == encoded.hex()
+
+
+def test_a_contract_the_factory_created_inside_another_contracts_call_is_reported_and_never_searched(
+    tmp_path, monkeypatch, caplog
+):
+    # BaoFactory created B and named it in its `Deployed` event, inside a transaction that calls another
+    # contract, as a Safe's batch does. The transaction's input is not the code that created B. So B is not
+    # searched for - nothing is built for it - and its row says why, naming the transaction and the address it
+    # calls. A, created by a transaction of its own in the same block, is recovered as usual.
     repo, scratch = repository_deploying(tmp_path, {ADDRESS_A: "A", ADDRESS_B: "B"})
     deployed_a = artefact_of(repo, "src/A.sol", "A", scratch)
     deployed_b = runtime(repo, "src/B.sol", "B", scratch)
@@ -1073,9 +1146,7 @@ def test_a_contract_the_factory_created_is_reported_and_never_searched(tmp_path,
     node = Node(
         [
             transaction(0, to=None, sent=bytes.fromhex(deployed_a["bytecode"]["object"][2:]), creates=ADDRESS_A),
-            transaction(
-                1, to=BAO_FACTORY.lower(), sent=bytes.fromhex("5f1c9d3a" + "00" * 96), logs=[deployed_event(ADDRESS_B)]
-            ),
+            transaction(1, to=UNRELATED, sent=bytes.fromhex("6a761202" + "00" * 96), logs=[deployed_event(ADDRESS_B)]),
         ],
         refuse_explorer=recover._ChainRefused(BASE_REFUSAL),
     )
@@ -1096,12 +1167,70 @@ def test_a_contract_the_factory_created_is_reported_and_never_searched(tmp_path,
 
     recover.run(repo, write=True)
 
-    assert "src/B.sol" not in built, "a contract the factory created is never searched for"
+    assert "src/B.sol" not in built, "a contract whose creation code cannot be read is never searched for"
     assert key(1, ADDRESS_A) in read_baselines(repo), "and the contract created by its own transaction still is"
     printed = "\n".join(caplog.messages)
     row = next(line for line in printed[printed.rindex("not recorded") :].splitlines() if ADDRESS_B in line)
     assert "created by BaoFactory" in row
     assert "0x" + f"{2:064x}" in row, "naming the transaction that created it"
+    assert UNRELATED in row, "and the address that transaction calls"
+
+
+def test_a_call_of_the_factory_that_is_no_deploy_is_refused_by_its_selector(monkeypatch):
+    # The transaction calls the factory, with a function that is neither of its `deploy` functions. Its input
+    # holds no creation code the tool can name, so the reason gives the selector it read.
+    node = Node(
+        [
+            transaction(
+                0, to=BAO_FACTORY.lower(), sent=bytes.fromhex("5f1c9d3a" + "00" * 96), logs=[deployed_event(ADDRESS_A)]
+            )
+        ]
+    )
+    monkeypatch.setattr(recover, "_cast", node.cast)
+
+    payload, reason = recover._creation_payload(ADDRESS_A, "mainnet", BLOCK)
+
+    assert payload is None
+    assert "created by BaoFactory" in reason and "0x" + f"{1:064x}" in reason, reason
+    assert "0x5f1c9d3a" in reason, reason
+
+
+def test_a_factory_deploy_of_another_salt_is_refused_with_both_salts(monkeypatch):
+    # The transaction calls the factory's `deploy` with one salt, and the event that names this contract carries
+    # another: the call created another contract, and this one was created within it. The call's `initCode` is
+    # not this contract's.
+    called_with = bytes.fromhex("77" * 32)
+    node = Node(
+        [
+            transaction(
+                0,
+                to=BAO_FACTORY.lower(),
+                sent=factory_deploy(bytes.fromhex("6080604052"), salt=called_with),
+                logs=[deployed_event(ADDRESS_A)],
+            )
+        ]
+    )
+    monkeypatch.setattr(recover, "_cast", node.cast)
+
+    payload, reason = recover._creation_payload(ADDRESS_A, "mainnet", BLOCK)
+
+    assert payload is None
+    assert "created by BaoFactory" in reason, reason
+    assert "0x" + called_with.hex() in reason and "0x" + SALT.hex() in reason, reason
+
+
+def test_a_factory_deploy_whose_input_does_not_decode_is_refused(monkeypatch):
+    # The input begins with `deploy`'s selector and stops inside its `initCode`. Nothing is taken from it: the
+    # reason names the function it does not decode as.
+    whole = factory_deploy(bytes.fromhex("6080604052" + "11" * 100))
+    node = Node([transaction(0, to=BAO_FACTORY.lower(), sent=whole[:-64], logs=[deployed_event(ADDRESS_A)])])
+    monkeypatch.setattr(recover, "_cast", node.cast)
+
+    payload, reason = recover._creation_payload(ADDRESS_A, "mainnet", BLOCK)
+
+    assert payload is None
+    assert "created by BaoFactory" in reason, reason
+    assert "does not decode as `deploy(bytes,bytes32)`" in reason, reason
 
 
 def test_a_deployed_event_for_another_address_or_from_another_contract_is_not_the_factory(monkeypatch):
@@ -1178,6 +1307,22 @@ def test_the_factory_address_is_the_one_bao_factory_declares(bao_base_dependenci
     assert declared, "BaoFactoryBytecode.sol declares PREDICTED_PROXY"
 
     assert recover.BAO_FACTORY == declared.group(1)
+
+
+def test_the_factorys_deploy_functions_are_the_ones_bao_factory_declares(bao_base_dependencies):
+    # The tool holds the argument types of each function of the factory that creates a contract, because Python
+    # cannot import the Solidity interface that declares them. It holds every `deploy` IBaoFactory declares, each
+    # with its types in order, under the selector `cast sig` gives for it.
+    declaration = (bao_base_dependencies / "bao-factory" / "src" / "IBaoFactory.sol").read_text()
+    declared = {
+        tuple(argument.split()[0] for argument in arguments.split(","))
+        for arguments in re.findall(r"function deploy\(([^)]*)\) external", declaration)
+    }
+    assert declared, "IBaoFactory.sol declares `deploy`"
+
+    assert set(recover.FACTORY_DEPLOYS.values()) == declared
+    assert recover.FACTORY_DEPLOYS[DEPLOY] == ("bytes", "bytes32")
+    assert recover.FACTORY_DEPLOYS[DEPLOY_WITH_VALUE] == ("uint256", "bytes", "bytes32")
 
 
 # ── a library forge's CREATE2 deployer created ───────────────────────────────────────────────────────
