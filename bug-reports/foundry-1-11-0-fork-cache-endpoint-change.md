@@ -1,6 +1,5 @@
-> **Status.** Draft, not filed. Found on forge 1.11.0 on 2026-12-29; the same code is on main at a12ab47. Title to file
-> it under: "forge: changing a fork's endpoint overwrites the cached state of every pinned block". The text below
-> is the body.
+> **Status.** Filed as https://github.com/foundry-rs/foundry/issues/19831 on 2026-12-29, and open. Found on forge 1.11.0;
+> the same code is on main at a12ab47. The text below is the body as filed.
 
 ### Component
 
