@@ -222,6 +222,10 @@ contract TestableFactoryDeployer is FactoryDeployer {
 }
 
 contract FactoryDeployerTest is BaoTest {
+    /// @dev The factory's `deploy` that sends no ether. `IBaoFactory` declares two functions of that name, so the
+    ///      interface gives no selector for one of them.
+    bytes4 private constant DEPLOY_SELECTOR = bytes4(keccak256("deploy(bytes,bytes32)"));
+
     TestableFactoryDeployer internal deployer;
     address internal testTreasury;
     address internal testOwner;
@@ -498,6 +502,45 @@ contract FactoryDeployerTest is BaoTest {
         bytes memory initData = abi.encodeCall(MockHarborOwnable.initialize, (address(deployer), testOwner, 123));
 
         vm.expectRevert(FactoryDeployer.SaltPrefixNotSet.selector);
+        deployer.deployProxyAndRecord(state, "minter", impl, initData);
+    }
+
+    /// @dev A second deploy of a proxy at a key is refused by name, with the salt and the address that holds code.
+    function test_deployProxyAndRecord_refusesAnAddressThatHoldsCode() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        (DeploymentTypes.State memory state, address impl, bytes memory initData) = _oneProxyToDeploy(
+            "holds_code",
+            address(deployer)
+        );
+        address predicted = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("holds_code::minter")));
+        deployer.deployProxyAndRecord(state, "minter", impl, initData);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(FactoryDeployer.AddressHoldsCode.selector, "holds_code::minter", predicted)
+        );
+        deployer.deployProxyAndRecord(state, "minter", impl, initData);
+    }
+
+    /// @dev A proxy the factory puts at another address than it gives for the salt is refused by name, with the salt
+    ///      and both addresses. No version of the factory does this, so its answer to `deploy` is forced.
+    function test_deployProxyAndRecord_refusesAnAddressOtherThanTheSalts() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        (DeploymentTypes.State memory state, address impl, bytes memory initData) = _oneProxyToDeploy(
+            "elsewhere",
+            address(deployer)
+        );
+        address predicted = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("elsewhere::minter")));
+        address elsewhere = makeAddr("elsewhere");
+        vm.mockCall(factory, abi.encodeWithSelector(DEPLOY_SELECTOR), abi.encode(elsewhere));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                FactoryDeployer.DeployedAtAnotherAddress.selector,
+                "elsewhere::minter",
+                predicted,
+                elsewhere
+            )
+        );
         deployer.deployProxyAndRecord(state, "minter", impl, initData);
     }
 
@@ -858,6 +901,28 @@ contract FactoryDeployerTest is BaoTest {
 
         vm.expectRevert(
             abi.encodeWithSelector(FactoryDeployer.AddressHoldsCode.selector, "holds_code::plain", predicted)
+        );
+        deployer.deployContractAndRecord(state, "plain", "*", initCode);
+    }
+
+    /// @dev A contract the factory puts at another address than it gives for the salt is refused by name, with the
+    ///      salt and both addresses. No version of the factory does this, so its answer to `deploy` is forced.
+    function test_deployContractAndRecord_refusesAnAddressOtherThanTheSalts() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("elsewhere");
+        bytes memory initCode = type(MockPlainContract).creationCode;
+        address predicted = IBaoFactory(factory).predictAddress(keccak256(abi.encodePacked("elsewhere::plain")));
+        address elsewhere = makeAddr("elsewhere");
+        DeploymentTypes.State memory state;
+        vm.mockCall(factory, abi.encodeWithSelector(DEPLOY_SELECTOR), abi.encode(elsewhere));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                FactoryDeployer.DeployedAtAnotherAddress.selector,
+                "elsewhere::plain",
+                predicted,
+                elsewhere
+            )
         );
         deployer.deployContractAndRecord(state, "plain", "*", initCode);
     }

@@ -6,6 +6,7 @@ import {DeployRunSecurityTest, DeployRunThroughFactory} from "@bao-test/security
 import {SquattersContract} from "@bao-test/security/attackers/SquattersContract.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
+import {FactoryDeployer} from "@bao-script/deployment/FactoryDeployer.sol";
 import {CREATE3} from "@solady/utils/CREATE3.sol";
 
 /// @notice A CREATE3 factory with no access check: it deploys for any caller, at the address the salt gives. It has
@@ -35,8 +36,8 @@ contract FactoryOpenToAnyCaller {
 ///         - A salt deploys once. A second deployment at it fails, whoever asks, so nothing replaces a contract at
 ///           a wired address.
 ///         - A current operator is trusted: it can take any salt, another run's included. That is the bound. A
-///           deploy run does not adopt a contract it did not deploy: its own deployment at a taken salt fails, and
-///           the run stops.
+///           deploy run does not adopt a contract it did not deploy: it refuses, by name, a salt whose address holds
+///           code (`FactoryDeployer.AddressHoldsCode`), and the run stops.
 ///
 ///         THE TESTS. The first is the control, on a factory with no access check: a stranger takes a predicted
 ///         address, and the intended deployment there fails. The next three send bao's factory the same call:
@@ -170,8 +171,8 @@ contract PredictedAddressSquattingTest is DeployRunSecurityTest {
         assertEq(_implementationOf(proxy), implementation, "on the implementation the run gave it");
     }
 
-    /// The bound: a current operator takes the salt a run uses next. The run's own deployment there fails, so the
-    /// run stops and adopts nothing it did not deploy.
+    /// The bound: a current operator takes the salt a run uses next. The run refuses the address, which holds code,
+    /// so it stops and adopts nothing it did not deploy.
     function test_aCurrentOperatorTakingAPredictedAddress_stopsTheRun() public {
         address factory = _ensureBaoFactory();
         (DeployRunThroughFactory run, DeploymentTypes.State memory state) = _deployRunThrough(factory, SALT_PREFIX);
@@ -186,8 +187,14 @@ contract PredictedAddressSquattingTest is DeployRunSecurityTest {
 
         address implementation = address(new MockHarborOwnable());
         bytes memory initialization = abi.encodeCall(MockHarborOwnable.initialize, (address(run), finalOwner, 123));
-        vm.expectRevert(CREATE3.DeploymentFailed.selector);
-        run.deployProxyAndRecord{gas: TRANSACTION_GAS}(state, PROXY_ID, implementation, initialization);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                FactoryDeployer.AddressHoldsCode.selector,
+                string.concat(SALT_PREFIX, "::", PROXY_ID),
+                predicted
+            )
+        );
+        run.deployProxyAndRecord(state, PROXY_ID, implementation, initialization);
 
         assertEq(SquattersContract(predicted).SQUATTER(), operator, "the address runs the operator's contract");
     }

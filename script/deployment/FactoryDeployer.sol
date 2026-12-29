@@ -79,6 +79,8 @@ abstract contract FactoryDeployer is DeployReporting {
     error ImplementationInitializationGuardNotFound(address implementation);
     /// @notice `predicted`, the factory's address for the salt `salt`, holds code.
     error AddressHoldsCode(string salt, address predicted);
+    /// @notice The factory put the contract of the salt `salt` at `deployed`, and gives `predicted` for that salt.
+    error DeployedAtAnotherAddress(string salt, address predicted, address deployed);
     /// @notice An implementation was created at `created`, not at `predicted`, the address `_implementationAddress`
     ///         gives its creation code.
     error ImplementationNotAtItsAddress(address predicted, address created);
@@ -365,24 +367,16 @@ abstract contract FactoryDeployer is DeployReporting {
         if (initData.length == 0) {
             revert ProxyInitializationDataEmpty(proxyId, implementation);
         }
-        string memory salt = _saltString(proxyId);
-        address predictedProxy = _predictAddressFromFullSalt(salt);
-        IBaoFactory factory = IBaoFactory(baoFactory());
-        _requireDeployerOwnerMayDeploy(factory);
-
-        proxy = factory.deploy(
-            abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData)),
-            keccak256(abi.encodePacked(salt))
+        proxy = _deployAtSalt(
+            _saltString(proxyId),
+            abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData))
         );
-        require(proxy == predictedProxy, "Proxy address mismatch");
         _recordProxyAndRegister(stateData, proxyId, proxy, implementation);
     }
 
     /// @notice Deploys the contract `initCode` creates through the factory, at the address the salt prefix and `key`
     ///         give, for a contract that is not a proxy, and records it as an implementation for `proxyId`, with its
     ///         salt.
-    /// @dev An address that holds code is refused by name: there the factory's CREATE3 reverts `DeploymentFailed()`,
-    ///      which names neither the salt nor the address.
     function _deployContractAndRecord(
         DeploymentTypes.State memory stateData,
         string memory key,
@@ -390,6 +384,15 @@ abstract contract FactoryDeployer is DeployReporting {
         bytes memory initCode
     ) internal returns (address deployed) {
         string memory salt = _saltString(key);
+        deployed = _deployAtSalt(salt, initCode);
+        _recordImplementation(stateData, proxyId, deployed, salt);
+    }
+
+    /// @notice Deploys the contract `initCode` creates through the factory, at the address the factory gives for the
+    ///         salt string `salt`.
+    /// @dev An address that holds code is refused by name: there the factory's CREATE3 reverts `DeploymentFailed()`,
+    ///      which names neither the salt nor the address. So is a contract the factory puts at another address.
+    function _deployAtSalt(string memory salt, bytes memory initCode) private returns (address deployed) {
         address predicted = _predictAddressFromFullSalt(salt);
         if (predicted.code.length != 0) {
             revert AddressHoldsCode(salt, predicted);
@@ -397,7 +400,9 @@ abstract contract FactoryDeployer is DeployReporting {
         IBaoFactory factory = IBaoFactory(baoFactory());
         _requireDeployerOwnerMayDeploy(factory);
         deployed = factory.deploy(initCode, keccak256(abi.encodePacked(salt)));
-        _recordImplementation(stateData, proxyId, deployed, salt);
+        if (deployed != predicted) {
+            revert DeployedAtAnotherAddress(salt, predicted, deployed);
+        }
     }
 
     /// @notice Record an implementation in deployment state: the proxy it is for, its address, the time and the commit.
