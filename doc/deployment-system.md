@@ -161,7 +161,7 @@ that record through the dependency it holds in `lib/`.
   repository that built it: restore the entry in its state file, and `verify-audit --write` records and tags again.
   The commit is still on origin, since the tool deletes a tag only where origin holds its commit without it. So a
   contract other repositories use stays named by a state file of the repository that built it, as bao-base's
-  `deployments/mainnet/state.json` names the pauser.
+  `deployments/mainnet/harbor_v1.state.json` names the pausers.
 - **A repository that uses a contract sees the other's record as its checkout holds it.** A contract just deployed
   there is proved here once the dependency is at a commit that records it.
 

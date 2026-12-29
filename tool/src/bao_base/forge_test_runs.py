@@ -448,8 +448,8 @@ def _block_number(text: str) -> int:
 
 def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
     """The node a check reads, by its foundry.toml alias, and the state files a check's listing is written from: the
-    node's of the salt, and each of bao-base's for the network that the project's bao-base holds, an older `state.json`
-    and each `<salt prefix>.state.json`, in the order of their names. A node
+    node's of the salt, and each of bao-base's for the network that the project's bao-base holds, each
+    `<salt prefix>.state.json`, in the order of their names. A node
     state file that is not there stops the run, naming each salt its folder holds a state file of, and so does a local
     state folder that does not describe the local node (`anvil_fork.local_state_refusal`)."""
     node = "local" if local else network
@@ -464,14 +464,7 @@ def _node_state(network: str, local: bool, salt: str) -> tuple[str, list[Path]]:
         if refusal is not None:
             raise log.Failure(refusal)
     bao_base = Path("lib") / "bao-base" / "deployments" / network
-    return node, [
-        state,
-        *sorted(
-            path
-            for path in bao_base.glob("*.json")
-            if path.is_file() and (path.name == "state.json" or path.name.endswith(".state.json"))
-        ),
-    ]
+    return node, [state, *sorted(path for path in bao_base.glob("*.state.json") if path.is_file())]
 
 
 def _verify(

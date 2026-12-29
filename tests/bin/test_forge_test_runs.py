@@ -866,11 +866,10 @@ def _bao_base_proxy(number: int) -> str:
     return f"0x{'0' * 38}B{number + 1}"
 
 
-@pytest.mark.parametrize("names", [("state.json",), ("harbor_v1.state.json",), ("harbor_v1.state.json", "state.json")])
+@pytest.mark.parametrize("names", [("harbor_v1.state.json",), ("harbor_v1.state.json", "pre1_3.state.json")])
 def test_verify_script_on_a_network_lists_each_of_bao_bases_state_files(tmp_path, names):
-    # The listing is written from the node's state file and from each of bao-base's state files for the network, in
-    # the order of their names: an older state.json, a <salt prefix>.state.json, or both, as bao-base's folder holds
-    # them before, after and without the older file's merge.
+    # The listing is written from the node's state file and from each of bao-base's state files for the network,
+    # each named <salt prefix>.state.json, in the order of their names.
     seen = _verify_run(
         tmp_path, "verify-script", [_SCRIPT_PATH, "--salt", "harbor_v1", "--network", "mainnet"], bao_base_states=names
     )
@@ -883,6 +882,25 @@ def test_verify_script_on_a_network_lists_each_of_bao_bases_state_files(tmp_path
     sources = ", ".join(
         ["deployments/mainnet/harbor_v1.state.json", *(f"lib/bao-base/deployments/mainnet/{name}" for name in names)]
     )
+    assert f"INFO  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
+
+
+def test_verify_script_lists_no_file_of_bao_bases_that_no_salt_prefix_names(tmp_path):
+    # A state file is named <salt prefix>.state.json. A JSON file of another name in bao-base's folder for the
+    # network is not one: the listing is not written from it, though it holds proxies as a state file does.
+    seen = _verify_run(
+        tmp_path,
+        "verify-script",
+        [_SCRIPT_PATH, "--salt", "harbor_v1", "--network", "mainnet"],
+        bao_base_states=("harbor_v1.state.json", "state.json"),
+    )
+
+    assert seen["status"] == 0, seen["stderr"]
+    (call,) = seen["calls"]
+    listed = call["listing"].splitlines()
+    assert f"proxy\tbao::0\t{_bao_base_proxy(0)}" in listed
+    assert not [line for line in listed if "bao::1" in line], listed
+    sources = "deployments/mainnet/harbor_v1.state.json, lib/bao-base/deployments/mainnet/harbor_v1.state.json"
     assert f"INFO  listing:    tmp/verify/{_SCRIPT}_Deploy/listing.tsv, from {sources}" in seen["stderr"].splitlines()
 
 
