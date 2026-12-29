@@ -63,8 +63,9 @@ What each run is for:
   tests/toolchain/test_forge_deny_warnings_cache.py fails if either half of that changes.
   A failure the provider caused is re-run once. forge writes each test's result to tmp/forge-test-results.json
   (--json-file), and when every failure in the run reads as the provider's - its JSON-RPC error ("server
-  returned an error response"), forge's retries on its refusals exhausted ("Max retries exceeded"), or the
-  fork backend's read failing ("Failed to send/recv") - the run names each failure and runs forge again
+  returned an error response"), forge's retries on its refusals exhausted ("Max retries exceeded"), the
+  fork backend's read failing ("Failed to send/recv"), or a request that got no answer ("error sending
+  request") - the run names each failure and runs forge again
   with the same arguments and `--match-contract` naming the failed suites, whole: a suite whose setUp failed
   has every test to run again. (forge's own `--rerun` records a test's failure but not a setUp's, and with
   nothing recorded runs everything.) The re-run's status is the run's. A failure that is not the provider's

@@ -139,8 +139,8 @@ def _results(**suites: Mapping[str, str | None]) -> dict:
     }
 
 
-# three ways a provider failure reads, in forge 1.9.0's words: its JSON-RPC error, forge's retries exhausted on
-# its refusals, and the fork backend's read failing
+# the ways a provider failure reads, in forge's words: its JSON-RPC error, forge's retries exhausted on its
+# refusals, the fork backend's read failing, and a request that got no answer: its connection reset, or timed out
 _A_PROVIDERS_ERROR = (
     "vm.createSelectFork: could not instantiate forked environment with provider mainnet.infura.io; server "
     "returned an error response: error code -32603: precondition failure"
