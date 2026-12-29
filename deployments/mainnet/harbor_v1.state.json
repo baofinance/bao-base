@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "version": "v1",
+  "saltPrefix": "harbor_v1",
+  "network": "mainnet",
+  "chainId": 1,
+  "baoFactory": "0xD696E56b3A054734d4C6DCBD32E11a278b0EC458",
+  "lastUpdated": "2026-12-29T12:08:12Z",
+  "implementations": {
+    "0xd8785d5C51aaDEb3AD1D015Cd67C8A34dBf58f61": {
+      "label": "BaoPauser_v1(2026-03)",
+      "proxy": "*",
+      "contractSource": "src/BaoPauser_v1.sol",
+      "contractType": "BaoPauser_v1",
+      "libraries": [],
+      "deploymentTime": "2026-03-21T13:44:18Z"
+    },
+    "0xE6Fb4697cdB24C2AC0b853131DD3860328d08623": {
+      "label": "HarborPauser_v1(2026-12)",
+      "proxy": "*",
+      "contractSource": "src/HarborPauser_v1.sol",
+      "contractType": "HarborPauser_v1",
+      "libraries": [],
+      "salt": "harbor_v1::HarborPauser_v1",
+      "commit": "de61b758e475d07cc4298eac6bb2fdd9d1762956",
+      "deploymentTime": "2026-12-29T10:53:47Z"
+    }
+  },
+  "libraries": {},
+  "proxies": {}
+}

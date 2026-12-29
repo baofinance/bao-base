@@ -8,7 +8,7 @@ src/HarborPauser_v1.sol:HarborPauser_v1
 | paused            |   186 | 1.860e+02 |
 | proxiableUUID     |   319 | 3.190e+02 |
 | supportsInterface |   589 | 5.890e+02 |
-| upgradeToAndCall  |  8747 | 8.747e+03 |
+| upgradeToAndCall  |  8736 | 8.736e+03 |
 
 src/MintableBurnableERC20_v2.sol:MintableBurnableERC20_v2
 | function name     |    max |   display |

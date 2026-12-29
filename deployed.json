@@ -8,7 +8,7 @@
       "contractType": "BaoPauser_v1",
       "source": "src/BaoPauser_v1.sol",
       "stateFiles": [
-        "deployments/mainnet/state.json"
+        "deployments/mainnet/harbor_v1.state.json"
       ],
       "commit": "f3df1931592b7b54c9ffa69f50a6663097955869",
       "commitTimestamp": "2026-03-19T20:50:21Z",
@@ -77,6 +77,83 @@
         "lib/openzeppelin-foundry-upgrades/lib/forge-std": "b6a506db2262cad5ff982a87789ee6d1558ec861",
         "lib/openzeppelin-foundry-upgrades/lib/solidity-stringutils": "4b2fcc43fa0426e19ce88b1f1ec16f5903a2e461",
         "lib/solady": "717c0a860a83dc9a1520d32384577aec51cecd84"
+      },
+      "libraries": {},
+      "constructorArguments": ""
+    },
+    "1/0xe6fb4697cdb24c2ac0b853131dd3860328d08623": {
+      "chainId": 1,
+      "chain": "mainnet",
+      "address": "0xE6Fb4697cdB24C2AC0b853131DD3860328d08623",
+      "contractType": "HarborPauser_v1",
+      "source": "src/HarborPauser_v1.sol",
+      "stateFiles": [
+        "deployments/mainnet/harbor_v1.state.json"
+      ],
+      "commit": "de61b758e475d07cc4298eac6bb2fdd9d1762956",
+      "commitTimestamp": "2026-12-29T10:42:48Z",
+      "deployBlock": 26735504,
+      "deployTimestamp": "2026-12-29T10:53:59Z",
+      "creationBytecodeKeccak256": "26c232c80c4809438ac5a43e84e65cd1f92ff39ae2484eda83826d313138a20e",
+      "compiler": "0.8.30+commit.73712a01",
+      "settings": {
+        "remappings": [
+          "@bao-factory-test/=lib/bao-factory/test/",
+          "@bao-factory/=lib/bao-factory/src/",
+          "@bao-script/=script/",
+          "@bao-test/=test/",
+          "@bao/=src/",
+          "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
+          "@openzeppelin/contracts/=lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/",
+          "@solady/=lib/solady/src/",
+          "forge-std/=lib/forge-std/src/",
+          "openzeppelin-foundry-upgrades/=lib/openzeppelin-foundry-upgrades/src/"
+        ],
+        "optimizer": {
+          "enabled": true,
+          "runs": 700
+        },
+        "metadata": {
+          "bytecodeHash": "ipfs"
+        },
+        "evmVersion": "osaka",
+        "libraries": {}
+      },
+      "sources": {
+        "lib/openzeppelin-contracts-upgradeable/contracts/proxy/utils/UUPSUpgradeable.sol": "e869ba6ba96cb10fee0e4ee26a50b364941bb852",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/interfaces/IERC1967.sol": "95d222ec61eb05bb6e9d4fa89b7233b0326e8cdc",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/interfaces/IERC5313.sol": "9c946929126ba70e59e5e8b3afdf17d848b463e1",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/interfaces/draft-IERC1822.sol": "2edb85deb174e6bc0553125d7f90af88b8632076",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/proxy/ERC1967/ERC1967Utils.sol": "6059361641ea723f8b64c612c6c6ee86d49c5c64",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/proxy/beacon/IBeacon.sol": "f911b15a01bd21545c67a617e7deee967ef7ddb4",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/proxy/utils/UUPSUpgradeable.sol": "da3eac79de76852fd4baf8434a3198eeb22df263",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/utils/Address.sol": "e31fdb3fcc2038d675aad1e55eba8ab8e3bc7475",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/utils/Errors.sol": "442fc18920f87e8d8923e8e86c4b3de6b529d01c",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/utils/LowLevelCall.sol": "f6aed9005945a0d9f7bdb69de1e4f97a7bc6a2cb",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/utils/StorageSlot.sol": "aebb10524a2c82aa78ceb8394e5f3c1b0e5abeea",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/utils/introspection/IERC165.sol": "be1932f267f9c794f21d934a6bc21a322c6d2709",
+        "src/ERC165.sol": "d63a2b901f3a193e48e9d817ba58d95e9a64e008",
+        "src/HarborFixedOwnable.sol": "5e279862932376953250cae5c3aacc0db8de0034",
+        "src/HarborPauser_v1.sol": "9f2519e44631b4c1276444feb3abb9486db44fc4",
+        "src/interfaces/IHarborFixedOwnable.sol": "8aab56bd8ceb0680d82403a69ec4e32a8d7f1b39",
+        "src/interfaces/IHarborPauser_v1.sol": "74ebb86647709e6a6ea00a3d4827df90a3ca1a96"
+      },
+      "submodules": {
+        "lib/bao-factory": "b49a45ff1aaebb1e56164091020e2bbe4c27cfcb",
+        "lib/bao-factory/lib/forge-std": "7117c90c8cf6c68e5acce4f09a6b24715cea4de6",
+        "lib/bao-factory/lib/solady": "acd959aa4bd04720d640bf4e6a5c71037510cc4b",
+        "lib/forge-std": "bf647bd6046f2f7da30d0c2bf435e5c76a780c1b",
+        "lib/openzeppelin-contracts-upgradeable": "14f52c54d3a1eefbda3d4071efba24d3c1e07e8a",
+        "lib/openzeppelin-contracts-upgradeable/lib/erc4626-tests": "232ff9ba8194e406967f52ecc5cb52ed764209e9",
+        "lib/openzeppelin-contracts-upgradeable/lib/forge-std": "1801b0541f4fda118a10798fd3486bb7051c5dd6",
+        "lib/openzeppelin-contracts-upgradeable/lib/halmos-cheatcodes": "7328abe100445fc53885c21d0e713b95293cf14c",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts": "cab19933c33c2ad1d4c7a84864a3601dddfd16f3",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/lib/erc4626-tests": "232ff9ba8194e406967f52ecc5cb52ed764209e9",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/lib/forge-std": "1801b0541f4fda118a10798fd3486bb7051c5dd6",
+        "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/lib/halmos-cheatcodes": "7328abe100445fc53885c21d0e713b95293cf14c",
+        "lib/openzeppelin-foundry-upgrades": "8ddceb0c0d94f7f9420fee1ee30fffbdacadf08f",
+        "lib/openzeppelin-foundry-upgrades/lib/forge-std": "b93cf4bc34ff214c099dc970b153f85ade8c9f66",
+        "lib/solady": "ca783f241435e5c4662b0175a1fae58f8cf7e3c5"
       },
       "libraries": {},
       "constructorArguments": ""
