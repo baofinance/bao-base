@@ -7,6 +7,7 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {CREATE3} from "@solady/utils/CREATE3.sol";
 import {EnumerableSetLib} from "@solady/utils/EnumerableSetLib.sol";
 import {LibBytes} from "@solady/utils/LibBytes.sol";
 import {BaoFactoryBytecode} from "@bao-factory/BaoFactoryBytecode.sol";
@@ -302,12 +303,18 @@ abstract contract FactoryDeployer is DeployReporting {
     }
 
     /// @notice Predict address for a complete salt string (e.g., "harbor_v1::ETH::fxUSD::minter")
-    /// @dev Also labels the address with the salt for readable traces. Internal so a deployer can predict a contract
-    ///      another deployment put down under its own salt prefix.
+    /// @dev Also labels the address with the salt, and the CREATE3 proxy the factory creates the contract through with
+    ///      the salt and what it is: a trace and forge's list of the contracts a run created then name both. The
+    ///      proxy has no source, so forge finds no build of it to verify. Internal so a deployer can predict a
+    ///      contract another deployment put down under its own salt prefix.
     function _predictAddressFromFullSalt(string memory fullSalt) internal returns (address addr) {
         bytes32 salt = keccak256(abi.encodePacked(fullSalt));
         addr = IBaoFactory(baoFactory()).predictAddress(salt);
         vm.label(addr, fullSalt);
+        vm.label(
+            vm.computeCreate2Address(salt, CREATE3.PROXY_INITCODE_HASH, baoFactory()),
+            string.concat(fullSalt, " (CREATE3 proxy)")
+        );
     }
 
     // ========== DEPLOY AND RECORD ==========

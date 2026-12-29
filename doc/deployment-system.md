@@ -32,6 +32,12 @@ without deploying.
 **Result**: identical salt + the (identical) factory address ⇒ identical contract addresses on every chain,
 and across independent deploy runs on one chain.
 
+**The CREATE3 proxy.** For each contract, the factory first creates a proxy of 8 bytes with CREATE2, from the salt,
+and the proxy creates the contract. forge lists that proxy among the contracts a run created, under the label
+`<salt> (CREATE3 proxy)`, which `_predictAddressFromFullSalt` gives it beside the contract's own label, `<salt>`. The
+proxy has no source. So on a live broadcast, where forge verifies each contract it created, forge warns of each proxy:
+"We haven't found any matching bytecode for the following contracts". There is nothing to verify.
+
 ## Salt Structure
 
 A full salt string is `<saltPrefix>::<key>`:

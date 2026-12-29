@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {VmSafe} from "forge-std/Vm.sol";
+
 import {BaoTest} from "@bao-test/BaoTest.sol";
 import {MockOneOffInitializer} from "@bao-test/mocks/MockOneOffInitializer.sol";
 import {FactoryDeployer, WellKnownAddress, IBaoOwnable} from "@bao-script/deployment/FactoryDeployer.sol";
@@ -726,6 +728,45 @@ contract FactoryDeployerTest is BaoTest {
 
         assertEq(deployed, expected, "at the factory's address for the salt");
         assertEq(expected.code, type(MockPlainContract).runtimeCode, "the code there is the contract given");
+    }
+
+    /// @dev The factory creates one account for a contract, its CREATE3 proxy, and that proxy creates the contract.
+    ///      The proxy is labelled with the contract's salt string and what it is, and the contract with the salt
+    ///      string alone.
+    function test_deployContractAndRecord_labelsTheContractAndItsCreate3Proxy() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        deployer.setSaltPrefix("label_test");
+        DeploymentTypes.State memory state;
+
+        vm.startStateDiffRecording();
+        (address deployed, ) = deployer.deployContractAndRecord(
+            state,
+            "plain",
+            "*",
+            type(MockPlainContract).creationCode
+        );
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+
+        // What the deploy created is read from its execution, and not worked out from the salt.
+        address create3Proxy;
+        uint256 createdByTheFactory;
+        for (uint256 i = 0; i < accesses.length; ++i) {
+            if (accesses[i].kind == VmSafe.AccountAccessKind.Create && accesses[i].accessor == factory) {
+                create3Proxy = accesses[i].account;
+                ++createdByTheFactory;
+            }
+        }
+        assertEq(createdByTheFactory, 1, "the factory creates one account");
+        address createdByTheProxy;
+        for (uint256 i = 0; i < accesses.length; ++i) {
+            if (accesses[i].kind == VmSafe.AccountAccessKind.Create && accesses[i].accessor == create3Proxy) {
+                createdByTheProxy = accesses[i].account;
+            }
+        }
+        assertEq(createdByTheProxy, deployed, "that account creates the contract");
+
+        assertEq(vm.getLabel(create3Proxy), "label_test::plain (CREATE3 proxy)", "the proxy's label");
+        assertEq(vm.getLabel(deployed), "label_test::plain", "the contract's label");
     }
 
     /// @dev The factory's contract is recorded with the salt string it was created under, the one that gives its
