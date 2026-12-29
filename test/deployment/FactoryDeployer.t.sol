@@ -464,6 +464,43 @@ contract FactoryDeployerTest is BaoTest {
         assertEq(MockHarborOwnable(proxy).owner(), address(deployer), "deployed, the deployer's until the hand-over");
     }
 
+    // ========== A proxy's salt string ==========
+
+    /// @dev A proxy deployed with no earlier prediction of its address is labelled with its salt string, and the
+    ///      CREATE3 proxy the factory creates it through with the salt string and what it is.
+    function test_deployProxyAndRecord_labelsTheProxyAndItsCreate3Proxy() public {
+        address factory = _setupFactoryWithDeployerAsOperator();
+        (DeploymentTypes.State memory state, address impl, bytes memory initData) = _oneProxyToDeploy(
+            "label_test",
+            address(deployer)
+        );
+
+        vm.startStateDiffRecording();
+        address proxy = deployer.deployProxyAndRecord(state, "minter", impl, initData);
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+
+        // What the deploy created is read from its execution, and not worked out from the salt.
+        (uint256 createdByTheFactory, address create3Proxy) = _createdBy(accesses, factory);
+        assertEq(createdByTheFactory, 1, "the factory creates one account");
+        (uint256 createdByThatAccount, address created) = _createdBy(accesses, create3Proxy);
+        assertEq(createdByThatAccount, 1, "that account creates one");
+        assertEq(created, proxy, "the proxy");
+
+        assertEq(vm.getLabel(create3Proxy), "label_test::minter (CREATE3 proxy)", "the CREATE3 proxy's label");
+        assertEq(vm.getLabel(proxy), "label_test::minter", "the proxy's label");
+    }
+
+    /// @dev With no salt prefix set, a proxy's deploy reverts `SaltPrefixNotSet`: every salt string has its prefix.
+    function test_deployProxyAndRecord_withNoSaltPrefix_reverts() public {
+        _setupFactoryWithDeployerAsOperator();
+        address impl = address(new MockHarborOwnable());
+        DeploymentTypes.State memory state;
+        bytes memory initData = abi.encodeCall(MockHarborOwnable.initialize, (address(deployer), testOwner, 123));
+
+        vm.expectRevert(FactoryDeployer.SaltPrefixNotSet.selector);
+        deployer.deployProxyAndRecord(state, "minter", impl, initData);
+    }
+
     // ========== Ownership Transfer Tests ==========
 
     function test_pendingOwnershipCount_initiallyZero() public view {
@@ -748,25 +785,27 @@ contract FactoryDeployerTest is BaoTest {
         VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
 
         // What the deploy created is read from its execution, and not worked out from the salt.
-        address create3Proxy;
-        uint256 createdByTheFactory;
-        for (uint256 i = 0; i < accesses.length; ++i) {
-            if (accesses[i].kind == VmSafe.AccountAccessKind.Create && accesses[i].accessor == factory) {
-                create3Proxy = accesses[i].account;
-                ++createdByTheFactory;
-            }
-        }
+        (uint256 createdByTheFactory, address create3Proxy) = _createdBy(accesses, factory);
         assertEq(createdByTheFactory, 1, "the factory creates one account");
-        address createdByTheProxy;
+        (uint256 createdByThatAccount, address created) = _createdBy(accesses, create3Proxy);
+        assertEq(createdByThatAccount, 1, "that account creates one");
+        assertEq(created, deployed, "the contract");
+
+        assertEq(vm.getLabel(create3Proxy), "label_test::plain (CREATE3 proxy)", "the CREATE3 proxy's label");
+        assertEq(vm.getLabel(deployed), "label_test::plain", "the contract's label");
+    }
+
+    /// @dev The accounts `creator` created in `accesses`: how many, and the last of them.
+    function _createdBy(
+        VmSafe.AccountAccess[] memory accesses,
+        address creator
+    ) private pure returns (uint256 count, address created) {
         for (uint256 i = 0; i < accesses.length; ++i) {
-            if (accesses[i].kind == VmSafe.AccountAccessKind.Create && accesses[i].accessor == create3Proxy) {
-                createdByTheProxy = accesses[i].account;
+            if (accesses[i].kind == VmSafe.AccountAccessKind.Create && accesses[i].accessor == creator) {
+                created = accesses[i].account;
+                ++count;
             }
         }
-        assertEq(createdByTheProxy, deployed, "that account creates the contract");
-
-        assertEq(vm.getLabel(create3Proxy), "label_test::plain (CREATE3 proxy)", "the proxy's label");
-        assertEq(vm.getLabel(deployed), "label_test::plain", "the contract's label");
     }
 
     /// @dev The factory's contract is recorded with the salt string it was created under, the one that gives its

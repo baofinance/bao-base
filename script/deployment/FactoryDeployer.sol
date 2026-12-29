@@ -365,14 +365,14 @@ abstract contract FactoryDeployer is DeployReporting {
         if (initData.length == 0) {
             revert ProxyInitializationDataEmpty(proxyId, implementation);
         }
+        string memory salt = _saltString(proxyId);
+        address predictedProxy = _predictAddressFromFullSalt(salt);
         IBaoFactory factory = IBaoFactory(baoFactory());
-        bytes32 salt = keccak256(abi.encodePacked(saltPrefix(), "::", proxyId));
-        address predictedProxy = factory.predictAddress(salt);
         _requireDeployerOwnerMayDeploy(factory);
 
         proxy = factory.deploy(
             abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData)),
-            salt
+            keccak256(abi.encodePacked(salt))
         );
         require(proxy == predictedProxy, "Proxy address mismatch");
         _recordProxyAndRegister(stateData, proxyId, proxy, implementation);

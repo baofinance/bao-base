@@ -5,6 +5,7 @@ import {LibString} from "@solady/utils/LibString.sol";
 import {DateTimeLib} from "@solady/utils/DateTimeLib.sol";
 import {DynamicBufferLib} from "@solady/utils/DynamicBufferLib.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
+import {SaltString} from "@bao/SaltString.sol";
 
 /// @notice JSON serialization for deployment state. Each list is appended to a buffer, so the memory a state takes grows
 ///         in proportion to its entries.
@@ -303,7 +304,7 @@ library JsonSerializer {
                 ',"implementationHistory":[',
                 history.s(),
                 '],"salt":',
-                _quote(string.concat(saltPrefix, "::", rec.id)),
+                _quote(SaltString.key(saltPrefix, rec.id)),
                 _optionalField("commit", rec.commit),
                 ',"deploymentTime":',
                 _quote(formatTimestamp(uint256(rec.deploymentTime))),
