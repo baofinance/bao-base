@@ -1,5 +1,7 @@
-> **Status.** Filed as https://github.com/foundry-rs/foundry/issues/19831 on 2026-12-29, and open. Found on forge 1.11.0;
-> the same code is on main at a12ab47. The text below is the body as filed.
+> **Status.** Fixed on main, not yet released,
+Filed as https://github.com/foundry-rs/foundry/issues/19831 on 2026-12-29,
+and closed the same day by https://github.com/foundry-rs/foundry/pull/19844 (b6ef3459a).
+Found on forge 1.11.0, which still has the bug. The text below is the body as filed.
 
 ### Component
 
