@@ -65,6 +65,9 @@ A minimal UUPS contract used for emergency pausing via proxy upgrade.
 - `harborPauser()`, in `script/src/Pausers.sol`, gives its address from that salt, where the code there answers
   ERC-165 true for `IHarborPauser_v1`. It reverts `HarborPauserNotDeployed` where that address holds no code, and
   `NotAHarborPauser` where its code answers false.
+- A test that needs the pauser holds `HarborPauserTestDeployRun` (`test/HarborPauserTestDeployRun.sol`), which runs
+  the run the deploy script runs, `deployHarborPauserRun` in `script/src/HarborPauserDeploy.sol`:
+  `new HarborPauserTestDeployRun(HARBOR_PAUSER_SALT_PREFIX, "test")`, then `ensureFactory()`, then `deploy()`.
 
 ## TokenHolder
 

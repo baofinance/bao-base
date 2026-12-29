@@ -9,4 +9,11 @@ import {HarborPauserDeploy} from "@bao-script/src/HarborPauserDeploy.sol";
 ///         network run-script is given (`HarborPauserDeploy`). The same address on each chain the factory is on.
 ///         Run: `./run run-script script/DeployHarborPauser.s.sol --salt harbor_v1 --network <network>
 ///         --broadcast`, with `--account <keystore account>` on a network and `--local` on a local node.
-contract DeployHarborPauser is Script, HarborPauserDeploy {}
+contract DeployHarborPauser is Script, HarborPauserDeploy {
+    /// @dev The run is broadcast from the script's sender, for the network run-script names in `NETWORK`.
+    function build() internal override {
+        vm.startBroadcast();
+        deployHarborPauserRun(vm.envString("NETWORK"));
+        vm.stopBroadcast();
+    }
+}

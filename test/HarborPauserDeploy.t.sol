@@ -6,7 +6,7 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IBaoFactory} from "@bao-factory/IBaoFactory.sol";
 
 import {BaoTest} from "@bao-test/BaoTest.sol";
-import {DeploymentState} from "@bao-script/deployment/DeploymentState.sol";
+import {HarborPauserTestDeployRun} from "@bao-test/HarborPauserTestDeployRun.sol";
 import {DeploymentTypes} from "@bao-script/deployment/DeploymentTypes.sol";
 import {HarborPauserDeploy} from "@bao-script/src/HarborPauserDeploy.sol";
 import {harborPauser, HarborPauserNotDeployed, NotAHarborPauser} from "@bao-script/src/Pausers.sol";
@@ -18,25 +18,10 @@ contract AnswersERC165Alone is IERC165 {
     }
 }
 
-/// @notice The pauser's builder, with its deploy exposed.
-contract TestableHarborPauserDeploy is HarborPauserDeploy {
-    function setSaltPrefix(string memory prefix) external {
-        _setSaltPrefix(prefix);
-    }
-
-    /// @dev Returns the state the deploy recorded in: an external call's caller holds a copy of the state it passed.
-    function deploy(
-        DeploymentTypes.State memory state
-    ) external returns (address pauser, DeploymentTypes.State memory recorded) {
-        pauser = deployHarborPauser(state);
-        recorded = state;
-    }
-}
-
-/// @notice The pauser's deploy: where it puts the pauser, what it records, and the salt prefix it takes. And the
-///         finder's answer on the same chain: before the deploy, after it, and with another contract at the address.
+/// @notice The pauser's deploy run: where it puts the pauser, the state it saves, and the salt prefix it takes. And
+///         the finder's answer on the same chain: before the run, after it, and with another contract at the address.
 contract HarborPauserDeployTest is BaoTest {
-    TestableHarborPauserDeploy internal deployer;
+    HarborPauserTestDeployRun internal run;
     address internal factory;
 
     /// @dev The finder, called from outside: `vm.expectRevert` takes the revert of an external call.
@@ -45,32 +30,26 @@ contract HarborPauserDeployTest is BaoTest {
     }
 
     function setUp() public {
-        factory = _ensureBaoFactory();
-        deployer = new TestableHarborPauserDeploy();
-        vm.startPrank(IBaoFactory(factory).owner());
-        IBaoFactory(factory).setOperator(address(deployer), 365 days);
-        vm.stopPrank();
+        run = new HarborPauserTestDeployRun("harbor_v1", "test");
+        factory = run.ensureFactory();
     }
 
     /// @dev The pauser is at the factory's address for the salt `harbor_v1::HarborPauser_v1`, and the code there is a
     ///      pauser the Harbor multisig owns.
-    function test_deployHarborPauser_isAtTheAddressOfItsSalt() public {
-        deployer.setSaltPrefix("harbor_v1");
+    function test_deployHarborPauserRun_isAtTheAddressOfItsSalt() public {
         address expected = IBaoFactory(factory).predictAddress(
             keccak256(abi.encodePacked("harbor_v1::HarborPauser_v1"))
         );
 
-        (address pauser, ) = deployer.deploy(DeploymentState.fresh("harbor_v1", "test"));
+        address pauser = run.deploy();
 
         assertEq(pauser, expected, "at the factory's address for the pauser's salt");
         assertEq(IERC5313(expected).owner(), HARBOR_MULTISIG, "the code there is a pauser the multisig owns");
     }
 
-    /// @dev The finder's address for the pauser is the one the deploy puts it at.
+    /// @dev The finder's address for the pauser is the one the run puts it at.
     function test_harborPauser_isWhereTheDeployPutsIt() public {
-        deployer.setSaltPrefix("harbor_v1");
-
-        (address pauser, ) = deployer.deploy(DeploymentState.fresh("harbor_v1", "test"));
+        address pauser = run.deploy();
 
         assertEq(harborPauser(), pauser, "the finder's address for HarborPauser_v1");
     }
@@ -97,14 +76,21 @@ contract HarborPauserDeployTest is BaoTest {
         this.harborPauserFromOutside();
     }
 
+    /// @dev The state the run saves is its network's and its salt prefix's, and names the factory it deployed through.
+    function test_deployHarborPauserRun_savesTheStateOfItsNetwork() public {
+        run.deploy();
+
+        DeploymentTypes.State memory state = run.savedState();
+        assertEq(state.network, "test", "the run's network");
+        assertEq(state.saltPrefix, "harbor_v1", "the run's salt prefix");
+        assertEq(state.baoFactory, factory, "the factory the run deployed through");
+    }
+
     /// @dev The state records the pauser as an implementation for every proxy, `*`, and records no proxy.
-    function test_deployHarborPauser_recordsItForEveryProxy() public {
-        deployer.setSaltPrefix("harbor_v1");
+    function test_deployHarborPauserRun_recordsItForEveryProxy() public {
+        address pauser = run.deploy();
 
-        (address pauser, DeploymentTypes.State memory state) = deployer.deploy(
-            DeploymentState.fresh("harbor_v1", "test")
-        );
-
+        DeploymentTypes.State memory state = run.savedState();
         assertEq(state.implementations.length, 1, "one implementation recorded");
         assertEq(state.implementations[0].implementation, pauser, "the pauser");
         assertEq(state.implementations[0].proxy, "*", "for every proxy");
@@ -112,23 +98,21 @@ contract HarborPauserDeployTest is BaoTest {
     }
 
     /// @dev The state records the salt string the factory created the pauser under.
-    function test_deployHarborPauser_recordsItsSalt() public {
-        deployer.setSaltPrefix("harbor_v1");
+    function test_deployHarborPauserRun_recordsItsSalt() public {
+        run.deploy();
 
-        (, DeploymentTypes.State memory state) = deployer.deploy(DeploymentState.fresh("harbor_v1", "test"));
-
-        assertEq(state.implementations[0].salt, "harbor_v1::HarborPauser_v1", "the pauser's salt");
+        assertEq(run.savedState().implementations[0].salt, "harbor_v1::HarborPauser_v1", "the pauser's salt");
     }
 
     /// @dev A run under another salt prefix is refused by name, with both prefixes: the pauser's address is the one
     ///      salt's alone.
-    function test_deployHarborPauser_underAnotherSaltPrefix_reverts() public {
-        deployer.setSaltPrefix("bao_v1");
-        DeploymentTypes.State memory state = DeploymentState.fresh("bao_v1", "test");
+    function test_deployHarborPauserRun_underAnotherSaltPrefix_reverts() public {
+        HarborPauserTestDeployRun another = new HarborPauserTestDeployRun("bao_v1", "test");
+        another.ensureFactory();
 
         vm.expectRevert(
             abi.encodeWithSelector(HarborPauserDeploy.NotThePausersSaltPrefix.selector, "bao_v1", "harbor_v1")
         );
-        deployer.deploy(state);
+        another.deploy();
     }
 }

@@ -147,6 +147,16 @@ _A_PROVIDERS_ERROR = (
 )
 _RETRIES_EXHAUSTED = 'Max retries exceeded HTTP error 429 with body: {"code":-32005,"message":"Too Many Requests"}'
 _A_READ_FAILED = "sharedbackend: Failed to send/recv `basic`"
+_A_CONNECTION_RESET = (
+    "vm.createSelectFork: could not instantiate forked environment with provider eth-mainnet.g.alchemy.com; failed to "
+    "retrieve chain ID from fork endpoint; MPP HTTP request to https://eth-mainnet.g.alchemy.com/ failed: HTTP request "
+    "failed: error sending request: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+)
+_A_REQUEST_TIMED_OUT = (
+    "vm.createFork: failed to get transaction 0xd8e3; could not get transaction 0xd8e3; MPP HTTP request to "
+    "https://eth-mainnet.g.alchemy.com/ failed: HTTP request failed: error sending request: error sending request: "
+    "operation timed out"
+)
 _AN_ASSERTION = "assertion failed: 1 != 2"
 _A_REVERT = "revert: boom"
 
@@ -325,7 +335,9 @@ def test_a_test_run_without_a_failure_calls_forge_once(tmp_path):
     assert seen["status"] == 0
 
 
-@pytest.mark.parametrize("reason", [_A_PROVIDERS_ERROR, _RETRIES_EXHAUSTED, _A_READ_FAILED])
+@pytest.mark.parametrize(
+    "reason", [_A_PROVIDERS_ERROR, _RETRIES_EXHAUSTED, _A_READ_FAILED, _A_CONNECTION_RESET, _A_REQUEST_TIMED_OUT]
+)
 def test_failures_a_provider_error_caused_are_rerun_once_and_named(tmp_path, reason):
     # the failed suites are re-run whole, by name: a suite whose setUp failed has every test to run again, and
     # forge's own --rerun records a test's failure but not a setUp's
