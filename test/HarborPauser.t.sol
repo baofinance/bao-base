@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.28 <0.9.0;
 
+import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
 import {IERC5313} from "@openzeppelin/contracts/interfaces/IERC5313.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
@@ -120,6 +121,23 @@ contract HarborPauserTest is BaoTest {
         vm.stopPrank();
 
         assertTrue(IERC165(proxy).supportsInterface(type(IHarborPauser_v1).interfaceId));
+    }
+
+    /// @dev A proxy the pauser pauses answers ERC-165 true for each interface the pauser inherits, and false for an id
+    ///      that is none of theirs. The pauser's fallback, which refuses every call of a function the pauser lacks,
+    ///      does not take the question.
+    function test_supportsInterface_trueForItsInterfaces_falseForAnother() public {
+        vm.startPrank(HARBOR_MULTISIG);
+        UUPSUpgradeable(proxy).upgradeToAndCall(pauser, "");
+        vm.stopPrank();
+
+        assertTrue(IERC165(proxy).supportsInterface(type(IHarborPauser_v1).interfaceId), "IHarborPauser_v1");
+        // `IHarborFixedOwnable` declares `owner()` alone, as `IERC5313` does: the two have one id.
+        assertTrue(IERC165(proxy).supportsInterface(type(IHarborFixedOwnable).interfaceId), "IHarborFixedOwnable");
+        assertTrue(IERC165(proxy).supportsInterface(type(IERC5313).interfaceId), "IERC5313");
+        assertTrue(IERC165(proxy).supportsInterface(type(IERC1822Proxiable).interfaceId), "IERC1822Proxiable");
+        assertTrue(IERC165(proxy).supportsInterface(type(IERC165).interfaceId), "IERC165");
+        assertFalse(IERC165(proxy).supportsInterface(0xdeadbeef), "an id that is no interface of the pauser");
     }
 
     /// @dev A proxy the pauser pauses answers `paused()` true.
