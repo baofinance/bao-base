@@ -59,8 +59,8 @@ the folder, and "Work in a dependency" says which two steps tie it back to this 
 - Where the repository's top folder has a `package.json`, `git dep update` ends with `lib/bao-base/run setup`
   (in bao-base `./run setup`), typed by its path for the reason above: the folders it moves to their recorded
   commits hold the locks the repository records. `git dep update <name>` and `git dep push` end with
-  `lib/bao-base/run lock`: a dependency moved to a version brings its own version files, and lock writes the
-  repository's locks for them, then runs `yarn setup` (`tool/src/bao_base/lock.py`). Elsewhere each writes the
+  `lib/bao-base/run lock`: a dependency moved to a version brings its own version files, and lock makes the
+  links to bao-base's version files that are missing, writes the repository's locks, then runs `yarn setup` (`tool/src/bao_base/lock.py`). Elsewhere each writes the
   settings itself.
 - A repository that uses bao-base has the line `"setup": "./lib/bao-base/run setup"` among the scripts of its
   `package.json`. Do not name such a script `init`: `yarn init` is a command of yarn's own, which writes a

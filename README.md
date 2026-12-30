@@ -226,7 +226,9 @@ that, `yarn setup` does the same.
 
 A version file is `package.json`, `pyproject.toml`, `.nvmrc`, `.python-version` or `uv.toml`. After an edit of
 one, `yarn lock` writes each lock for it, and in bao-base installs the yarn release `packageManager` names; then
-it runs `yarn setup`. Commit what changed. `yarn setup` writes nothing, and fails where a lock, or the yarn that
+it runs `yarn setup`. In a repository that uses bao-base it first makes the links to bao-base's `.nvmrc`,
+`.python-version`, `uv.toml`, `.yarnrc.yml` and `.yarn/releases` that are missing, so `lib/bao-base/run lock` is
+the command typed where a repository first takes bao-base's versions. Commit what changed. `yarn setup` writes nothing, and fails where a lock, or the yarn that
 runs, is out of step with its version file.
 
 ```shell

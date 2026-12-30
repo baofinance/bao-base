@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from environment_commands import called, environment_command
+from pin_links import make_the_links
 
 from bao_base import log, yarn_release
 
@@ -55,6 +56,45 @@ def test_a_package_json_without_a_package_manager_is_refused(tmp_path):
     )
 
 
+def refused_where_yarns_links_are(tmp_path: Path, made: list[str]) -> tuple[str, Path, Path]:
+    """What is said of yarn 4.5.0 in a repository whose bao-base, at lib/bao-base, pins 4.14.1, and whose links to
+    bao-base's yarn are `made` alone. Returns it, with the repository's folder and bao-base's."""
+    repository = tmp_path / "repository"
+    (repository / "lib").mkdir(parents=True)
+    bao_base = a_bao_base(repository / "lib" / "bao-base", "yarn@4.14.1")
+    (repository / ".gitmodules").write_text('[submodule "lib/bao-base"]\n\tpath = lib/bao-base\n')
+    make_the_links(repository)
+    for link in (".yarnrc.yml", ".yarn/releases"):
+        if link not in made:
+            (repository / link).unlink()
+    return str(yarn_release.refused(bao_base, repository, "4.5.0", "4.14.1")), repository, bao_base
+
+
+@pytest.mark.parametrize("made", [[], [".yarnrc.yml"], [".yarn/releases"]])
+def test_a_refused_yarn_names_the_links_to_bao_bases_yarn_that_are_missing(tmp_path, made):
+    # A repository runs bao-base's release through two links. Without either, the release to install is not what is
+    # missing: the links are, and `run lock`, typed in the repository, makes them.
+    missing = ", ".join(link for link in (".yarnrc.yml", ".yarn/releases") if link not in made)
+
+    said, repository, bao_base = refused_where_yarns_links_are(tmp_path, made)
+
+    assert said == (
+        f"yarn 4.5.0 runs in {repository}, and packageManager in {bao_base / 'package.json'} names yarn@4.14.1. Not "
+        f"linked to bao-base's: {missing}. lib/bao-base/run lock, typed in {repository}, makes each link."
+    )
+
+
+def test_a_refused_yarn_is_bao_bases_to_move_where_the_links_are_there(tmp_path):
+    # With both links, the repository runs bao-base's release, so the release moves in bao-base. The refusal names the
+    # folder, the yarn that runs there, the version packageManager names, and the command that installs that release.
+    said, repository, bao_base = refused_where_yarns_links_are(tmp_path, [".yarnrc.yml", ".yarn/releases"])
+
+    assert said == (
+        f"yarn 4.5.0 runs in {repository}, and packageManager in {bao_base / 'package.json'} names yarn@4.14.1. "
+        "yarn lock, typed in bao-base, installs that release."
+    )
+
+
 def test_the_running_yarn_is_what_yarn_version_says_in_the_folder(tmp_path, monkeypatch):
     # yarn runs the release the yarnPath of the folder's .yarnrc.yml names, whatever packageManager says: the version
     # is asked of yarn, in that folder.
@@ -91,18 +131,4 @@ def test_running_names_install_node_where_there_is_no_yarn(tmp_path, monkeypatch
     assert str(stopped.value) == (
         "There is no yarn on the PATH. bao-base's bin/install-node installs yarn's launcher in the Node bao-base's "
         ".nvmrc pins, so yarn is on the PATH wherever that Node is."
-    )
-
-
-def test_a_yarn_other_than_the_pinned_one_is_refused_with_both_versions_and_yarn_lock(tmp_path):
-    # The refusal names the folder, the yarn that runs there, the version packageManager names, and the command that
-    # installs that release: `yarn lock`, in bao-base. A repository that uses bao-base runs bao-base's release through
-    # links, so the release moves in bao-base.
-    bao_base = a_bao_base(tmp_path / "bao-base", "yarn@4.14.1")
-
-    refusal = yarn_release.refused(bao_base, tmp_path, "4.9.1", "4.14.1")
-
-    assert str(refusal) == (
-        f"yarn 4.9.1 runs in {tmp_path}, and packageManager in {bao_base / 'package.json'} names yarn@4.14.1. "
-        "yarn lock, typed in bao-base, installs that release."
     )

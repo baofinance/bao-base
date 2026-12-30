@@ -185,8 +185,8 @@ def test_setup_ends_with_the_status_of_the_step_that_failed(world, stand_ins, fa
 
 def test_setup_refuses_a_yarn_other_than_package_json_names(world, stand_ins):
     # yarn runs the release the yarnPath of .yarnrc.yml names, whatever packageManager in bao-base's package.json says.
-    # Where the two differ, as after an edit of packageManager, setup stops before installing a node package, naming
-    # both versions and `yarn lock`, which installs the release packageManager names.
+    # Where the two differ, setup stops before installing a node package, naming both versions. Here the repository has
+    # none of the links to bao-base's yarn, so it names them, and `run lock`, which makes them.
     project = world.project
     a_repository_with_packages(project)
     environment_command(stand_ins, "yarn", "print('4.0.0')")
@@ -197,7 +197,8 @@ def test_setup_refuses_a_yarn_other_than_package_json_names(world, stand_ins):
     assert called(stand_ins) == [*NOTHING_TO_INSTALL, ("yarn", ["--version"], str(project))]
     assert stopped.stderr.splitlines()[-1] == (
         f"      yarn 4.0.0 runs in {project}, and packageManager in {BAO_BASE / 'package.json'} names yarn@{PINNED}. "
-        "yarn lock, typed in bao-base, installs that release."
+        "Not linked to bao-base's: .yarnrc.yml, .yarn/releases. "
+        f"{os.path.relpath(BAO_BASE, project)}/run lock, typed in {project}, makes each link."
     )
 
 

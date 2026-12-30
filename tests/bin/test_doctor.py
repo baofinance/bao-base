@@ -18,6 +18,7 @@ import typing
 
 import pytest
 from environment_commands import called, environment_calls, environment_command, node_stand_ins
+from pin_links import PIN_LINKS, declare_bao_base, make_the_links
 
 from bao_base import BAO_BASE, doctor, log
 from bao_base.submodule_state import COOKBOOK_LEFT_BEHIND
@@ -2053,11 +2054,7 @@ def test_fork_cheatcodes_report_each_cheatcode_fork_in_the_test_directory(tmp_pa
 def _consumer(tmp_path: pathlib.Path, pyproject: str | None) -> pathlib.Path:
     """A repository declaring bao-base at lib/bao-base, as a consumer does, with `pyproject` as its pyproject.toml."""
     repo = tmp_path / "consumer"
-    (repo / "lib").mkdir(parents=True)
-    (repo / "lib" / "bao-base").symlink_to(BAO_BASE, target_is_directory=True)
-    (repo / ".gitmodules").write_text(
-        '[submodule "lib/bao-base"]\n\tpath = lib/bao-base\n\turl = https://github.com/baofinance/bao-base.git\n'
-    )
+    declare_bao_base(repo)
     if pyproject is not None:
         (repo / "pyproject.toml").write_text(pyproject)
     return repo
@@ -3823,15 +3820,6 @@ def test_the_cookbooks_way_out_of_an_add_of_a_branch_the_remote_lacks(tmp_path, 
 # such file to bao-base's, so a version moves in bao-base, and `git dep update` carries it to the repository. The
 # link's text is what git commits, so the text is what each clone gets.
 
-# Each pin's link, with its text, read from the folder that holds the link
-_PIN_LINKS = {
-    ".nvmrc": "lib/bao-base/.nvmrc",
-    ".python-version": "lib/bao-base/.python-version",
-    "uv.toml": "lib/bao-base/uv.toml",
-    ".yarnrc.yml": "lib/bao-base/.yarnrc.yml",
-    ".yarn/releases": "../lib/bao-base/.yarn/releases",
-}
-
 # What a repository lacks without each pin's link
 _WITHOUT_PIN = {
     ".nvmrc": "nothing names the Node that nvm and CI install",
@@ -3843,15 +3831,12 @@ _WITHOUT_PIN = {
 
 
 def _pin_consumer(tmp_path: pathlib.Path, *, leave_out: str | None = None) -> pathlib.Path:
-    """A git repository declaring bao-base at lib/bao-base, as `_consumer` builds it, with each of `_PIN_LINKS` but
+    """A git repository declaring bao-base at lib/bao-base, as `_consumer` builds it, with each of `PIN_LINKS` but
     `leave_out` linked, and the links tracked."""
     repo = _consumer(tmp_path, None)
     _git(repo, "init", "-q")
-    for link, text in _PIN_LINKS.items():
-        if link != leave_out:
-            (repo / link).parent.mkdir(parents=True, exist_ok=True)
-            (repo / link).symlink_to(text)
-            _git(repo, "add", link)
+    make_the_links(repo, leave_out)
+    _git(repo, "add", *(link for link in PIN_LINKS if link != leave_out))
     return repo
 
 
@@ -3868,7 +3853,7 @@ def test_pins_linked_to_bao_bases_pass(tmp_path):
     assert doctor.tool_pin_link_problems(BAO_BASE, BAO_BASE) == []
 
 
-@pytest.mark.parametrize("link", _PIN_LINKS)
+@pytest.mark.parametrize("link", PIN_LINKS)
 def test_a_missing_pin_link_names_what_the_repository_lacks(tmp_path, link):
     # Without the link, its tool reads no pin here.
     repo = _pin_consumer(tmp_path, leave_out=link)
@@ -3876,11 +3861,11 @@ def test_a_missing_pin_link_names_what_the_repository_lacks(tmp_path, link):
 
     assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == [
         f"There is no {link}, so {_WITHOUT_PIN[link]}.\n"
-        f"  Repair: {folder}ln -s {_PIN_LINKS[link]} {link} && git add {link}"
+        f"  Repair: {folder}ln -s {PIN_LINKS[link]} {link} && git add {link}"
     ]
 
 
-@pytest.mark.parametrize("link", _PIN_LINKS)
+@pytest.mark.parametrize("link", PIN_LINKS)
 def test_a_copied_pin_is_named_with_the_commands_that_link_it(tmp_path, link):
     # A copy stays as it is when bao-base's pin moves.
     repo = _pin_consumer(tmp_path, leave_out=link)
@@ -3889,12 +3874,12 @@ def test_a_copied_pin_is_named_with_the_commands_that_link_it(tmp_path, link):
 
     assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == [
         f"{link} is a {kind}, not a link, so it does not change with bao-base's {link}.\n"
-        f"  Repair: rm -r {link} && ln -s {_PIN_LINKS[link]} {link} && git add {link}"
+        f"  Repair: rm -r {link} && ln -s {PIN_LINKS[link]} {link} && git add {link}"
     ]
 
 
 @pytest.mark.parametrize("state", ["absent", "tracked copy"])
-@pytest.mark.parametrize("link", _PIN_LINKS)
+@pytest.mark.parametrize("link", PIN_LINKS)
 def test_each_pin_link_repair_leaves_no_finding(tmp_path, link, state):
     # Each repair, run as printed in the repository's folder, leaves the links alone in git's index. A tracked copy is
     # taken out of the index: yarn's release, committed in .yarn/releases, too.
@@ -3911,7 +3896,7 @@ def test_each_pin_link_repair_leaves_no_finding(tmp_path, link, state):
         ["git", "-C", str(repo), "ls-files", "--stage"], capture_output=True, text=True, check=True
     ).stdout
     assert sorted((line.split()[0], line.split("\t")[1]) for line in index.splitlines()) == sorted(
-        ("120000", pinned) for pinned in _PIN_LINKS
+        ("120000", pinned) for pinned in PIN_LINKS
     )
 
 
@@ -3922,7 +3907,7 @@ def test_a_bao_base_without_a_pin_is_reported(tmp_path):
     (repo / "lib" / "bao-base").mkdir()
 
     assert doctor.tool_pin_link_problems(repo, repo / "lib" / "bao-base") == [
-        f"lib/bao-base has no {link} for {link} to link to." for link in _PIN_LINKS
+        f"lib/bao-base has no {link} for {link} to link to." for link in PIN_LINKS
     ]
 
 

@@ -17,7 +17,7 @@ library.
    launcher in it.
 3. Where the repository's top folder has a `package.json`, in that folder: the yarn that runs is compared with the
    version packageManager in bao-base's package.json names (bao_base.yarn_release), and one that differs stops the
-   run. Then `yarn install --immutable` installs the node packages `yarn.lock` names. A lock that does not match
+   run, naming the links to bao-base's yarn that are missing, which `yarn lock` makes. Then `yarn install --immutable` installs the node packages `yarn.lock` names. A lock that does not match
    `package.json` is reported, and not written again.
 4. `uv sync --locked`, run in the top folder, for bao-base's environment and, where the top folder has a
    `pyproject.toml`, for the repository's own (bao_base.uv_environment.projects). Each is brought to exactly what its

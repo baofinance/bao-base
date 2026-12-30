@@ -1,5 +1,6 @@
-"""`yarn lock`: bao-base's bin/install-node, then each lock written to match its version file, then `yarn setup`. `yarn
-lock --upgrade` also moves every package to the newest version its range allows.
+"""`yarn lock`: a repository's links to bao-base's pins, then bao-base's bin/install-node, then each lock written to match
+its version file, then `yarn setup`. `yarn lock --upgrade` also moves every package to the newest version its range
+allows.
 
 `yarn lock` goes through `run`, which starts lock's module, `bao_base.lock`, under its own python3. yarn, uv, node and
 npm are stood in for: the real ones would download, write the locks, and change the computer's global packages."""
@@ -13,8 +14,9 @@ from pathlib import Path
 
 import pytest
 from environment_commands import NOTHING_TO_INSTALL, called, environment_calls, environment_command, yarn_at_the_pin
+from pin_links import PIN_LINKS, declare_bao_base, make_the_links
 
-from bao_base import BAO_BASE
+from bao_base import BAO_BASE, doctor
 
 # lock's module, which `run` starts: here under the Python the tests run in, whose site-packages hold bao_base
 LOCK = [sys.executable, "-m", "bao_base.lock"]
@@ -23,14 +25,33 @@ PYPROJECT = '[project]\nname = "scratch"\nversion = "0"\n'
 
 
 @pytest.fixture
-def repository(tmp_path) -> Path:
-    """A repository that uses bao-base, with node packages, and a folder src below its top folder. Returns its top
-    folder."""
+def unlinked(tmp_path) -> Path:
+    """A repository that uses bao-base, with node packages, a folder src below its top folder, and none of the links to
+    bao-base's pins. All it holds is committed. Returns its top folder."""
     top = tmp_path / "repository"
     (top / "src").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(top)], check=True)
+    git(tmp_path, "init", "-q", str(top))
+    declare_bao_base(top)
     (top / "package.json").write_text("{}\n")
+    commit(top)
     return top
+
+
+@pytest.fixture
+def repository(unlinked) -> Path:
+    """The repository of `unlinked`, with each link to bao-base's pins."""
+    make_the_links(unlinked)
+    return unlinked
+
+
+def git(folder: Path, *arguments: str) -> None:
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *arguments], cwd=folder, check=True)
+
+
+def commit(top: Path) -> None:
+    """Commits all that is in the repository at `top`."""
+    git(top, "add", "--all")
+    git(top, "commit", "-qm", "a commit")
 
 
 def lock(typed_in: Path, *arguments: str) -> subprocess.CompletedProcess:
@@ -71,6 +92,128 @@ def test_lock_writes_each_lock_for_its_version_file_then_runs_yarn_setup(reposit
         "INFO  $ uv lock",
         "INFO  $ yarn setup",
     ]
+
+
+def test_lock_links_each_pin_to_bao_bases(unlinked, stand_ins):
+    # Each tool reads its version from a file in the repository's top folder. lock makes each a link to bao-base's, with
+    # the text doctor asks for, wherever lock is typed, and logs each as typed in the top folder. Then it goes on.
+    done = lock(unlinked / "src")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {link: os.readlink(unlinked / link) for link in PIN_LINKS} == PIN_LINKS
+    git(unlinked, "add", *PIN_LINKS)
+    assert doctor.tool_pin_link_problems(unlinked, unlinked / "lib" / "bao-base") == []
+    assert done.stderr.splitlines() == [
+        "INFO  $ ln -s lib/bao-base/.nvmrc .nvmrc",
+        "INFO  $ ln -s lib/bao-base/.python-version .python-version",
+        "INFO  $ ln -s lib/bao-base/uv.toml uv.toml",
+        "INFO  $ ln -s lib/bao-base/.yarnrc.yml .yarnrc.yml",
+        "INFO  $ mkdir -p .yarn",
+        "INFO  $ ln -s ../lib/bao-base/.yarn/releases .yarn/releases",
+        install_node_logged(unlinked / "src"),
+        "INFO  $ yarn install --no-immutable",
+        "INFO  $ yarn setup",
+    ]
+
+
+def test_lock_links_yarns_release_before_it_asks_yarn_its_version(unlinked, stand_ins):
+    # A repository with a yarn release of its own runs that release until its .yarnrc.yml is bao-base's: the yarn here
+    # answers with bao-base's version once it is.
+    linked = f"os.path.realpath('.yarnrc.yml') == {str(BAO_BASE / '.yarnrc.yml')!r}"
+    environment_command(
+        stand_ins, "yarn", f"if sys.argv[1:] == ['--version']:\n    print({PINNED!r} if {linked} else '4.0.0')"
+    )
+
+    done = lock(unlinked)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_lock_makes_no_link_again(repository, stand_ins):
+    # A second run changes nothing: each link is the one that was there, made when it was, to the nanosecond.
+    before = {link: (repository / link).lstat().st_mtime_ns for link in PIN_LINKS}
+
+    done = lock(repository)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {link: (repository / link).lstat().st_mtime_ns for link in PIN_LINKS} == before
+
+
+@pytest.mark.parametrize("held", ["a copy", "a link to another path"])
+@pytest.mark.parametrize("link", PIN_LINKS)
+def test_lock_replaces_what_git_has_committed_in_a_links_place(unlinked, stand_ins, link, held):
+    # A file or folder of the repository's own, or a link to another path, does not move with bao-base's pin. Where git
+    # has committed all it holds, replacing it loses nothing.
+    make_the_links(unlinked, leave_out=link)
+    (unlinked / link).parent.mkdir(exist_ok=True)
+    if held == "a link to another path":
+        (unlinked / link).symlink_to("elsewhere")
+    elif link == ".yarn/releases":
+        (unlinked / link).mkdir()
+        (unlinked / link / "yarn-4.5.0.cjs").write_text("a release\n")
+    else:
+        (unlinked / link).write_text("a copy\n")
+    commit(unlinked)
+
+    done = lock(unlinked)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {each: os.readlink(unlinked / each) for each in PIN_LINKS} == PIN_LINKS
+    assert done.stderr.splitlines()[:2] == [f"INFO  $ rm -r {link}", f"INFO  $ ln -s {PIN_LINKS[link]} {link}"]
+
+
+@pytest.mark.parametrize(
+    ("state", "path", "status"),
+    [
+        ("untracked", ".nvmrc", "??"),
+        ("changed", ".yarnrc.yml", " M"),
+        ("staged", "uv.toml", "A "),
+        ("ignored", ".yarn/releases/notes.log", "!!"),
+    ],
+)
+def test_lock_stops_at_what_git_has_not_committed_in_a_links_place(unlinked, stand_ins, state, path, status):
+    # Replacing it would lose it. lock names it as `git status --short` does, and stops before it makes a link or runs a
+    # command: the other links are not made either, and what is there stays as it is.
+    file = unlinked / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    if state == "changed":
+        file.write_text("as committed\n")
+        commit(unlinked)
+    if state == "ignored":
+        (file.parent / "yarn-4.5.0.cjs").write_text("a release\n")
+        (unlinked / ".gitignore").write_text("*.log\n")
+        commit(unlinked)
+    file.write_text("not committed\n")
+    if state == "staged":
+        git(unlinked, "add", path)
+
+    done = lock(unlinked)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert called(stand_ins) == []
+    assert file.read_text() == "not committed\n"
+    assert [link for link in PIN_LINKS if (unlinked / link).is_symlink()] == []
+    assert done.stderr.splitlines()[1:] == [
+        "      yarn lock puts links to bao-base's in the place of these, and git has not committed what they hold. Commit "
+        "them or delete them, then type yarn lock again.",
+        f"      {status} {path}",
+    ]
+
+
+def test_lock_makes_no_link_to_a_bao_base_outside_the_repository(unlinked, stand_ins):
+    # Started from another repository's bao-base, lock has no path to link to that every clone has. It stops before it
+    # makes a link or runs a command.
+    (unlinked / "lib" / "bao-base").unlink()
+
+    done = lock(unlinked)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert called(stand_ins) == []
+    assert [link for link in PIN_LINKS if os.path.lexists(unlinked / link)] == []
+    assert done.stderr.splitlines()[-1] == (
+        f"      {BAO_BASE} is not in {unlinked}, so no link there to its files holds in another clone. Type the "
+        "run lock of the bao-base in that repository."
+    )
 
 
 def test_lock_upgrade_moves_every_package_within_its_range_then_runs_yarn_setup(repository, stand_ins):

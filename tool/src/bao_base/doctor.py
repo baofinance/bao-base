@@ -18,7 +18,7 @@ from typing import Any, cast
 
 import json5
 
-from bao_base import BAO_BASE, check_approval, columns, log, uv_environment, workflow_copy
+from bao_base import BAO_BASE, check_approval, columns, log, tool_pins, uv_environment, workflow_copy
 from bao_base.checks import Check, report, unreadable
 from bao_base.deployment_baselines import (
     RECORD,
@@ -1353,7 +1353,7 @@ def ruff_settings_problems(repo_root: Path, bao_base_root: Path | None) -> list[
     root = repo_root.resolve()
     if root == bao_base:
         return []
-    wanted = f'extend = "{_declared_folder(root, bao_base)}/pyproject.toml"'
+    wanted = f'extend = "{tool_pins.bao_base_folder(root, bao_base)}/pyproject.toml"'
 
     settings: dict[str, Any] | None = None
     where = ""
@@ -1382,16 +1382,6 @@ def ruff_settings_problems(repo_root: Path, bao_base_root: Path | None) -> list[
     return []
 
 
-def _declared_folder(root: Path, bao_base: Path) -> str:
-    """bao-base's folder as the repository at `root` names it: the path its .gitmodules declares for the folder that
-    is `bao_base`, so a repair names the folder every clone has. Both paths are resolved. A folder no entry declares is
-    named by its path from `root`."""
-    return next(
-        (entry.path for entry in declared_submodules(root) if (root / entry.path).resolve() == bao_base),
-        os.path.relpath(bao_base, root),
-    )
-
-
 def _bao_base_link_problems(
     repo_root: Path, bao_base_root: Path, link: str, target: str, lost: str, here: Here
 ) -> list[str]:
@@ -1403,14 +1393,13 @@ def _bao_base_link_problems(
     root = repo_root.resolve()
     if root == bao_base:
         return []
-    folder = _declared_folder(root, bao_base)
+    folder = tool_pins.bao_base_folder(root, bao_base)
     if not (bao_base / target).exists():
         return [f"{folder} has no {target} for {link} to link to."]
 
     path = repo_root / link
     parent = os.path.dirname(link)
-    # The link's text, read from the folder that holds the link
-    wanted = os.path.relpath(os.path.join(folder, target), parent or ".")
+    wanted = tool_pins.link_text(folder, link, target)
     shown = here.file(link)
     add = f"{here.git(repo_root)} add {link}"
     if not path.is_symlink() and not path.exists():
@@ -1685,20 +1674,9 @@ def claude_permission_scope_problems(repo_root: Path) -> list[str]:
 
 # Each tool is read through its documented interface: the file the tool itself reads for a pin, and otherwise a command.
 
-# Each file a tool reads its version from, in the repository's top folder, with what a repository lacks without it:
-# Node's version in .nvmrc, Python's in .python-version, uv's in uv.toml, and yarn's settings in .yarnrc.yml, whose
-# yarnPath names yarn's release in .yarn/releases
-TOOL_PIN_LINKS = {
-    ".nvmrc": "nothing names the Node that nvm and CI install",
-    ".python-version": "uv builds this repository's environments with any Python that requires-python allows",
-    "uv.toml": "uv runs here at any version",
-    ".yarnrc.yml": "yarn runs here with none of bao-base's settings, at whatever version the PATH finds",
-    ".yarn/releases": "yarn does not start: the yarnPath of .yarnrc.yml names a release in it",
-}
-
 
 def tool_pin_link_problems(repo_root: Path, bao_base_root: Path | None, here: Here | None = None) -> list[str]:
-    """Check each of `TOOL_PIN_LINKS` links to the same path in `bao_base_root`, the bao-base this repository has, as
+    """Check each of `tool_pins.LINKS` links to the same path in `bao_base_root`, the bao-base this repository has, as
     _bao_base_link_problems judges a link, so a tool's version moves in bao-base alone. Returns each problem with its
     repair, or [] when git tracks every link."""
     if bao_base_root is None:
@@ -1709,7 +1687,7 @@ def tool_pin_link_problems(repo_root: Path, bao_base_root: Path | None, here: He
     here = here or Here(repo_root, repo_root)
     return [
         problem
-        for link, lost in TOOL_PIN_LINKS.items()
+        for link, lost in tool_pins.LINKS.items()
         for problem in _bao_base_link_problems(repo_root, bao_base_root, link, link, lost, here)
     ]
 

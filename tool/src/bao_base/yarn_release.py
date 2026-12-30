@@ -17,7 +17,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from bao_base import log, program
+from bao_base import log, program, tool_pins
 
 LOGGER = logging.getLogger(__name__)
 
@@ -63,9 +63,16 @@ def running(folder: Path) -> str:
 
 
 def refused(bao_base: Path, folder: Path, running: str, pinned: str) -> log.Failure:
-    """The failure where `running`, the yarn that runs in `folder`, is not `pinned`, the version bao-base pins. A
-    repository that uses bao-base runs bao-base's release, so the release moves in bao-base."""
-    return log.Failure(
-        f"yarn {running} runs in {folder}, and packageManager in {bao_base / 'package.json'} names yarn@{pinned}. "
-        "yarn lock, typed in bao-base, installs that release."
+    """The failure where `running`, the yarn that runs in `folder`, a repository's top folder, is not `pinned`, the
+    version bao-base pins. A repository that uses bao-base runs bao-base's release through links (tool_pins.YARN_LINKS).
+    Where it lacks one, `run lock` there makes it. Where it has both, the release moves in bao-base."""
+    observed = (
+        f"yarn {running} runs in {folder}, and packageManager in {bao_base / 'package.json'} names yarn@{pinned}."
     )
+    missing = tool_pins.unlinked(folder, bao_base, tool_pins.YARN_LINKS)
+    if missing:
+        run = f"{tool_pins.bao_base_folder(folder.resolve(), bao_base.resolve())}/run"
+        return log.Failure(
+            f"{observed} Not linked to bao-base's: {', '.join(missing)}. {run} lock, typed in {folder}, makes each link."
+        )
+    return log.Failure(f"{observed} yarn lock, typed in bao-base, installs that release.")
