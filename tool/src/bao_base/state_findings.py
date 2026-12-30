@@ -104,6 +104,11 @@ class UnreadableStateFile(Exception):
     """A state file does not hold what its schema says it holds."""
 
 
+def _number(quantity: str) -> int:
+    """The number an event of Etherscan's gives in hexadecimal. It writes zero with no digits, `0x`."""
+    return 0 if quantity == "0x" else int(quantity, 16)
+
+
 def upgrades(proxy: str, chain_id: int, fetch: Callable[[dict[str, str]], dict]) -> History:
     """Each implementation `proxy`'s `Upgraded` events name, in the order they were emitted, with the time of the
     block. `fetch(parameters)` is Etherscan's answer to a request."""
@@ -130,12 +135,12 @@ def upgrades(proxy: str, chain_id: int, fetch: Callable[[dict[str, str]], dict])
     if len(events) >= PAGE:
         raise EtherscanRefused(f"{proxy} has {len(events)} events, a full page: the rest would be another request")
     ordered = sorted(
-        events, key=lambda e: (int(e["blockNumber"], 16), int(e["transactionIndex"], 16), int(e["logIndex"], 16))
+        events, key=lambda e: (_number(e["blockNumber"]), _number(e["transactionIndex"]), _number(e["logIndex"]))
     )
     return [
         (
             "0x" + event["topics"][1][-40:].lower(),
-            datetime.fromtimestamp(int(event["timeStamp"], 16), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            datetime.fromtimestamp(_number(event["timeStamp"]), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
         for event in ordered
     ]

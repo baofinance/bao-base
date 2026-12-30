@@ -739,13 +739,19 @@ def test_a_schema_2_proxy_with_no_implementation_history_is_refused_naming_the_f
     )
 
 
+def _etherscan_hex(number: int) -> str:
+    """`number` as Etherscan writes it in an event: zero has no digits. The sample of its `getLogs` documentation
+    has it, for the first log of block 0xc48174."""
+    return hex(number) if number else "0x"
+
+
 def _log(implementation: str, block: int, transaction: int, index: int, seconds: int) -> dict:
     return {
         "topics": [state_findings.UPGRADED, "0x" + "0" * 24 + implementation[2:]],
-        "blockNumber": hex(block),
-        "transactionIndex": hex(transaction),
-        "logIndex": hex(index),
-        "timeStamp": hex(seconds),
+        "blockNumber": _etherscan_hex(block),
+        "transactionIndex": _etherscan_hex(transaction),
+        "logIndex": _etherscan_hex(index),
+        "timeStamp": _etherscan_hex(seconds),
     }
 
 
