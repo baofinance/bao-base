@@ -37,8 +37,8 @@ ALWAYS = "Always run: a check reads the node and changes nothing."
 # What the node holds after a deploy run, unless a test says otherwise: the run, its last transaction at `DEPLOYED`
 LANDS = object()
 
-# What a check that passes answers
-PASSES = forge_test_runs.Verified(0, [])
+# What a check that passes answers: its one test ran
+PASSES = forge_test_runs.Verified(0, [], 1)
 
 
 @pytest.fixture(autouse=True)
@@ -333,8 +333,8 @@ def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
         monkeypatch,
         saved=[FIRST],
         blocks=[101],
-        deploy_check=forge_test_runs.Verified(1, [approve, review]),
-        batch_checks=[forge_test_runs.Verified(1, [])],
+        deploy_check=forge_test_runs.Verified(1, [approve, review], 2),
+        batch_checks=[forge_test_runs.Verified(1, [], 2)],
     )
 
     assert run_and_verify.main(LOCAL) == 1
@@ -351,6 +351,37 @@ def test_goes_on_after_a_check_fails_and_fails_at_the_end(monkeypatch, capsys):
     ]
 
 
+# A check that ran no test checked nothing, and stops the run, failing: no batch is searched for or executed after the
+# deploy's check, and no later check runs. Its result says so, the step that acts on it under it.
+def test_a_check_that_runs_no_test_stops_the_run_before_any_batch(monkeypatch, capsys):
+    write = f"write: {NAME}_Deploy, a contract with a test, in script/verify/"
+    steps = _Steps(monkeypatch, saved=[FIRST], blocks=[101], deploy_check=forge_test_runs.Verified(1, [write], 0))
+
+    assert run_and_verify.main(LOCAL) == 1
+    assert [call[0] for call in steps.calls] == ["run-script", "verify-script"]
+    assert _summary(capsys.readouterr().err)[1:3] == [
+        f"✗ {_typed(*_deploy_check(DEPLOYED))}: ran no test, so nothing was checked: the run stops",
+        f"  {write}",
+    ]
+
+
+# A batch's check that ran no test stops the run too: the next batch is not searched for, executed or checked.
+def test_a_batchs_check_that_runs_no_test_stops_the_run_before_the_next_batch(monkeypatch, capsys):
+    steps = _Steps(
+        monkeypatch, saved=[FIRST, SECOND], blocks=[101, 102], batch_checks=[forge_test_runs.Verified(1, [], 0)]
+    )
+
+    assert run_and_verify.main(LOCAL) == 1
+    assert steps.calls[2:] == [
+        ("search", str(FIRST), DEPLOYED, "local", True),
+        ("run-batch", str(FIRST), "mainnet", None),
+        _check(FIRST, 101),
+    ]
+    assert f"✗ {_typed(*_check(FIRST, 101))}: ran no test, so nothing was checked: the run stops" in _summary(
+        capsys.readouterr().err
+    )
+
+
 # A check that waits for the reviewer's approval of its received file, on the local node, is no failure: its result is
 # marked waiting, the move that approves the file under it, and the run passes.
 def test_a_check_waiting_for_approval_is_marked_waiting_and_the_run_passes(monkeypatch, capsys):
@@ -359,7 +390,7 @@ def test_a_check_waiting_for_approval_is_marked_waiting_and_the_run_passes(monke
         monkeypatch,
         saved=[FIRST],
         blocks=[101],
-        batch_checks=[forge_test_runs.Verified(0, [approve], waiting=True)],
+        batch_checks=[forge_test_runs.Verified(0, [approve], 1, waiting=True)],
     )
 
     assert run_and_verify.main(LOCAL) == 0
@@ -471,19 +502,83 @@ def test_a_local_run_ends_with_the_command_that_does_the_same_on_the_network(mon
     assert not any("On mainnet" in line for line in _summary(capsys.readouterr().err, "mainnet"))
 
 
-# forge's arguments after `--` go to both checks, after the verbosity, and not to the deploy: after `--` run-script
-# takes the script's entry point. The command that does the same on the network carries them.
-def test_forges_arguments_after_double_dash_go_to_both_checks(monkeypatch, capsys):
-    forge = ["--", "--fuzz-seed", "3"]
+# What follows `--` is the script's: it goes to the deploy, after the deploy's own arguments, as run-script takes a
+# script's arguments, and to no check.
+def test_words_after_double_dash_go_to_the_script_and_to_no_check(monkeypatch):
+    words = ["--", "USD", "BTC"]
     steps = _Steps(monkeypatch, saved=[FIRST], blocks=[DEPLOYED + 1])
 
-    assert run_and_verify.main([*LOCAL, *forge]) == 0
+    assert run_and_verify.main([*LOCAL, *words]) == 0
+    assert steps.steps() == [
+        ("run-script", *OPTIONS, "--local", "--broadcast", "-vv", *words),
+        _deploy_check(DEPLOYED),
+        ("run-batch", str(FIRST), "mainnet", None),
+        _check(FIRST, DEPLOYED + 1),
+    ]
+
+
+# Each command the run prints whole holds the script's arguments: the deploy's heading, the command that does the same
+# on the network, and, on a network, the command to run again once the signers have executed a batch.
+def test_each_printed_command_holds_the_scripts_arguments(monkeypatch, capsys):
+    words = ["--", "USD", "BTC"]
+    _Steps(monkeypatch, saved=[FIRST], blocks=[DEPLOYED + 1])
+
+    run_and_verify.main([*LOCAL, *words])
+
+    printed = capsys.readouterr().err
+    assert printed.splitlines()[0] == f"INFO  $ run-script {' '.join(LOCAL)} -- USD BTC"
+    assert _summary(printed)[-1] == (
+        f"On mainnet, the same: $ run-and-verify {' '.join(OPTIONS)} --broadcast --account <name> -vv -- USD BTC"
+    )
+
+    _Steps(monkeypatch, found=script_deploy.Deployed(RECORD, SENT, 80, [FIRST]))
+    run_and_verify.main([*NETWORK, *words])
+
+    again = f"$ run-and-verify {' '.join(NETWORK)} -- USD BTC"
+    assert f"      Next: the Safe's signers execute it; then run again: {again}" in capsys.readouterr().err.splitlines()
+
+
+# A script that sends no transaction is run each time, though the node holds a save of its batches: a run changes
+# nothing on the node. The batch it saves is what follows, its deploy checked at the block the batch was built at.
+def test_a_script_that_sends_nothing_is_run_though_the_node_holds_a_save_of_it(monkeypatch, capsys):
+    held = script_deploy.Deployed(None, [], 77, [FIRST])
+    built = script_deploy.Deployed(None, [], 90, [SECOND])
+    steps = _Steps(monkeypatch, found=held, saved=[SECOND], landed=built, blocks=[91])
+
+    assert run_and_verify.main(LOCAL) == 0
     assert steps.steps() == [
         ("run-script", *OPTIONS, "--local", "--broadcast", "-vv"),
-        (*_deploy_check(DEPLOYED), *forge),
-        ("run-batch", str(FIRST), "mainnet", None),
-        (*_check(FIRST, DEPLOYED + 1), *forge),
+        _deploy_check(90),
+        ("run-batch", str(SECOND), "mainnet", None),
+        _check(SECOND, 91),
     ]
-    assert _summary(capsys.readouterr().err)[-1] == (
-        f"On mainnet, the same: $ run-and-verify {' '.join(OPTIONS)} --broadcast --account <name> -vv -- --fuzz-seed 3"
+    printed = capsys.readouterr().err
+    assert printed.splitlines()[:3] == [
+        f"INFO  $ run-script {' '.join(LOCAL)}",
+        "      Run: the script sends no transaction, so it is run each time.",
+        f"      How it knows: {DEPLOY_HOW}",
+    ]
+    assert _summary(printed)[0] == (
+        f"✓ {_typed('run-script', *LOCAL)}: deployed, sending no transaction, its batches built at block 90; "
+        "batches saved: 1"
+    )
+
+
+# A run of such a script that saves no batch, as when nothing is left for it to do or the node holds its batch already,
+# is followed by the script's newest save: its batch is searched for after the block it was built at, and checked
+# where the node holds it.
+def test_a_run_that_saves_no_batch_checks_the_newest_save(monkeypatch, capsys):
+    held = script_deploy.Deployed(None, [], 77, [FIRST])
+    steps = _Steps(monkeypatch, found=held, saved=[], landed=held, held={FIRST: 84})
+
+    assert run_and_verify.main(LOCAL) == 0
+    assert steps.calls == [
+        ("run-script", *OPTIONS, "--local", "--broadcast", "-vv"),
+        _deploy_check(77),
+        ("search", str(FIRST), 77, "local", True),
+        _check(FIRST, 84),
+    ]
+    assert _summary(capsys.readouterr().err)[0] == (
+        f"✓ {_typed('run-script', *LOCAL)}: ran, sending no transaction and saving no batch: its newest save, built at "
+        "block 77, is what follows"
     )

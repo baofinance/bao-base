@@ -63,9 +63,11 @@ Upgrade testing has two halves:
   batch, executing nothing; `verify-script <script path>` checks the deploy at its block, the block of its last
   transaction; the signers execute the batch (`run-batch <file>` on a local node); `verify-batch <file>` checks it at
   the block that executes it. `--block <n>` names another block. Each takes `--salt <salt> --network <net>
-  [--local]`, `-v` as forge's verbosity, and forge's other arguments after `--`. `run-and-verify <script path>` runs
-  the four in one command, `--local` the same difference, not again what the node holds; on mainnet it stops at each
-  batch the signers have not executed. Output goes in `--out`, by default `tmp/verify/<check>/`; tee each command's
+  [--local]` and `-v` as forge's verbosity. After `--` a check takes forge's other arguments, and `run-script` the
+  script's arguments, which the script takes as `run(string salt, string[] arguments)`. `run-and-verify <script path>`
+  runs the four in one command, `--local` the same difference, the script's arguments after `--`, not again what the
+  node holds, but for a script that sends no transaction, which it runs each time; on mainnet it stops at each
+  batch the signers have not executed. A check that runs no test stops it. Output goes in `--out`, by default `tmp/verify/<check>/`; tee each command's
   output.
 
 ## Tests verify intended behavior

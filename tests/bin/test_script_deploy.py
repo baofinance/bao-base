@@ -1,7 +1,7 @@
 """Tests for script_deploy: the deploy of a script that the node holds, found from forge's records of the
-script's broadcasts, or from the batches a script that sends nothing saved. What the node holds is read through
-batch_execution, replaced here by what each test says the node holds, and forge's configuration by a broadcast folder
-named `broadcast`."""
+script's broadcasts, or from the batches a script that sends nothing saved; and whether the script's newest save
+stands for the batches a run has just built. What the node holds is read through batch_execution, replaced here by what
+each test says the node holds, and forge's configuration by a broadcast folder named `broadcast`."""
 
 import json
 import os
@@ -15,6 +15,11 @@ from bao_base import log, script_deploy
 SCRIPT = "EmptyMarkets_SILVER_mainnet"
 RECORDED = datetime(2026, 12, 4, 10, 0, 30, tzinfo=timezone.utc)
 LATER = datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc)
+# The contract each call of a batch file made here goes to
+TARGET = "0x" + "a1" * 20
+# The local node's batch folder, and the folder beside it a run's script writes its batches to
+BATCHES = Path("deployments/local/mainnet/batch")
+PENDING = "deployments/local/mainnet/batch.pending"
 
 
 def _record_path(chain, written):
@@ -46,15 +51,19 @@ def _project(tmp_path, monkeypatch, receipts, records=None):
     return asked
 
 
-def _saved(tmp_path, time, *suffixes, script=SCRIPT, folder="deployments/local/mainnet/batch", built=None):
+def _saved(tmp_path, time, *suffixes, script=SCRIPT, folder="deployments/local/mainnet/batch", built=None, calls=None):
     """Batch files of `script` a run at `time` saved in `folder`, one second apart in the order given, each built at the
-    time `built`, its createdAt, in seconds, by default `time`."""
+    time `built`, its createdAt, in seconds, by default `time`. With `calls`, each file makes the calls `calls` holds
+    in its place, each a call's data, to `TARGET`."""
     folder = tmp_path / folder
     folder.mkdir(parents=True, exist_ok=True)
     files = []
     for order, suffix in enumerate(suffixes):
         file = folder / f"{script}_{time:%Y-%m-%dT%H:%M:%SZ}_{suffix}.json"
-        file.write_text(json.dumps({"createdAt": (built if built is not None else int(time.timestamp())) * 1000}))
+        content = {"createdAt": (built if built is not None else int(time.timestamp())) * 1000}
+        if calls is not None:
+            content["transactions"] = [{"to": TARGET, "value": "0", "data": data} for data in calls[order]]
+        file.write_text(json.dumps(content))
         os.utime(file, (time.timestamp() + order, time.timestamp() + order))
         files.append(file.relative_to(tmp_path))
     return files
@@ -313,3 +322,88 @@ def test_deployed_stops_at_a_save_no_block_is_stamped_with(tmp_path, monkeypatch
     assert str(raised.value) == (
         f"no block of local is stamped {int(RECORDED.timestamp())}, the time {file} was built at (its createdAt)"
     )
+
+
+def _searched(monkeypatch, executed):
+    """A node that holds the execution of each batch file `executed` maps to its block, and of no other; each search
+    for one is recorded in the list returned: the file, the block searched after, the node and whether it is local."""
+    searches = []
+
+    def first_execution(file, after, node, local):
+        searches.append((file, after, node, local))
+        return executed.get(file), "the batch's evidence"
+
+    monkeypatch.setattr(script_deploy.batch_execution, "first_execution", first_execution)
+    return searches
+
+
+# The save the tests below start from: the script's newest save, of two batches, after an older save of one, and what
+# the two make. A run's batches are built later, in the pending folder.
+_NEWEST = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+_NEWEST_CALLS = [["0x01", "0x02"], ["0x03"]]
+_OLDER_CALLS = [["0x09"]]
+
+
+def _two_saves(tmp_path, monkeypatch):
+    """A project in `tmp_path` whose node's batch folder holds the older save and the newest: the newest's files."""
+    monkeypatch.chdir(tmp_path)
+    _saved(tmp_path, datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone.utc), "MCAP@harbor_multisig", calls=_OLDER_CALLS)
+    return _saved(tmp_path, _NEWEST, "seed@harbor_multisig", "configure@harbor_multisig", calls=_NEWEST_CALLS)
+
+
+# A run's batches that make the calls of the script's newest save, file for file in the order saved, are saved already
+# where the node has not executed that save: its files stand for them. The node is searched for each file's execution
+# after the block the save was built at.
+def test_a_batch_equal_to_a_save_the_node_has_not_executed_is_not_saved_again(tmp_path, monkeypatch):
+    newest = _two_saves(tmp_path, monkeypatch)
+    built = _saved(
+        tmp_path, LATER, "seed@harbor_multisig", "configure@harbor_multisig", folder=PENDING, calls=_NEWEST_CALLS
+    )
+    _stamped(monkeypatch, {int(_NEWEST.timestamp()): 77})
+    searches = _searched(monkeypatch, {})
+
+    assert script_deploy.saved_already(SCRIPT, built, BATCHES, "local", True) == newest
+    assert searches == [(file, 77, "local", True) for file in newest]
+
+
+# Where the node holds an execution of one of the save's batches, the run's batches are new: executed again, their
+# calls are made a second time.
+def test_a_batch_equal_to_a_save_the_node_executed_is_a_new_batch(tmp_path, monkeypatch):
+    newest = _two_saves(tmp_path, monkeypatch)
+    built = _saved(
+        tmp_path, LATER, "seed@harbor_multisig", "configure@harbor_multisig", folder=PENDING, calls=_NEWEST_CALLS
+    )
+    _stamped(monkeypatch, {int(_NEWEST.timestamp()): 77})
+    _searched(monkeypatch, {newest[1]: 84})
+
+    assert script_deploy.saved_already(SCRIPT, built, BATCHES, "local", True) == []
+
+
+# A run's batches that differ from the script's newest save are new, and the node is not asked: a call that differs,
+# one batch more, the calls of an older save alone, and a folder that holds no save of the script.
+@pytest.mark.parametrize(
+    "suffixes, calls, saves",
+    [
+        (("seed@harbor_multisig", "configure@harbor_multisig"), [["0x01", "0x02"], ["0x04"]], True),
+        (
+            ("seed@harbor_multisig", "configure@harbor_multisig", "last@harbor_multisig"),
+            [*_NEWEST_CALLS, ["0x05"]],
+            True,
+        ),
+        (("MCAP@harbor_multisig",), _OLDER_CALLS, True),
+        (("seed@harbor_multisig", "configure@harbor_multisig"), _NEWEST_CALLS, False),
+    ],
+    ids=["another-call", "one-batch-more", "an-older-saves-calls", "no-save"],
+)
+def test_a_batch_that_differs_from_the_newest_save_is_a_new_batch_and_the_node_is_not_asked(
+    tmp_path, monkeypatch, suffixes, calls, saves
+):
+    monkeypatch.chdir(tmp_path)
+    if saves:
+        _two_saves(tmp_path, monkeypatch)
+    built = _saved(tmp_path, LATER, *suffixes, folder=PENDING, calls=calls)
+    stamps = _stamped(monkeypatch, {int(_NEWEST.timestamp()): 77})
+    searches = _searched(monkeypatch, {})
+
+    assert script_deploy.saved_already(SCRIPT, built, BATCHES, "local", True) == []
+    assert (stamps, searches) == ([], [])

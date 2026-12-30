@@ -5,7 +5,9 @@ an RPC URL and chain id, hands the script its deployment state files, and promot
 pending state depending on whether the run broadcast. The script saves its batches in a pending folder,
 which the runner moves into the batch folder when the run deploys: when forge succeeds, or when it fails once every
 transaction it broadcast is mined with success, as when verifying on the explorer fails; the run then still fails. Any
-other failed run leaves no batch there.
+other failed run leaves no batch there. Nor does a run whose batches the folder holds already, unexecuted
+(`script_deploy.saved_already`): the script's newest save stands for them, so a script run again before its batches
+are executed adds no file.
 The script runs with forge's gas plus what memory up to forge's memory limit costs, so the memory
 limit, not the gas, bounds its memory.
 
@@ -15,8 +17,10 @@ in bao-base rather than in any one consumer: a second copy would drift from the 
 
 The script is named by its path (`command_line`); the contract it runs is the one its file's name names. Default entry
 point: run(string), the salt prefix, which is bao-base's own `Deployer.run`. The script reads the network from its
-environment. A script on a signature of its own takes it through `--`, which replaces the default --sig. `-v`, counted,
-is forge's verbosity.
+environment. The words after `--` are the script's arguments: the entry point is then run(string,string[]), the salt
+prefix and the words, which a script that takes arguments declares. Where the first word after `--` starts with `-`,
+the words are forge's: a script on a signature of its own takes it so, which replaces the default --sig. `-v`,
+counted, is forge's verbosity.
 
 On a local node the runner first refuses a local state folder that does not describe the node
 (`anvil_fork.local_state_refusal`), then prepares the node for the run: it has the node stamp each new block
@@ -54,7 +58,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bao_base import anvil_fork, bao_base_run, command_line, etherscan_report, log, program, state_findings
+from bao_base import (
+    anvil_fork,
+    bao_base_run,
+    command_line,
+    etherscan_report,
+    log,
+    program,
+    script_deploy,
+    state_findings,
+)
 from bao_base.forge_config import forge_config
 
 LOGGER = logging.getLogger(__name__)
@@ -96,8 +109,11 @@ class Invocation:
     message: str | None = None
     # forge's verbosity, `-v` counted
     verbosity: int = 0
-    # Everything after `--`, handed to forge verbatim. When it is non-empty the caller owns the
-    # entry point and the default --sig is not applied.
+    # The script's arguments: the words after `--`, where the first starts with no `-`. With any, the entry point is
+    # run(string,string[]), the salt and these.
+    arguments: tuple[str, ...] = ()
+    # The words after `--` where the first starts with `-`, handed to forge verbatim. When it is non-empty the caller
+    # owns the entry point and the default --sig is not applied.
     passthrough: tuple[str, ...] = ()
 
     @property
@@ -111,8 +127,11 @@ class Invocation:
 
 
 def parse_arguments(argv: list[str]) -> Invocation:
-    """The command line, as an `Invocation`. A script path that names no file is refused (`command_line`)."""
-    own, passthrough = command_line.split_forge_arguments(argv)
+    """The command line, as an `Invocation`. A script path that names no file is refused (`command_line`). The words
+    after `--` are the script's arguments, or, where the first starts with `-`, forge's. Among a script's arguments a
+    word that starts with `-` is refused, as it would reach the script as one of them, and so is a word that holds a
+    double quote, which the list forge is handed cannot hold (`forge_command`)."""
+    own, following = command_line.split_at_double_dash(argv)
 
     parser = argparse.ArgumentParser(
         prog="run-script",
@@ -120,6 +139,7 @@ def parse_arguments(argv: list[str]) -> Invocation:
         epilog=(
             "Examples:\n"
             "  run-script script/Deploy_ETH_mainnet.s.sol --salt harbor_v1 --network mainnet --broadcast\n"
+            "  run-script script/Pause_Pegs_mainnet.s.sol --salt harbor_v1 --network mainnet -- BTC ETH\n"
             "  run-script script/Deploy_Legacy_mainnet.s.sol --salt harbor_v1 --network mainnet "
             "-- --sig 'run(string,bool)' harbor_v1 false"
         ),
@@ -141,6 +161,19 @@ def parse_arguments(argv: list[str]) -> Invocation:
         parser.error("--timestamp requires --local")
     if parsed.broadcast and not parsed.local and not parsed.account:
         parser.error("--account required: a broadcast that is not --local signs with a keystore account")
+    forges = bool(following) and following[0].startswith("-")
+    if not forges:
+        for word in following:
+            if word.startswith("-"):
+                parser.error(
+                    f"after --, {word} follows a script's argument: the words there are the script's arguments, or, "
+                    "where the first starts with -, forge's"
+                )
+            if '"' in word:
+                parser.error(
+                    f"after --, the script's argument {word} holds a double quote, which forge's list of strings "
+                    "cannot hold"
+                )
 
     return Invocation(
         script_path=parsed.script,
@@ -153,7 +186,8 @@ def parse_arguments(argv: list[str]) -> Invocation:
         account=parsed.account,
         message=parsed.message,
         verbosity=parsed.verbosity,
-        passthrough=tuple(passthrough),
+        arguments=() if forges else tuple(following),
+        passthrough=tuple(following) if forges else (),
     )
 
 
@@ -209,10 +243,15 @@ def forge_command(invocation: Invocation) -> list[str]:
     """The complete forge command line.
 
     With a `--` pass-through the caller owns the entry point and the default signature is not added —
-    two --sig flags would leave forge running whichever it saw last."""
+    two --sig flags would leave forge running whichever it saw last. With the script's arguments the entry point is
+    run(string,string[]): the salt, then the arguments as forge reads a list of strings, each in double quotes, where a
+    word keeps its spaces, commas and brackets. forge refuses a script that does not declare it, by name."""
     command = ["forge", "script", str(invocation.script_path), "--tc", invocation.script_name]
     if invocation.passthrough:
         command += list(invocation.passthrough)
+    elif invocation.arguments:
+        listed = ",".join(f'"{word}"' for word in invocation.arguments)
+        command += ["--sig", "run(string,string[])", invocation.salt, f"[{listed}]"]
     else:
         command += ["--sig", "run(string)", invocation.salt]
     return command + forge_arguments(invocation)
@@ -457,12 +496,30 @@ def main(argv: list[str]) -> list[Path]:
     if settled:
         LOGGER.info(f"State:      {settled}")
 
-    # The batches the run saved, moved into the batch folder, each keeping the time it was saved at
+    # The batches the run built, moved into the batch folder, each keeping the time it was saved at; or removed, where
+    # the script's newest save there stands for them, the node not having executed it
     batch_folder = state_dir / "batch"
     if pending_batches.is_dir():
-        batch_folder.mkdir(parents=True, exist_ok=True)
-        for batch in pending_batches.iterdir():
-            batch.replace(batch_folder / batch.name)
+        built = sorted(pending_batches.iterdir(), key=lambda path: path.stat().st_mtime_ns)
+        held = script_deploy.saved_already(
+            invocation.script_name, built, batch_folder, invocation.rpc_url, invocation.local
+        )
+        if held:
+            LOGGER.info(
+                "\n".join(
+                    [
+                        "Batches:    none saved: the script's newest save makes the same calls, and "
+                        f"{invocation.rpc_url} has not executed it:",
+                        *(f"  {file.relative_to(Path.cwd())}" for file in held),
+                    ]
+                )
+            )
+            for batch in built:
+                batch.unlink()
+        else:
+            batch_folder.mkdir(parents=True, exist_ok=True)
+            for batch in built:
+                batch.replace(batch_folder / batch.name)
         pending_batches.rmdir()
 
     elapsed = int(time.monotonic() - started)

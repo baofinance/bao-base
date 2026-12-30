@@ -46,10 +46,10 @@ def test_a_scripts_contract_is_its_files_name_without_s_sol():
     assert command_line.script_name(Path("script/sub/X_mainnet.s.sol")) == "X_mainnet"
 
 
-# forge's own arguments are those after the first `--`, a later `--` among them; without one there are none.
-def test_forge_arguments_are_those_after_the_first_double_dash():
-    assert command_line.split_forge_arguments(["a", "--", "b", "--", "c"]) == (["a"], ["b", "--", "c"])
-    assert command_line.split_forge_arguments(["a", "-v"]) == (["a", "-v"], [])
+# What follows the first `--` is split off, a later `--` with it; without one nothing is.
+def test_what_follows_the_first_double_dash_is_split_off():
+    assert command_line.split_at_double_dash(["a", "--", "b", "--", "c"]) == (["a"], ["b", "--", "c"])
+    assert command_line.split_at_double_dash(["a", "-v"]) == (["a", "-v"], [])
 
 
 # `-v` is counted, however it is typed, and given to forge as its one flag: none for none.

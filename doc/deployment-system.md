@@ -68,7 +68,10 @@ them — even while still codeless — exactly as it references its own not-yet-
   moves its batches into `batch/`, and a broadcast promotes its state file. So does a run whose forge fails once every
   transaction its record names is mined with success, as when verifying on the explorer fails: it deployed, and it
   still fails. Any other failed run leaves both where they are, for debugging, so none of its batches is taken as a
-  deploy. A deploy the node holds whose run's batches are in `batch.pending`, as when the run was interrupted after its
+  deploy. A run whose batches the script's newest save in `batch/` stands for saves none again: the save makes the
+  same calls, file for file, and the node holds no execution of it (`script_deploy.saved_already`). So a script run
+  again before its batches are executed adds no file.
+  A deploy the node holds whose run's batches are in `batch.pending`, as when the run was interrupted after its
   broadcast, stops verify-script and run-and-verify, naming the moves that keep them. A live broadcast that deployed
   then writes `<salt>.state.md` beside the state file: what the explorer holds verified of each contract the state
   file holds (`etherscan-report`, which also runs alone). A report the explorer refuses fails the run, the deploy
@@ -183,7 +186,10 @@ The three worked flows:
    a script run saves the batches for the multisig to execute in order; tests execute them inline at the
    same points. A later batch may be *constructed* only from state that exists at script time.
 3. **Maintenance script on a live system** (e.g. harbor's `UpdateVolatility_*`, `Pause_*`): everything is a
-   Safe transaction — override `build()` to queue, and the inherited `run(salt)` saves it.
+   Safe transaction — override `build()` to queue, and the inherited `run(salt)` saves it. A script that takes
+   arguments (harbor's `Pause_Pegs_mainnet`, the pegs to pause) declares `run(string salt, string[] arguments)`:
+   run-script calls it with the words the command line gives after `--`, and forge refuses, by name, a script that
+   does not declare it.
 
 A script run saves its batches and executes none of them, on mainnet and on a local node alike. A broadcast ends by
 naming the `verify-script` command that checks its deploy, then each batch, in the order saved. On mainnet the signers
@@ -203,8 +209,10 @@ each feed past its heartbeat.
 they ran on: the contracts named after the script, `<Script>_Deploy` and `<Script>_Batch`, `<Script>` the script's
 file name without `.s.sol`, wherever `script/verify/` holds them, failing when none ran. The five commands share one
 command line (`tool/src/bao_base/command_line.py`): a script by its path; `--salt`, `--network` and `--local` on
-each, `--salt` a check of the salt a batch file names; `-v` as forge's verbosity, and forge's other arguments after
-`--`; any other argument refused before anything runs. They name for the check, in the environment, the node, the
+each, `--salt` a check of the salt a batch file names; `-v` as forge's verbosity; after `--`, forge's other arguments
+for verify-script and verify-batch, and the script's arguments for run-script and run-and-verify, where a first word
+that starts with `-` makes them forge's, naming the script's entry point; any other argument refused before anything
+runs. They name for the check, in the environment, the node, the
 listing of the node's state files, and the batch file: for verify-script the last the deploy's run saved, for
 verify-batch the one given. Each names the block checked, the one `--block` gives, or else its subject's:
 verify-script the deploy's, the block of its last transaction, as a batch may have run after it; verify-batch the
@@ -221,23 +229,26 @@ by default `tmp/verify/<check>/`.
 The output of each goes to the terminal only, as `run-script`'s and `run-batch`'s does.
 
 `run-and-verify <script path> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [-v...]
-[-- <forge arguments>]` runs the four in one command, on the local node with `--local`: the deploy; its check at the
-deploy's block; then each batch the deploy saved, in order, and its check at the block it landed in. On the local node
-run-batch
+[-- <the script's arguments>]` runs the four in one command, on the local node with `--local`: the deploy; its check
+at the deploy's block; then each batch the deploy saved, in order, and its check at the block it landed in. On the
+local node run-batch
 executes each batch; on a network the Safe's signers do, so the command stops at the first batch the network does not
 hold, naming the command to run again once they have. Nothing is sent without `--broadcast`: the deploy is a dry run,
-and the command stops after it. `-v` goes to the deploy and both checks; forge's arguments after `--` go to both
-checks, as after `--` run-script takes the script's entry point. Each step's section is headed by the command that
+and the command stops after it. `-v` goes to the deploy and both checks; what follows `--` goes to the deploy alone,
+as run-script takes it. Each step's section is headed by the command that
 does it alone, whole, as it is typed from the folder the run is in; a batch on a network, which no command executes,
 by its file. A failed deploy or batch stops it; a failed check does not, so one run leaves both received files to
-review. It ends with each step's result, the step named as its section is headed, and fails when any step did; a local
+review; a check that ran no test does, as it read nothing. It ends with each step's result, the step named as its
+section is headed, and fails when any step did; a local
 run ends with the command that does the same on the network. What the node holds already is not run again, read from
 the node: the deploy, when it holds a
 receipt of each transaction of one of forge's records of the script's broadcasts, every record read, as a local run's
 and a network run's share the chain's folder; a batch, when a block after the deploy's holds its execution, searched
 only in the blocks where the batch's signer acts, found by bisection on its transaction count on the local node and on
 its Safe's nonce on a network. A script forge holds no record of, neither a broadcast nor a dry run, sends no
-transaction. Its deploy is its newest save of batches, at the block stamped with the time they were built at (their
+transaction. It is run each time, as a run changes nothing on the node: it builds what is left to do, and saves no
+batch the node's batch folder holds already, unexecuted. Its deploy is its newest save of batches, the run's or, when
+the run saved none, the one before, at the block stamped with the time they were built at (their
 `createdAt`), found by bisection on block timestamps. So a second run after approving the received files, or after the
 signers executed a batch, runs what is left.
 

@@ -2,13 +2,14 @@
 network, in one command.
 
 `run-and-verify <script path> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [-v...] [--
-<forge arguments>]` runs the four commands of a script's batches in order, on the local node with `--local`, as each of
-them takes it (`command_line`): run-script deploys what the script's batches need and saves them; verify-script checks
-the deploy at its block; then, for each batch the deploy saved, in the order saved, the batch is executed and
-verify-batch checks it at the block it landed in. On the local node run-batch executes it; on a network the Safe's
-signers do, from the file loaded in the Safe app. forge's verbosity, `-v` counted, goes to each step that runs forge:
-the deploy and both checks. forge's arguments after `--` go to both checks, and not to the deploy, as run-script takes
-the script's entry point after `--`. `--account` goes to run-script, which signs a network's deploy with it.
+<the script's arguments>]` runs the four commands of a script's batches in order, on the local node with `--local`, as
+each of them takes it (`command_line`): run-script deploys what the script's batches need and saves them;
+verify-script checks the deploy at its block; then, for each batch the deploy saved, in the order saved, the batch is
+executed and verify-batch checks it at the block it landed in. On the local node run-batch executes it; on a network
+the Safe's signers do, from the file loaded in the Safe app. forge's verbosity, `-v` counted, goes to each step that
+runs forge: the deploy and both checks. What follows `--` goes to the deploy, as run-script takes it: the script's
+arguments. No check is given it: a check takes forge's arguments, where it is run alone. `--account` goes to
+run-script, which signs a network's deploy with it.
 
 Nothing is sent without `--broadcast`, as forge and run-script send nothing without it: the deploy is run-script's dry
 run, which deploys nothing, and the run stops after it; a batch the local node does not hold is not run, and the run
@@ -18,9 +19,11 @@ What the node holds already is not run again, so a run after a failed check, or 
 batch, goes on from where the last one stopped, the checks run again. The node is read for it, not a record of the
 command's own:
 - The deploy is on the node when one of forge's records of the script's broadcasts names transactions the node holds a
-  receipt of each: the newest such record (`script_deploy.deployed`). The deploy's batches are those its run saved. A
-  script forge holds no record of, neither a broadcast nor a dry run, sends nothing: its deploy is the newest save of
-  its batches in the node's batch folder.
+  receipt of each: the newest such record (`script_deploy.deployed`). The deploy's batches are those its run saved.
+- A script forge holds no record of, neither a broadcast nor a dry run, sends nothing. It is run each time, as a run
+  changes nothing on the node: it builds what is left to do, and run-script saves a batch the node's batch folder
+  does not hold already, unexecuted. Its deploy is then the newest save of its batches in that folder: the run's, or,
+  when the run saved none, the one before.
 - A batch is on the node when a block after the deploy's, or after the batch before it, makes its calls as verify-batch
   finds an execution (`batch_execution.first_execution`). Only the blocks its signer acts in are searched.
 On a network a batch the node does not hold stops the run, which does not fail: the Safe's signers execute it, and the
@@ -35,9 +38,10 @@ it; a local run's ends with the command that does the same on the network.
 
 A step that changes the node stops the run when it fails, as what follows needs it: the deploy, a deploy the node does
 not hold after its run, or a batch of which nothing is applied. A check that fails does not: the batch still runs and
-its check writes its received file, so one run leaves every file to review. A check whose received file has no
-approved file to compare with, on the local node, waits for approval and is no failure (`forge_test_runs`). The exit
-status fails when any step did.
+its check writes its received file, so one run leaves every file to review. A check that ran no test does stop the
+run: it read nothing, so no batch is executed after it. A check whose received file has no approved file to compare
+with, on the local node, waits for approval and is no failure (`forge_test_runs`). The exit status fails when any step
+did.
 """
 
 from __future__ import annotations
@@ -81,9 +85,11 @@ def _result(summary: list[str], title: str, mark: str, result: str) -> None:
 
 def _checked(summary: list[str], title: str, verified: forge_test_runs.Verified) -> bool:
     """A check's result, from its run, said and added to `summary`, each step that acts on a failure, or on a received
-    file that waits for approval, under it: whether it failed."""
-    failed = verified.status != 0
-    if failed:
+    file that waits for approval, under it: whether it failed, as a check that ran no test did."""
+    failed = verified.status != 0 or verified.tests == 0
+    if verified.tests == 0:
+        mark, result = FAILED, "ran no test, so nothing was checked: the run stops"
+    elif failed:
         mark, result = FAILED, "failed, as printed above"
     elif verified.waiting:
         mark, result = WAITING, "received file written, waiting for your approval"
@@ -107,14 +113,13 @@ def _end(script: str, where: str, lines: list[str], failed: bool) -> int:
 @log.entry_point
 def main(argv: Sequence[str] | None = None) -> int:
     """`run-and-verify <script path> --salt <salt> --network <net> [--local] [--broadcast] [--account <name>] [-v...]
-    [-- <forge arguments>]`: the run's exit status. `argv` is by default the command line's arguments."""
+    [-- <the script's arguments>]`: the run's exit status. `argv` is by default the command line's arguments."""
     argv = sys.argv[1:] if argv is None else argv
-    own, forge = command_line.split_forge_arguments(argv)
+    own, following = command_line.split_at_double_dash(argv)
     parser = argparse.ArgumentParser(
         prog="run-and-verify",
         allow_abbrev=False,
-        description="A script's deploy, its batches and their checks, in order; forge's arguments after -- go to the "
-        "checks.",
+        description="A script's deploy, its batches and their checks, in order; the script's arguments go after --.",
     )
     parser.add_argument(
         "script", type=command_line.script_path, help="the script's path, e.g. script/EmptyMarkets_SILVER_mainnet.s.sol"
@@ -128,15 +133,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     salt, network = arguments.salt, arguments.network
     local, broadcast = arguments.local, arguments.broadcast
     verbosity = command_line.verbosity_flag(arguments.verbosity)
-    # what each check is given after its own arguments
-    checked = [*verbosity, *(["--", *forge] if forge else [])]
+    # what the deploy is given after its own arguments: the script's
+    scripts = ["--", *following] if following else []
     node = "local" if local else network
     where = "the local node" if local else network
     on = ["--local"] if local else []
     options = [script, "--salt", salt, "--network", network]
     elsewhere = []
     if local:
-        passed = f" {shlex.join(checked)}" if checked else ""
+        passed = "".join(f" {shlex.quote(word)}" for word in [*verbosity, *scripts])
         again = bao_base_run.typed(["run-and-verify", *options, "--broadcast"])
         elsewhere.append(f"On {network}, the same: {again} --account {arguments.account or '<name>'}{passed}")
 
@@ -147,10 +152,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         *(["--broadcast"] if broadcast else []),
         *(["--account", arguments.account] if arguments.account else []),
         *verbosity,
+        *scripts,
     ]
     title = bao_base_run.typed(["run-script", *deploy])
     found, how = script_deploy.deployed(name, network, local)
-    if found is not None:
+    if found is not None and found.record is not None:
         listed = [f"  {file}" for file in found.saved] or ["  none"]
         _section(
             title,
@@ -162,31 +168,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary.append(f"{PASSED} {title}: skipped, {where} holds it already")
         saved, deployed_at = found.saved, found.block
     else:
-        _section(title, f"Run: {where} does not hold this deploy.", f"How it knows: {how}")
-        saved = run_script.main(deploy)
+        if found is None:
+            _section(title, f"Run: {where} does not hold this deploy.", f"How it knows: {how}")
+        else:
+            _section(title, "Run: the script sends no transaction, so it is run each time.", f"How it knows: {how}")
+        ran = run_script.main(deploy)
         if not broadcast:
             _result(
                 summary,
                 title,
                 WAITING,
-                f"a dry run, which deploys nothing, so nothing to check; batches saved for review: {len(saved)}",
+                f"a dry run, which deploys nothing, so nothing to check; batches saved for review: {len(ran)}",
             )
             return _end(script, where, [*summary, *elsewhere], failed=False)
         landed, landed_how = script_deploy.deployed(name, network, local)
         if landed is None:
             _result(summary, title, FAILED, f"{where} does not hold it after the run: {landed_how}")
             return _end(script, where, [*summary, *elsewhere], failed=True)
-        deployed_at = landed.block
-        if landed.record is None:
-            result = f"deployed, sending no transaction, its batches built at block {deployed_at}"
+        # the batches that follow are the deploy's as the node holds it: the run's, or the newest save's
+        saved, deployed_at = landed.saved, landed.block
+        if landed.record is not None:
+            result = f"deployed, its last transaction in block {deployed_at}; batches saved: {len(ran)}"
+        elif ran:
+            result = (
+                f"deployed, sending no transaction, its batches built at block {deployed_at}; batches saved: {len(ran)}"
+            )
         else:
-            result = f"deployed, its last transaction in block {deployed_at}"
-        _result(summary, title, PASSED, f"{result}; batches saved: {len(saved)}")
+            result = (
+                "ran, sending no transaction and saving no batch: its newest save, built at block "
+                f"{deployed_at}, is what follows"
+            )
+        _result(summary, title, PASSED, result)
 
-    verify = [*options, *on, "--block", str(deployed_at), *checked]
+    verify = [*options, *on, "--block", str(deployed_at), *verbosity]
     title = bao_base_run.typed(["verify-script", *verify])
     _section(title, ALWAYS, f"It reads block {deployed_at}, the deploy's block.")
-    failed = _checked(summary, title, forge_test_runs.verify_script(verify))
+    verified = forge_test_runs.verify_script(verify)
+    failed = _checked(summary, title, verified)
+    if verified.tests == 0:
+        return _end(script, where, [*summary, *elsewhere], failed)
 
     after = deployed_at
     for file in saved:
@@ -225,10 +245,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failed = True
                 break
             _result(summary, title, PASSED, f"landed in block {block}")
-        check = [str(file), "--salt", salt, "--network", network, *on, "--block", str(block), *checked]
+        check = [str(file), "--salt", salt, "--network", network, *on, "--block", str(block), *verbosity]
         title = bao_base_run.typed(["verify-batch", *check])
         _section(title, ALWAYS, f"It reads block {block}, the batch's block.")
-        failed = _checked(summary, title, forge_test_runs.verify_batch(check)) or failed
+        verified = forge_test_runs.verify_batch(check)
+        failed = _checked(summary, title, verified) or failed
+        if verified.tests == 0:
+            break
         after = block
 
     return _end(script, where, [*summary, *elsewhere], failed)

@@ -999,7 +999,47 @@ def test_verify_script_that_ran_no_test_gives_the_contract_to_write_as_the_next_
     seen = _verify_run(tmp_path, "verify-script", [_SCRIPT_PATH, *_ON_THE_NODE], results={}, monkeypatch=monkeypatch)
 
     step = f"write: {_SCRIPT}_Deploy, a contract with a test, in script/verify/"
-    assert seen["verified"] == forge_test_runs.Verified(1, [step])
+    assert seen["verified"] == forge_test_runs.Verified(1, [step], 0)
+
+
+# A check run that ran no test, given forge's arguments after `--`, names them: they are what forge was given to match
+# beside the check's contract, which may well be there. It gives its caller no contract to write.
+def test_verify_script_that_ran_no_test_with_forge_arguments_names_them_and_no_contract_to_write(tmp_path, monkeypatch):
+    arguments = [_SCRIPT_PATH, *_ON_THE_NODE, "-v", "--", "USD", "--fuzz-seed", "3"]
+    said = _verify_run(tmp_path / "said", "verify-script", arguments, results={})
+
+    assert said["status"] == 1
+    lines = said["stderr"].splitlines()
+    error = lines.index(f"      forge ran no test of {_SCRIPT}_Deploy in script/verify/: nothing was checked")
+    assert lines[error - 1].startswith("ERROR "), said["stderr"]
+    assert lines[error + 1] == "      forge was given, after --: USD --fuzz-seed 3"
+    assert not any(line.strip().startswith("write: ") for line in lines), said["stderr"]
+
+    given = _verify_run(tmp_path / "given", "verify-script", arguments, results={}, monkeypatch=monkeypatch)
+
+    assert given["verified"] == forge_test_runs.Verified(1, [], 0)
+
+
+# A check's run says how many tests forge ran, every suite's counted, whether forge passed or failed: its caller tells
+# a check that ran none, which checked nothing, from one that ran and failed.
+@pytest.mark.parametrize("status, reason", [(0, None), (1, _AN_ASSERTION)], ids=["passed", "failed"])
+def test_a_check_run_says_how_many_tests_ran(tmp_path, monkeypatch, status, reason):
+    results = _results(
+        **{
+            f"script/verify/emptying/Silver.t.sol:{_SCRIPT}_Deploy": {"test_a()": None, "test_b()": reason},
+            "script/verify/emptying/Gold.t.sol:Another": {"test_c()": None},
+        }
+    )
+    seen = _verify_run(
+        tmp_path,
+        "verify-script",
+        [_SCRIPT_PATH, *_ON_THE_NODE],
+        results=results,
+        status=status,
+        monkeypatch=monkeypatch,
+    )
+
+    assert seen["verified"] == forge_test_runs.Verified(status, [], 3)
 
 
 @pytest.mark.parametrize(
@@ -1352,10 +1392,10 @@ def test_verify_gives_its_caller_the_step_that_acts_on_each_check_not_as_approve
         verified[case] = run["verified"]
 
     assert verified == {
-        "none": forge_test_runs.Verified(0, [f"approve, once reviewed: mv {received} {approved}"], waiting=True),
-        "other": forge_test_runs.Verified(1, [f"review: git difftool --no-index --no-prompt {received} {approved}"]),
-        "refused": forge_test_runs.Verified(1, [f"fix: {approved}"]),
-        "same": forge_test_runs.Verified(0, []),
+        "none": forge_test_runs.Verified(0, [f"approve, once reviewed: mv {received} {approved}"], 1, waiting=True),
+        "other": forge_test_runs.Verified(1, [f"review: git difftool --no-index --no-prompt {received} {approved}"], 1),
+        "refused": forge_test_runs.Verified(1, [f"fix: {approved}"], 1),
+        "same": forge_test_runs.Verified(0, [], 1),
     }
 
 

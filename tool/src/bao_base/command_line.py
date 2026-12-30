@@ -3,8 +3,9 @@
 A script is named by its path, which ends `.s.sol`: the file's name without it names the contract the file holds, as
 forge's records and the script's batch files name it. Each command takes `--salt`, `--network` and `--local` alike;
 run-batch and verify-batch, whose file names its salt, take `--salt` as a check of it. A command that runs forge takes
-`-v`, `-vv` and so on as forge's verbosity, and forge's other arguments after `--`. Any other argument is refused before
-anything runs, as argparse refuses one.
+`-v`, `-vv` and so on as forge's verbosity. What follows `--` is split off before the rest is read: verify-script and
+verify-batch take forge's other arguments there, run-script and run-and-verify the script's (`run_script`). Any other
+argument is refused before anything runs, as argparse refuses one.
 """
 
 from __future__ import annotations
@@ -34,10 +35,10 @@ def script_name(path: Path) -> str:
     return path.name.removesuffix(SCRIPT_SUFFIX)
 
 
-def split_forge_arguments(argv: Sequence[str]) -> tuple[list[str], list[str]]:
-    """`argv` before its first `--`, and forge's own arguments after it. Split before argparse reads `argv`: argparse's
-    own reading of what follows `--` depends on where it stands, and would take a command's flag after the script for
-    forge's."""
+def split_at_double_dash(argv: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`argv` before its first `--`, and what follows it. Split before argparse reads `argv`: argparse's own reading of
+    what follows `--` depends on where it stands, and would take a command's flag after the script for one of
+    those."""
     arguments = list(argv)
     if "--" not in arguments:
         return arguments, []

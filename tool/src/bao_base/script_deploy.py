@@ -6,11 +6,15 @@ forge writes a local run's record and a record of a run on the network the node 
 every record is read, not only the newest. A script forge holds no record of, neither a broadcast nor a dry run, sends
 nothing: its deploy is the newest save of its batches in the node's batch folder, at the block stamped with their
 createdAt, the head the script built them at (`batch_execution.block_at`).
+
+A script run again builds its batches again. Where the script's newest save makes the same calls and the node has not
+executed it, the save stands for them (`saved_already`), and run-script saves none again.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +36,62 @@ class Deployed:
     saved: list[Path]
 
 
+def _saves(script: str, batches: Path) -> dict[Path, datetime]:
+    """Each batch file of `script` in the folder `batches`, with the time the run that saved it started."""
+    # a file whose name gives its script gives its time too: both are read from the one name
+    return {
+        file: started
+        for file in batches.glob("*.json")
+        if batch_execution.script_of(file) == script and (started := batch_execution.saved_at(file)) is not None
+    }
+
+
+def _newest_save(times: Mapping[Path, datetime]) -> tuple[datetime, list[Path]]:
+    """The newest save among `times`, a script's batch files each with the time its run started, one at least: that
+    time, and the save's files in the order saved."""
+    run = max(times.values())
+    return run, sorted((file for file, time in times.items() if time == run), key=lambda file: file.stat().st_mtime_ns)
+
+
+def _built_at(script: str, run: datetime, saved: Sequence[Path], node: str) -> int:
+    """The block of `node` at which `script` built the batches `saved`, its save of the time `run`: the block stamped
+    with their createdAt, the head the script built them at. A save whose batches differ in that time, or whose time no
+    block is stamped with, raises a Failure."""
+    built = {file: json.loads(file.read_text())["createdAt"] // 1000 for file in saved}
+    if len(set(built.values())) > 1:
+        listed = ", ".join(f"{file} at {time}" for file, time in built.items())
+        raise log.Failure(
+            f"the batches {script} saved at {run:%Y-%m-%dT%H:%M:%SZ} were built at different times: {listed}"
+        )
+    time = built[saved[0]]
+    block = batch_execution.block_at(node, time)
+    if block is None:
+        raise log.Failure(f"no block of {node} is stamped {time}, the time {saved[0]} was built at (its createdAt)")
+    return block
+
+
+def saved_already(script: str, built: Sequence[Path], batches: Path, node: str, local: bool) -> list[Path]:
+    """The batch files of `script`'s newest save in the folder `batches`, in the order saved, where they stand for
+    `built`, the batch files a run of the script has just written, in the order written: the save holds as many, each
+    makes the calls of the one in its place, and `node`, the local node when `local`, holds no execution of any of them
+    after the block they were built at (`batch_execution.first_execution`). None otherwise: the folder holds no save of
+    the script; or its newest save differs from `built`; or the node has executed one of its batches, so that `built`
+    are batches to execute anew. The node is asked only about a save that makes the calls of `built`."""
+    times = _saves(script, batches)
+    if not times:
+        return []
+    run, saved = _newest_save(times)
+    made = [batch_execution.batch_calls(json.loads(file.read_text())) for file in saved]
+    makes = [batch_execution.batch_calls(json.loads(file.read_text())) for file in built]
+    if made != makes:
+        return []
+    block = _built_at(script, run, saved, node)
+    for file in saved:
+        if batch_execution.first_execution(file, block, node, local)[0] is not None:
+            return []
+    return saved
+
+
 def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, str]:
     """The deploy of `script` that the node holds, the local node or `network`'s, and how that is known, a sentence. It
     is the newest of forge's records of the script's broadcasts whose every transaction the node holds a receipt of,
@@ -48,30 +108,16 @@ def deployed(script: str, network: str, local: bool) -> tuple[Deployed | None, s
     folder = Path(forge_config(Path.cwd())["broadcast"]) / f"{script}.s.sol"
     batches = (Path("deployments") / "local" / network if local else Path("deployments") / network) / "batch"
     pending = batches.with_name("batch.pending")
-    # a file whose name gives its script gives its time too: both are read from the one name
-    times = {
-        file: started
-        for file in batches.glob("*.json")
-        if batch_execution.script_of(file) == script and (started := batch_execution.saved_at(file)) is not None
-    }
+    times = _saves(script, batches)
     if next(folder.rglob("*.json"), None) is None:
         unrecorded = f"forge holds no record of the script in {folder}, a broadcast or a dry run"
         if not times:
             return None, f"{unrecorded}, and {batches} holds no batch it saved"
-        run = max(times.values())
-        saved = sorted((file for file, time in times.items() if time == run), key=lambda file: file.stat().st_mtime_ns)
-        built = {file: json.loads(file.read_text())["createdAt"] // 1000 for file in saved}
-        at = f"{run:%Y-%m-%dT%H:%M:%SZ}"
-        if len(set(built.values())) > 1:
-            listed = ", ".join(f"{file} at {time}" for file, time in built.items())
-            raise log.Failure(f"the batches {script} saved at {at} were built at different times: {listed}")
-        time = built[saved[0]]
-        block = batch_execution.block_at(node, time)
-        if block is None:
-            raise log.Failure(f"no block of {node} is stamped {time}, the time {saved[0]} was built at (its createdAt)")
+        run, saved = _newest_save(times)
+        block = _built_at(script, run, saved, node)
         return Deployed(None, [], block, saved), (
-            f"{unrecorded}, so it sends nothing: its deploy is its newest save of batches in {batches}, at {at}, built "
-            f"at block {block}, the block stamped with their createdAt"
+            f"{unrecorded}, so it sends nothing: its deploy is its newest save of batches in {batches}, at "
+            f"{run:%Y-%m-%dT%H:%M:%SZ}, built at block {block}, the block stamped with their createdAt"
         )
     records = sorted(
         (path for path in folder.glob("*/*.json") if not path.name.endswith("-latest.json")),

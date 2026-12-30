@@ -218,11 +218,13 @@ ETHER_FIELDS = "from, to, amount in wei"
 @dataclass(frozen=True)
 class Verified:
     """What a check's run ends with: its exit status; the step that acts on each failure that has one, or on a received
-    file that waits for approval, a line each, in the order found, as printed beside it; and whether a received file
-    waits for approval, which on the local node is no failure."""
+    file that waits for approval, a line each, in the order found, as printed beside it; how many tests forge ran, a run
+    of none having checked nothing; and whether a received file waits for approval, which on the local node is no
+    failure."""
 
     status: int
     next_steps: list[str]
+    tests: int
     waiting: bool = False
 
 
@@ -472,16 +474,20 @@ def _verify(
     environ: Mapping[str, str],
     folder: Path,
     state_files: Sequence[Path],
+    verbosity: int,
     arguments: Sequence[str],
     execution: Mapping[str, tuple[Path, str]],
     local: bool,
 ) -> Verified:
     """Run the check contract `contract`, wherever script/verify/ holds it, with `environ` naming what it reads and its
-    files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. Then approve
+    files in `folder`: the listing written from `state_files`, its readings in checks/, forge's results. forge is given
+    `-v` `verbosity` times, then `arguments`, the command line's after `--`, in their order. Then approve
     each check folder forge wrote, its changes and the lines of `execution` (each kind's section word to its file, as
     forge leaves it, and what its fields hold), on the local node when `local`. The run's exit status, a failure when no
-    test ran or a check folder is not as approved, with the step that acts on each: the contract to write, or the
-    approval's (`_approve`), which also says whether a received file waits for approval."""
+    test ran or a check folder is not as approved, with how many tests ran and the step that acts on each failure: the
+    approval's (`_approve`), which also says whether a received file waits for approval; or, for a run of no test given
+    no `arguments`, the contract to write. A run of no test given `arguments` names them, and gives no step: they are
+    what forge was given to match beside the contract."""
     folder.mkdir(parents=True, exist_ok=True)
     listing = folder / "listing.tsv"
     states = [json.loads(file.read_text()) for file in state_files]
@@ -493,18 +499,27 @@ def _verify(
     LOGGER.info(f"readings:   {checks}")
     environ = {**environ, "FOUNDRY_TEST": str(CHECKS), LISTING_VARIABLE: str(listing), FOLDER_VARIABLE: str(checks)}
     results = folder / "results.json"
-    forge = command("verify", environ, [*arguments, "--match-contract", f"^{contract}$"], results=str(results))
+    given = [*command_line.verbosity_flag(verbosity), *arguments, "--match-contract", f"^{contract}$"]
+    forge = command("verify", environ, given, results=str(results))
     log.show_version("forge")
     status = _with_a_rerun(forge, results, lambda call: _plain(call, environ))
     _sort_readings(checks)
     named = deployment_snap.state_names(states)
-    approval = _approve(contract, folder, results, execution, named, local) if checks.is_dir() else Verified(0, [])
+    tests = _tests_ran(results)
+    if checks.is_dir():
+        approval = _approve(contract, folder, results, execution, named, local)
+    else:
+        approval = Verified(0, [], tests)
     if status != 0:
-        return Verified(status, approval.next_steps)
-    if _tests_ran(results) == 0:
+        return Verified(status, approval.next_steps, tests)
+    if tests == 0:
+        nothing = f"forge ran no test of {contract} in {CHECKS}/: nothing was checked"
+        if arguments:
+            LOGGER.error(f"{nothing}\nforge was given, after --: {shlex.join(arguments)}")
+            return Verified(1, [], tests)
         step = f"write: {contract}, a contract with a test, in {CHECKS}/"
-        LOGGER.error(f"forge ran no test of {contract} in {CHECKS}/: nothing was checked\n{step}")
-        return Verified(1, [step])
+        LOGGER.error(f"{nothing}\n{step}")
+        return Verified(1, [step], tests)
     return approval
 
 
@@ -531,12 +546,13 @@ def _approve(
     approved is reported with the unified diff of the two, then each rule that takes no change for want of escaping, at
     its line. A failure when a folder is not as approved or an approved
     file has a problem, with the step that acts on each, printed beside it: the move that approves the received file,
-    the diff tool's review of the two, or the approved file to fix; and whether a received file waits for approval."""
+    the diff tool's review of the two, or the approved file to fix; how many tests `results` holds; and whether a
+    received file waits for approval."""
     ran = json.loads(results.read_text()) if results.is_file() else {}
     suites = [key for key in ran if key.endswith(f":{contract}")]
     if not suites:
         LOGGER.error(f"forge's results name no source of {contract}: no approved file to compare with")
-        return Verified(1, [])
+        return Verified(1, [], _tests_ran(results))
     source = Path(suites[0].rsplit(":", 1)[0])
     kinds = {
         word: check_approval.Kind(fields, [line for line in file.read_text().splitlines() if line])
@@ -608,7 +624,7 @@ def _approve(
         else:
             LOGGER.info(f"approved:   {approved}")
         LOGGER.info(f"ruled:      {ruled}")
-    return Verified(status, steps, waiting)
+    return Verified(status, steps, _tests_ran(results), waiting)
 
 
 def verify_script(argv: Sequence[str]) -> Verified:
@@ -618,7 +634,7 @@ def verify_script(argv: Sequence[str]) -> Verified:
     transactions (`script_deploy.deployed`). forge is given `-v` counted, then the arguments after `--`, in their order.
     A node that holds no deploy of the script raises a Failure. The run's exit status, with the step that acts on each
     failure (`_verify`)."""
-    own, forge = command_line.split_forge_arguments(argv)
+    own, forge = command_line.split_at_double_dash(argv)
     parser = argparse.ArgumentParser(prog="verify-script", allow_abbrev=False)
     parser.add_argument("script", type=command_line.script_path)
     command_line.add_node_options(parser, salt_required=True)
@@ -657,8 +673,7 @@ def verify_script(argv: Sequence[str]) -> Verified:
         LOGGER.info(f"batch file: {found.saved[-1]}")
     else:
         LOGGER.info("batch file: none: the deploy's run saved none")
-    forge_arguments = [*command_line.verbosity_flag(given.verbosity), *forge]
-    return _verify(contract, environ, folder, state_files, forge_arguments, {}, given.local)
+    return _verify(contract, environ, folder, state_files, given.verbosity, forge, {}, given.local)
 
 
 def verify_batch(argv: Sequence[str]) -> Verified:
@@ -668,7 +683,7 @@ def verify_batch(argv: Sequence[str]) -> Verified:
     (`batch_execution.first_execution`). The salt is the one the file names, which `--salt` must be. forge is given `-v`
     counted, then the arguments after `--`, in their order. A file, a node or a block that holds no such batch raises a
     Failure. The run's exit status, with the step that acts on each failure (`_verify`)."""
-    own, forge = command_line.split_forge_arguments(argv)
+    own, forge = command_line.split_at_double_dash(argv)
     parser = argparse.ArgumentParser(prog="verify-batch", allow_abbrev=False)
     parser.add_argument("file", type=Path)
     command_line.add_node_options(parser, salt_required=False)
@@ -755,8 +770,7 @@ def verify_batch(argv: Sequence[str]) -> Verified:
         "roles": (role_updates, batch_execution.ROLE_UPDATE_FIELDS),
         "ether": (ether, ETHER_FIELDS),
     }
-    forge_arguments = [*command_line.verbosity_flag(given.verbosity), *forge]
-    return _verify(contract, environ, folder, state_files, forge_arguments, execution, given.local)
+    return _verify(contract, environ, folder, state_files, given.verbosity, forge, execution, given.local)
 
 
 @log.entry_point

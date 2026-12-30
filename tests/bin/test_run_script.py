@@ -72,6 +72,17 @@ def test_forge_is_given_the_verbosity_the_run_is_given():
     assert not any(argument.startswith("-v") for argument in run_script.forge_command(_invocation()))
 
 
+def test_words_after_double_dash_are_the_scripts_arguments_with_the_salt():
+    # A script that takes arguments declares run(string,string[]): the salt prefix, then the words as forge reads a
+    # list of strings, each in double quotes, where a word keeps its space or its comma. Nothing else follows the
+    # signature.
+    command = run_script.forge_command(_invocation(arguments=("USD", "B TC", "a,b")))
+    assert command.count("--sig") == 1, command
+    signature = _pair_index(command, "--sig", "run(string,string[])")
+    assert signature != -1, command
+    assert command[signature + 2 : signature + 5] == ["harbor_v1", '["USD","B TC","a,b"]', "--rpc-url"], command
+
+
 def test_a_passthrough_replaces_the_default_entry_point():
     # A script on a signature of its own is run this way. Adding the default as well would hand forge two --sig
     # flags, leaving it to run whichever it saw last.
@@ -374,12 +385,45 @@ def test_an_unknown_option_is_refused_rather_than_forwarded_to_forge(a_script, c
 
 
 def test_everything_after_the_separator_is_left_for_forge(a_script):
-    # Including things that look like the runner's own flags: past `--` they are forge's.
+    # Where the first word past `--` starts with `-`, every word there is forge's, and none the script's: including
+    # things that look like the runner's own flags.
     invocation = run_script.parse_arguments(
         [THING, "--salt", "s", "--network", "mainnet", "--", "--sig", "run()", "--local", "-vv"]
     )
     assert invocation.passthrough == ("--sig", "run()", "--local", "-vv")
+    assert invocation.arguments == ()
     assert (invocation.local, invocation.verbosity) == (False, 0)
+
+
+def test_words_after_the_separator_that_start_with_no_dash_are_the_scripts(a_script):
+    # They are the script's arguments, in their order, and forge is handed none of them as its own.
+    invocation = run_script.parse_arguments([THING, "--salt", "s", "--network", "mainnet", "--", "USD", "BTC"])
+    assert (invocation.arguments, invocation.passthrough) == (("USD", "BTC"), ())
+
+
+@pytest.mark.parametrize(
+    "words, refusal",
+    [
+        (
+            ["USD", "--slow"],
+            "run-script: error: after --, --slow follows a script's argument: the words there are the script's "
+            "arguments, or, where the first starts with -, forge's",
+        ),
+        (
+            ['U"SD'],
+            "run-script: error: after --, the script's argument U\"SD holds a double quote, which forge's list of "
+            "strings cannot hold",
+        ),
+    ],
+    ids=["a-flag-after-an-argument", "a-double-quote"],
+)
+def test_a_flag_after_a_scripts_argument_and_a_word_with_a_double_quote_are_refused(a_script, capsys, words, refusal):
+    # Before anything runs: a flag among a script's arguments would reach the script as one of them, and forge reads a
+    # double quote as the end of the word.
+    with pytest.raises(SystemExit) as raised:
+        run_script.parse_arguments([THING, "--salt", "s", "--network", "mainnet", "--", *words])
+    assert raised.value.code == 2
+    assert refusal in capsys.readouterr().err.splitlines()
 
 
 def test_the_runner_s_own_flags_are_read_wherever_they_appear(a_script):
@@ -412,7 +456,8 @@ class _Forge:
     with `--value` is a transfer, any other the operator grant: each can be refused on its own. The forge call
     optionally writes the `.pending` file, as the real one does through the Solidity script, so a test can drive
     promote-and-discard through `main` rather than around it, and saves a batch file for each of `batches`, in that
-    order, as the script's flushes would. `forge config --json` answers the broadcast folder `broadcast_folder`, and
+    order, as the script's flushes would, each making one call, whose data is the batch's name in hex.
+    `forge config --json` answers the broadcast folder `broadcast_folder`, and
     `forge --version` answers as forge 1.10.1 does. With
     `recorded`, the script's run writes forge's record of the transactions it sent, of the receipts it holds of them,
     `receipts` (each one's status by hash, none for a hash it lacks; by default each mined, `0x1`), and of the libraries
@@ -487,7 +532,8 @@ class _Forge:
         for order, suffix in enumerate(self.batches):
             folder.mkdir(parents=True, exist_ok=True)
             batch = folder / f"{name}_{suffix}.json"
-            batch.write_text("{}")
+            call = {"to": NODE_FACTORY_OWNER, "value": "0", "data": "0x" + suffix.encode().hex()}
+            batch.write_text(json.dumps({"transactions": [call]}))
             # saved one second apart, in this order
             os.utime(batch, ns=(order * 10**9, (1_000_000_000 + order) * 10**9))
         if self.recorded is not None:
@@ -1024,6 +1070,10 @@ def _next_steps(printed):
     return _record(printed, "Next")
 
 
+# An earlier run's batch file: it makes no call, so it stands for no batch a run here saves.
+_EARLIER_BATCH = json.dumps({"transactions": []})
+
+
 def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_saved(
     project, tmp_path, monkeypatch, logged
 ):
@@ -1032,8 +1082,8 @@ def test_a_local_run_ends_with_a_run_batch_command_for_each_batch_in_the_order_s
     # with the run's salt, for the run's network on the node.
     folder = tmp_path / "deployments" / "local" / "mainnet" / "batch"
     folder.mkdir(parents=True)
-    (folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json").write_text("{}")
-    (folder / "Pause_AllStabilityPools_2026-01-01T00:00:00Z_harbor_multisig.json").write_text("{}")
+    (folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json").write_text(_EARLIER_BATCH)
+    (folder / "Pause_AllStabilityPools_2026-01-01T00:00:00Z_harbor_multisig.json").write_text(_EARLIER_BATCH)
     project.batches = ("seed@harbor_multisig", "configure@harbor_multisig")
     _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
 
@@ -1068,10 +1118,10 @@ def test_a_run_on_a_network_ends_naming_each_batch_for_the_safe_app(project, mon
 
 def test_main_returns_the_batch_files_the_run_saved_in_order(project, tmp_path):
     # By their path from here, as the run names them: what a command that executes the batches next is handed. An
-    # earlier run's batch of the same script is not among them.
+    # earlier run's batch of the same script, which makes other calls, is not among them.
     folder = tmp_path / "deployments" / "local" / "mainnet" / "batch"
     folder.mkdir(parents=True)
-    (folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json").write_text("{}")
+    (folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json").write_text(_EARLIER_BATCH)
     project.batches = ("seed@harbor_multisig", "configure@harbor_multisig")
 
     saved = _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
@@ -1080,6 +1130,37 @@ def test_main_returns_the_batch_files_the_run_saved_in_order(project, tmp_path):
     assert saved == [
         pathlib.Path(f"deployments/local/mainnet/batch/Deploy_Thing_mainnet_{timestamp}_{batch}@harbor_multisig.json")
         for batch in ("seed", "configure")
+    ]
+
+
+# A run whose batches the script's newest save stands for, the node not having executed it, saves none again: it asks
+# of the batches it built, in the order built, in the node's batch folder; removes them; returns none; and names the
+# save's files.
+def test_a_run_whose_batches_the_node_holds_unexecuted_saves_none_again(project, tmp_path, monkeypatch, logged):
+    pending, folder = (tmp_path / "deployments" / "local" / "mainnet" / name for name in ("batch.pending", "batch"))
+    folder.mkdir(parents=True)
+    held = folder / "Deploy_Thing_mainnet_2026-01-01T00:00:00Z_harbor_multisig.json"
+    held.write_text(_EARLIER_BATCH)
+    asked = []
+
+    def saved_already(script, built, batches, node, local):
+        asked.append((script, [file.name for file in built], batches, node, local))
+        return [held]
+
+    monkeypatch.setattr(run_script.script_deploy, "saved_already", saved_already)
+    project.batches = ("seed@harbor_multisig", "configure@harbor_multisig")
+
+    saved = _invoke("--salt", "harbor_v1", "--network", "mainnet", "--local", "--broadcast")
+
+    timestamp = project.forge_environment["SAFE_BATCH_TIMESTAMP"]
+    built = [f"Deploy_Thing_mainnet_{timestamp}_{batch}@harbor_multisig.json" for batch in ("seed", "configure")]
+    assert asked == [("Deploy_Thing_mainnet", built, folder, "local", True)]
+    assert saved == []
+    assert not pending.exists()
+    assert [file.name for file in folder.iterdir()] == [held.name]
+    assert _record(logged.readouterr().err, "Batches:    none saved") == [
+        "Batches:    none saved: the script's newest save makes the same calls, and local has not executed it:",
+        f"  deployments/local/mainnet/batch/{held.name}",
     ]
 
 
