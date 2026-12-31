@@ -35,8 +35,10 @@ A caller refuses a contract it could read, or calls one through functions it lac
 ## The fix
 
 - Answer `interfaceId == type(I).interfaceId` in the concrete contract's `supportsInterface`. A new contract lists
-  there the id of each interface it inherits, `IERC165`'s included, and calls no `super`. A base gains no
-  `supportsInterface` and no new id.
+  there the id of each interface it inherits, `IERC165`'s included, and calls no `super`.
+- Where many similar contracts share a base that brings every interface they inherit, the base holds that list, once
+  for them all. One of them that inherits a further interface lists its whole set itself. No other base gains a
+  `supportsInterface` or a new id.
 - Answer no id the contract does not inherit.
 - Declare in `I` every function a caller calls through it, and let `I` inherit nothing.
 - Ask with a call to `supportsInterface` itself: `IERC165(target).supportsInterface(type(I).interfaceId)`.
