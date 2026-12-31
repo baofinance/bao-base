@@ -1132,6 +1132,86 @@ def test_a_gone_tag_is_not_replaced_where_two_derived_tags_share_its_time_and_co
     assert list(gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)})) == [old]
 
 
+def test_a_tag_named_by_its_commit_is_replaced_after_its_state_file_is_renamed(repo):
+    # Named by its state file and its commit alone, as the first deployment tags were. The state file is not in
+    # `deployments/`, and the record derives one tag on that commit, under the name of the file beside it. That tag
+    # keeps the commit, so it replaces the old name, which is not judged as the tag of a deployment that is gone.
+    recorded = replace(PAUSER, commit=head(repo))
+    (derived,) = derived_tags([recorded])
+    old = f"deploy/mainnet/before@{head(repo)[:10]}"
+    git(repo, "tag", old)
+
+    assert stale_tags(repo, [recorded]) == [old]
+    assert replaced_tags(repo, [recorded]) == {old: derived}
+    assert gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)}) == {}
+
+
+def test_a_tag_named_by_its_commit_is_replaced_by_the_tag_of_its_own_folder(repo):
+    # One commit's build is deployed on two chains, so the record derives a tag on it for each. The old name is of a
+    # state file in mainnet's folder, so mainnet's tag replaces it.
+    recorded = replace(PAUSER, commit=head(repo))
+    elsewhere = replace(recorded, chainId=8453, chain="base", stateFiles=["deployments/base/state.json"])
+    (derived,) = derived_tags([recorded])
+    old = f"deploy/mainnet/before@{head(repo)[:10]}"
+    git(repo, "tag", old)
+
+    assert len(derived_tags([recorded, elsewhere])) == 2
+    assert replaced_tags(repo, [recorded, elsewhere]) == {old: derived}
+
+
+def test_a_tag_named_by_its_commit_is_judged_as_gone_where_two_derived_tags_could_replace_it(repo):
+    # Two state files of its folder have a tag on the commit. Which of them the old name stands for cannot be told,
+    # so it is not replaced. Origin's main holds its commit, so the tool deletes it as the tag of a deployment that
+    # is gone.
+    recorded = replace(
+        PAUSER, commit=head(repo), stateFiles=["deployments/mainnet/state.json", "deployments/mainnet/second.json"]
+    )
+    old = f"deploy/mainnet/before@{head(repo)[:10]}"
+    git(repo, "tag", old)
+
+    assert replaced_tags(repo, [recorded]) == {}
+    assert gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)}) == {
+        old: Gone("its state file, deployments/mainnet/before.json, is not in deployments/", "", False)
+    }
+
+
+def test_a_tag_named_by_a_commit_its_folder_has_no_derived_tag_on_is_never_stale(repo):
+    # The record derives a tag on the commit for another chain alone, so nothing says the name is an earlier one of
+    # a tag the record derives. It is a person's, and is left alone.
+    elsewhere = replace(
+        PAUSER, commit=head(repo), chainId=8453, chain="base", stateFiles=["deployments/base/state.json"]
+    )
+    git(repo, "tag", f"deploy/mainnet/before@{head(repo)[:10]}")
+
+    assert stale_tags(repo, [elsewhere]) == []
+
+
+def test_a_tag_named_by_another_commit_than_the_one_it_is_on_is_not_replaced(repo):
+    # The record derives a tag on the commit the name gives, and one on the commit the tag is on. The two disagree,
+    # so neither is the tag's replacement.
+    named = head(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "another commit")
+    recorded = [
+        replace(PAUSER, commit=named),
+        replace(PAUSER, address="0x" + "bb" * 20, commit=head(repo), deployTimestamp="2026-04-01T00:00:00Z"),
+    ]
+    git(repo, "tag", f"deploy/mainnet/before@{named[:10]}")
+
+    assert len(derived_tags(recorded)) == 2
+    assert replaced_tags(repo, recorded) == {}
+
+
+def test_a_tag_named_by_its_commit_with_a_persons_words_is_the_persons_to_delete(repo):
+    # Annotated, with words the tool did not write: they would go with the tag, so the tool keeps it and says why.
+    recorded = replace(PAUSER, commit=head(repo))
+    old = f"deploy/mainnet/before@{head(repo)[:10]}"
+    git(repo, "tag", "-a", old, "-m", "my own notes")
+
+    assert replaced_tags(repo, [recorded]) == {}
+    judged = gone_tags(repo, [recorded], {}, {"refs/heads/main": head(repo)})[old]
+    assert "a message the tool did not write" in judged.kept and judged.yours, judged
+
+
 def test_a_gone_tag_waits_for_a_commit_this_clone_has_not_fetched(repo):
     # The tag is on a commit origin's main does not reach, and origin lists a branch at a commit this clone has
     # not fetched: that branch may reach it, so the tool keeps the tag, as its own.

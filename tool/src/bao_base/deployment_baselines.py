@@ -278,6 +278,13 @@ _TOOL_NAME = re.compile(
     r"(?P<when>@\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z(?:@[0-9a-f]{10})?)"
 )
 
+# The form of a deployment tag named by its commit: the state file's `_tag_prefix`, `@`, and the commit's first 10
+# characters. The tool gives no tag such a name, and takes one as an earlier name only of a tag the record derives on
+# that commit. `path` is as in `_TOOL_NAME`, and `folder` is its part up to the state file's own name.
+_COMMIT_NAME = re.compile(
+    rf"{re.escape(DEPLOY_TAGS)}(?P<path>(?P<folder>(?:[^@]+/)?)[^@/]+)(?P<commit>@[0-9a-f]{{10}})"
+)
+
 
 def _the_tools_own(repo_root: Path, tag: Tag) -> bool:
     """Whether the copy `tag` holds nothing the record cannot make again: it is lightweight, or annotated with the
@@ -386,17 +393,29 @@ def _prefix_of(name: str, prefixes: Iterable[str]) -> str | None:
     return next((prefix for prefix in prefixes if name.startswith(f"{prefix}@")), None)
 
 
+def _commit_place(prefix: str, commit: str) -> str:
+    """What a tag named by `commit` (`_COMMIT_NAME`) shares with the tag under `prefix` on that commit, when their
+    state files are in one folder: the folder and the commit."""
+    return f"{prefix.rpartition('/')[0]}/@{commit[:10]}"
+
+
 def _gone_names(repo_root: Path, names: Iterable[str], record: list[Baseline]) -> dict[str, str]:
-    """Those of `names` that are named as the tool names a tag (`_TOOL_NAME`) and that the record does not derive:
-    the tag of a deploy the record does not hold. Each to what is true of its state file, as a sentence without its
-    full stop: `deployments/` does not hold it; or the record holds no contract of it; or the record holds
-    contracts of it, and derives no tag of this name. `deprecated/` is not read: a file kept there is gone from
-    `deployments/` like one deleted."""
+    """Those of `names` that the record does not derive and that are named as the tool names a tag (`_TOOL_NAME`):
+    the tag of a deploy the record does not hold. And those named by a commit (`_COMMIT_NAME`), under a state file
+    the record holds no contract of, where the record derives a tag on that commit for a state file of the same
+    folder. With no such tag, one named by a commit is a person's.
+
+    Each to what is true of its state file, as a sentence without its full stop: `deployments/` does not hold it; or
+    the record holds no contract of it; or the record holds contracts of it, and derives no tag of this name.
+    `deprecated/` is not read: a file kept there is gone from `deployments/` like one deleted."""
     prefixes = {_tag_prefix(state_file) for baseline in record for state_file in baseline.stateFiles}
     derived = derived_tags(record)
+    on_commits = {_commit_place(_prefix_of(tag, prefixes) or "", built[0].commit) for tag, built in derived.items()}
     gone: dict[str, str] = {}
     for name in names:
         named = _TOOL_NAME.fullmatch(name)
+        if named is None and _place(name, prefixes) in on_commits:
+            named = _COMMIT_NAME.fullmatch(name)
         if named is None or name in derived:
             continue
         state_file = f"deployments/{named['path']}.json"
@@ -411,7 +430,8 @@ def _gone_names(repo_root: Path, names: Iterable[str], record: list[Baseline]) -
 
 def _stale_names(repo_root: Path, names: Iterable[str], record: list[Baseline]) -> list[str]:
     """Those of `names` that are a deployment's and the record does not derive: under the prefix of a state file
-    the record holds contracts for, but not a name it derives; or named as the tool names a tag (`_gone_names`)."""
+    the record holds contracts for, but not a name it derives; or named as the tool names a tag, or by a commit the
+    record derives a tag on (`_gone_names`)."""
     names = list(names)
     prefixes = {_tag_prefix(state_file) for baseline in record for state_file in baseline.stateFiles}
     derived = derived_tags(record)
@@ -423,8 +443,8 @@ def stale_tags(repo_root: Path, baselines: Iterable[Baseline]) -> list[str]:
     """The deployment tags held here that the record does not derive (`_stale_names`).
 
     A tag's name moves when the record gains an earlier contract under it, when its state file is renamed, and
-    every tag named by the commit alone, as they once were, matches none. Each is an old name of the tag the
-    record derives on its commit (`_replacing`). Those the tool replaces (`replaced_tags`) it deletes.
+    every tag named by the commit alone (`_COMMIT_NAME`) matches none. Each is an old name of the tag the record
+    derives on its commit (`_replacing`). Those the tool replaces (`replaced_tags`) it deletes.
 
     A tag named as the tool names one, which the record derives no tag in place of, is the tag of a deploy the
     record does not hold: its state file is gone, or names its contracts no more. The tool deletes it where that
@@ -443,23 +463,33 @@ def _replacing(record: list[Baseline], prefixes: set[str]) -> dict[tuple[str | N
     file's tag on its commit: keyed by the prefix.
 
     A name of a state file that is gone is an old name of a deploy whose contracts another state file names, as
-    after the file is renamed: the tag on its commit that ends as it does, with the deploy's time. Keyed by that
-    ending. Where the record derives several such tags, as when two state files name the contracts, none is keyed:
-    which of them the name stands for cannot be told."""
+    after the file is renamed. With the deploy's time, it is an old name of the tag on its commit that ends as it
+    does: keyed by that ending. Named by its commit, it is an old name of the tag on that commit for a state file of
+    the same folder: keyed by the folder and the commit (`_commit_place`). Where the record derives several such
+    tags, as when two state files name the contracts, none is keyed: which of them the name stands for cannot be
+    told."""
     under: dict[tuple[str | None, str], str] = {}
-    ending: dict[tuple[str | None, str], list[str]] = {}
+    shared: dict[tuple[str | None, str], list[str]] = {}
     for tag, built in derived_tags(record).items():
-        prefix = _prefix_of(tag, prefixes)
-        under[(prefix, built[0].commit)] = tag
-        ending.setdefault((tag.removeprefix(prefix or ""), built[0].commit), []).append(tag)
-    return {**under, **{place: tags[0] for place, tags in ending.items() if len(tags) == 1}}
+        prefix = _prefix_of(tag, prefixes) or ""
+        commit = built[0].commit
+        under[(prefix, commit)] = tag
+        for place in (tag.removeprefix(prefix), _commit_place(prefix, commit)):
+            shared.setdefault((place, commit), []).append(tag)
+    return {**under, **{place: tags[0] for place, tags in shared.items() if len(tags) == 1}}
 
 
 def _place(name: str, prefixes: set[str]) -> str | None:
     """Where `_replacing` keys the stale name `name`: the prefix of its state file, where the record holds contracts
-    for it; else its ending, as the tool names a tag (`_TOOL_NAME`); else None, which no key holds."""
-    named = _TOOL_NAME.fullmatch(name)
-    return _prefix_of(name, prefixes) or (named["when"] if named else None)
+    for it; else its ending, as the tool names a tag (`_TOOL_NAME`); else its folder and commit, where it is named by
+    a commit (`_COMMIT_NAME`); else None, which no key holds."""
+    if (prefix := _prefix_of(name, prefixes)) is not None:
+        return prefix
+    if (named := _TOOL_NAME.fullmatch(name)) is not None:
+        return named["when"]
+    if (named := _COMMIT_NAME.fullmatch(name)) is not None:
+        return f"{DEPLOY_TAGS}{named['folder']}{named['commit']}"
+    return None
 
 
 def replaced_tags(repo_root: Path, baselines: Iterable[Baseline], tags: dict[str, Tag] | None = None) -> dict[str, str]:

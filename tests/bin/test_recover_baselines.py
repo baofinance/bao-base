@@ -4845,6 +4845,23 @@ def test_push_deletes_a_renamed_tag_on_origin(tmp_path, monkeypatch):
     assert deployment_tag() not in tags_in(repo)
 
 
+def test_a_tag_named_by_commit_under_an_earlier_file_name_is_replaced_here_and_on_origin(tmp_path, monkeypatch):
+    # A lightweight tag, published, named by its commit and by a state file since renamed. `--write` makes the tag
+    # the record derives on that commit and deletes the old name here, and `--push` does the same on origin.
+    repo, deployed_a, head = a_repository_recording(tmp_path, '{"schemaVersion": 1, "baselines": {}}\n')
+    origin = repo.parent / "origin.git"
+    old = f"deploy/mainnet/before@{head[:10]}"
+    for arguments in (["tag", old, head], ["push", "-q", "origin", f"refs/tags/{old}"]):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+    driven(recover, monkeypatch, repo, deployed_a)
+
+    assert recorded_and_committed(recover, repo) == 0
+    assert set(tags_in(repo)) == {deployment_tag()} and set(tags_in(origin)) == {old}
+
+    assert recover.publish(repo) == 0
+    assert tags_in(origin) == tags_in(repo)
+
+
 def test_push_deletes_on_origin_only_the_copy_it_looked_at(tmp_path, monkeypatch, printed):
     # Between this push's look at origin and its push, another clone put a copy of its own under the old name
     # there. The deletion is leased on the copy looked at, so it fails, and the whole push with it: the other

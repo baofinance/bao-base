@@ -131,6 +131,11 @@ files that name its address. The tool reads nothing under `deprecated/`, and no 
   the new tag's label the old one's words and removes the old label. On the default branch it makes the new tag and
   deletes the old one, and `verify-audit --push` sends the new tag and deletes the old one on origin in one push, so
   origin holds the commit throughout.
+- **A tag named by its commit is an earlier name of the deploy's tag.** Its name is `deploy/<chain>/<file>@<commit>`,
+  with the commit's first 10 characters. Where the record holds no contract of its state file, as after the file is
+  renamed, the record's tag on that commit for a state file of the same folder replaces it, in the way of a renamed
+  file's tag above. Where the record derives several there, which one it stands for cannot be told, so it is judged
+  as the tag of a deploy the record does not hold. Where it derives none, the tag is a person's.
 - **Where a second state file names a recorded contract, each file has its tag on the commit.** The new tag needs
   a label a person writes.
 - **A tag of a deploy the record does not hold is deleted.** It is named as the tool names one
@@ -141,8 +146,8 @@ files that name its address. The tool reads nothing under `deprecated/`, and no 
   it only where that loses nothing: every copy is the tool's own, lightweight or annotated with the tool's last
   line, and origin holds its commit by a branch or by a tag that stays. Any other is kept and listed, with the
   reason and the commands that delete it, and the run fails. A tag under any other name is a person's: the tool
-  deletes it only as an earlier name of a tag the record derives, and leaves it alone under a state file the
-  record holds no contract of.
+  deletes it only as an earlier name of a tag the record derives, and otherwise leaves it alone under a state file
+  the record holds no contract of.
 
 ### A contract several deployments use
 
