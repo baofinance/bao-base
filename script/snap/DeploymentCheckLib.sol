@@ -39,6 +39,15 @@ library DeploymentCheckLib {
         string folder;
     }
 
+    /// What a check has read of its two points: the listing, the proxies under the prefix at each, and every address
+    /// their views are read at. Held in memory as one, as `checkAt` is otherwise too deep for the stack with `via_ir`.
+    struct Points {
+        DeploymentSnapLib.Listing parsed;
+        DeploymentSnapLib.Target[] atReference;
+        DeploymentSnapLib.Target[] atChecked;
+        address[] known;
+    }
+
     /// What verify-script and verify-batch name in the environment: the listing's path, and the folder the checks
     /// write their files to, each in a folder of its own in it. A check reads them through virtual functions of its
     /// own.
@@ -61,16 +70,23 @@ library DeploymentCheckLib {
         Execution memory execution,
         function(uint256) select
     ) internal {
-        DeploymentSnapLib.Listing memory parsed = DeploymentSnapLib.parse(check.listing);
+        Points memory points;
+        points.parsed = DeploymentSnapLib.parse(check.listing);
         select(referencePoint);
-        DeploymentSnapLib.Target[] memory atReference = DeploymentSnapLib.targetsPresent(parsed, check.prefix);
-        address[] memory known = DeploymentSnapLib.union(DeploymentSnapLib.proxiesOf(atReference), check.known);
-        known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atReference));
-        known = DeploymentSnapLib.union(known, execution.parties);
+        points.atReference = DeploymentSnapLib.targetsPresent(points.parsed, check.prefix);
+        points.known = DeploymentSnapLib.union(DeploymentSnapLib.proxiesOf(points.atReference), check.known);
+        points.known = DeploymentSnapLib.union(
+            points.known,
+            DeploymentSnapLib.returnedAddresses(points.parsed, points.atReference)
+        );
+        points.known = DeploymentSnapLib.union(points.known, execution.parties);
         select(checked);
-        DeploymentSnapLib.Target[] memory atChecked = DeploymentSnapLib.targets(parsed, check.prefix);
-        known = DeploymentSnapLib.union(known, DeploymentSnapLib.proxiesOf(atChecked));
-        known = DeploymentSnapLib.union(known, DeploymentSnapLib.returnedAddresses(parsed, atChecked));
+        points.atChecked = DeploymentSnapLib.targets(points.parsed, check.prefix);
+        points.known = DeploymentSnapLib.union(points.known, DeploymentSnapLib.proxiesOf(points.atChecked));
+        points.known = DeploymentSnapLib.union(
+            points.known,
+            DeploymentSnapLib.returnedAddresses(points.parsed, points.atChecked)
+        );
         vm.createDir(check.folder, true);
         vm.writeFile(
             string.concat(check.folder, "/after-block.tsv"),
@@ -81,15 +97,30 @@ library DeploymentCheckLib {
             names.p(bytes(string.concat(check.named[i].label, "\t", vm.toString(check.named[i].addr), "\n")));
         }
         vm.writeFile(string.concat(check.folder, "/names.tsv"), names.s());
-        vm.writeFile(string.concat(check.folder, "/implementations.tsv"), _implementationNames(atReference, atChecked));
+        vm.writeFile(
+            string.concat(check.folder, "/implementations.tsv"),
+            _implementationNames(points.atReference, points.atChecked)
+        );
         _write(
             string.concat(check.folder, "/after.tsv"),
-            DeploymentSnapLib.readings(parsed, atChecked, known, _layouts(atChecked, atReference), execution.written)
+            DeploymentSnapLib.readings(
+                points.parsed,
+                points.atChecked,
+                points.known,
+                _layouts(points.atChecked, points.atReference),
+                execution.written
+            )
         );
         select(referencePoint);
         _write(
             string.concat(check.folder, "/before.tsv"),
-            DeploymentSnapLib.readings(parsed, atReference, known, _layouts(atReference, atChecked), execution.written)
+            DeploymentSnapLib.readings(
+                points.parsed,
+                points.atReference,
+                points.known,
+                _layouts(points.atReference, points.atChecked),
+                execution.written
+            )
         );
         select(checked);
     }
